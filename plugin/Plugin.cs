@@ -106,7 +106,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.7";
+    private const string Version = "0.24.8";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -557,6 +557,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private (string Text, long At) ownLine;
     // Where her next answer goes: wherever you last talked to her.
     private bool answerInParty;
+    // Something you want said in the party that she's still thinking about.
+    private Errand? errand;
     private List<(string Name, uint World)> party = [];
     private List<Pretend> pretends = [];
     private float lookParty;
@@ -614,13 +616,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         partyRows.Refresh();
     }
 
-    private void Say(string line, float after)
+    /// <param name="exact">Your own words, so they're left alone.</param>
+    private void Say(string line, float after, bool exact = false)
     {
         var inParty = answerInParty && config.InParty;
         soon.Add((after, () =>
         {
             // Her ready-made lines too, but names of people keep their capitals.
-            var typed = line.Length > 0 && char.IsUpper(line[0]) && !People().Any(p => line.StartsWith(p.Name.TextValue.Split(' ')[0])) ? Persona.Casual(line) : line;
+            var typed = !exact && line.Length > 0 && char.IsUpper(line[0]) && !People().Any(p => line.StartsWith(p.Name.TextValue.Split(' ')[0])) ? Persona.Casual(line) : line;
             ChatLog($"{DateTime.Now:HH:mm:ss} HER{(inParty ? " (party)" : string.Empty)}: {typed}\n");
             if (inParty)
             {
@@ -638,6 +641,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Hear(string message, bool show, bool inParty = false)
     {
         answerInParty = inParty;
+        errand = null;
         if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
         if (!wanted)
         {
@@ -659,6 +663,28 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   tricks: {string.Join(" / ", config.Tricks.Select(t => $"{t.Phrase} -> {t.Does}"))}\n");
             Respond(new Answer(learned), 0);
             return;
+        }
+        if (Errand.In(message) is { } wants)
+        {
+            var before = memory.Recent(6).LastOrDefault(l => !l.Hers)?.Text;
+            var exact = wants.Again ? (before != null ? Errand.Quoted(before) : null) ?? brain.LastSaid : wants.Line;
+            if (!config.InParty)
+            {
+                Keep(message, "i'm not in the party, invite me first");
+                Respond(new Answer("i'm not in the party, invite me first"), 0);
+                return;
+            }
+            if (wants.Only && exact != null)
+            {
+                memory.Add(new Memory.Line(false, message));
+                brain.Said(exact, "They told you to say exactly this in party chat, so you did.");
+                ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   passed on to the party\n");
+                answerInParty = true;
+                Say(exact, 1f + MathF.Min(2.2f, exact.Length * 0.035f), true);
+                answerInParty = inParty;
+                return;
+            }
+            errand = wants with { Line = exact };
         }
         if (Tricks.Answer(Roleplay.Spoken(message), config.Answers ??= []) is { } taught)
         {
@@ -870,6 +896,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // What you do yourself between asterisks isn't an order.
         var order = Roleplay.Spoken(message);
         var turn = ++asked;
+        // Where this answer belongs, even if you say something somewhere else before it's there.
+        var (task, place) = (errand, answerInParty);
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene(), config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
@@ -955,7 +983,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         next = steps.Skip(1).ToList();
                     }
                 }
+                // Only what you wanted said there goes to the party.
+                var pass = task != null && thought.Say != null && config.InParty;
+                var latest = answerInParty;
+                answerInParty = pass || place;
+                if (pass && task!.Value.Line is { } words)
+                {
+                    Say(words, 1.5f, true);
+                    answer = answer with { Line = string.Empty };
+                }
                 Respond(answer, (float)(DateTime.UtcNow - started).TotalSeconds);
+                answerInParty = latest;
+                if (errand == task) errand = null;
             }
             if (unread.Count > 0 && wanted) Think(); else unread.Clear();
         }));
@@ -968,7 +1007,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : follower.Seated ? "sitting down" : stay ? "waiting in one spot" : "standing with them or following them";
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
         if (config.InParty) doing += ", in a party with them";
-        if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
+        if (errand != null && config.InParty) doing += ". They want you to say something in party chat, and you can: this time \"say\" goes there instead of to them. So write exactly the line everyone there should read, to whoever it's meant for, and don't mention party chat or that you were told to";
+        else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
         return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
     }

@@ -22,6 +22,39 @@ public static class PartyTalk
     }
 }
 
+/// <summary>Being told, by tell, to say something in the party. Has no game code in it.</summary>
+/// <param name="Line">Word for word what to say, or null if that's up to her.</param>
+/// <param name="Only">There's nothing else in the message, like something to do.</param>
+/// <param name="Again">It's about what was said just before: "no, in party chat".</param>
+public readonly record struct Errand(string? Line, bool Only, bool Again = false)
+{
+    private const string Place = @"(?:in|on|into|to|through|over)\s+(?:the\s+|our\s+|my\s+|your\s+)?(?:party|pt)(?:\s*-?chat)?\b";
+    private const string Verb = @"(?:say|tell|type|write|post|send|ask|answer|reply|greet|announce|yell|shout|scream|repeat|put)";
+    private const string Lead = @"^\W*(?:(?:hey|ok|okay|now|please|pls|and|then|no|go|can you|could you|will you|would you|i want you to|i need you to|try to|just)\b[\s,]*)*";
+    private const RegexOptions Any = RegexOptions.IgnoreCase;
+
+    public static Errand? In(string message)
+    {
+        message = message.Trim().Replace('“', '"').Replace('”', '"');
+        if (Regex.IsMatch(message, $@"^\W*(?:(?:no|nah|nope|not here|i meant?|i said|but|again|now|please|pls|ok|okay|do|say|send|type|put|post|write|it|that|this|one)\b[\s,.]*)*{Place}(?:\s*(?:please|pls|i meant?|not here|not to me|instead|now|too|silly|dummy))*\W*$", Any)) return new Errand(null, true, true);
+        var quote = Regex.Match(message, "\"(?<line>[^\"]+)\"") is { Success: true } q ? q.Groups["line"].Value.Trim() : null;
+        // Only what's around the words themselves says whether it's an order.
+        var order = quote == null ? message : Regex.Replace(message, "\"[^\"]*\"", "\"\"");
+        if (Regex.IsMatch(order, @"\b(don'?t|do not|never|stop|did you|do you|why|when|if|whenever|who'?s|what did|was|were)\b", Any) && !Regex.IsMatch(order, $@"{Lead}{Verb}\b(?!\s+me\b)", Any)) return null;
+        if (Regex.IsMatch(order, $@"\b(?:don'?t|do not|never|stop|i|i'?ll|i will|we|they|he|she)\s+{Verb}\b|\btell me\b", Any)) return null;
+        var there = Regex.IsMatch(order, $@"\b{Verb}\b.*\b{Place}", Any) || Regex.IsMatch(order, $@"^\W*{Place}[\s,:]*(?:please )?{Verb}\b", Any)
+            || Regex.IsMatch(order, @"\b(tell|ask|greet|answer)\s+(the\s+|our\s+|my\s+)?(whole\s+|entire\s+)?(party|pt)\b(?!\s+(leader|finder|member))", Any);
+        if (!there) return null;
+        // "say in party chat: hi all" is word for word as well.
+        if (quote == null && Regex.Match(message, $@"{Lead}{Verb}\s+(?:this\s+|it\s+)?{Place}\s*:\s*(?<line>.+)$", Any) is { Success: true } plain) return new Errand(plain.Groups["line"].Value.Trim(), true);
+        var only = quote != null && Regex.IsMatch(order, $@"{Lead}{Verb}\s+(?:this |it |exactly )*(?:{Place}|(?:the |my )?(?:whole )?(?:party|pt))?[\s,:]*""\W*(?:{Place})?(?:\s*(?:please|pls|now|for me))*\W*$", Any);
+        return new Errand(quote, only);
+    }
+
+    /// <summary>What was in quotes the time before, if you were telling her to say it.</summary>
+    public static string? Quoted(string message) => Regex.IsMatch(message, $@"\b{Verb}\b", Any) && Regex.Match(message.Replace('“', '"').Replace('”', '"'), "\"(?<line>[^\"]+)\"") is { Success: true } q ? q.Groups["line"].Value.Trim() : null;
+}
+
 /// <summary>How the game writes a row of the party list. Has no game code in it.</summary>
 public static class PartyNames
 {

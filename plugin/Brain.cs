@@ -61,6 +61,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     public void Said(string line, string why)
         => memory.Add(new Memory.Line(true, new JsonObject { ["say"] = line, ["do"] = string.Empty, ["why"] = why }.ToJsonString()));
 
+    /// <summary>The last thing she said, or null.</summary>
+    public string? LastSaid => Lines(memory.Recent(6)).LastOrDefault();
+
     private readonly Persona persona = new();
 
     private static string Style(string say, string message, List<string> spoken, int room)
