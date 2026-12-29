@@ -76,7 +76,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.23.0";
+    private const string Version = "0.23.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -114,7 +114,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly ModShare share;
     private string friendInput = string.Empty, syncNote = string.Empty;
     private readonly Touches touches;
-    private readonly HashSet<string> herLabels = [];
+    private HashSet<string> herLabels = [];
     private float tellSlappy, quietTouch;
     private bool slappyKnows, embraced, felt;
     private readonly ModSwitch mods;
@@ -180,6 +180,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
         UseSync();
+        friends.OnTouch = TouchedByFriend;
         voices = new Voices(Data, Interop);
         chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
         clicker = new Clicker(GameGui, Targets, Objects);
@@ -241,6 +242,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Friends' companions show up whether yours is out or not.
             if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, overWindow, viewport, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             else friends.Hide();
+            Slappy(Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             if (friends.Taken)
             {
                 NewCode();
@@ -385,7 +387,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             heldForThem = reactions.Held != null;
             if (sitAfterWalk) follower.SitHere();
         }
-        Slappy(dt);
         idles.Chair = follower.InChair;
         if (actor.Settled && !dressed)
         {
@@ -410,7 +411,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // A dance ends when you wander off. Playing dead doesn't.
         if (reactions.Held == null) { heldFrom = player.Position; heldForThem = false; }
         else if (!reactions.Held.Planted && !stay && Vector3.Distance(player.Position, heldFrom) > 6f && Vector3.Distance(player.Position, follower.Position) > 6f) reactions.Release();
-        follower.Committed = reactions.Committed || embraced;
+        follower.Committed = reactions.Committed || embraced || heldByFriend > 0;
         follower.Frozen = reactions.Held != null || reactions.Outro != 0;
         follower.Busy = reactions.Busy || reactions.Dance != 0;
         var fidget = idles.Update(follower.Still && follower.PlayerSettled && !follower.Turning && (follower.Standing || follower.Seated), follower.Seated, dt, follower.Busy);
@@ -1092,22 +1093,27 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// </summary>
     private void Slappy(float dt)
     {
-        if ((tellSlappy -= dt) <= 0 && actor.Settled)
+        if (heldByFriend > 0) heldByFriend -= dt;
+        if ((tellSlappy -= dt) <= 0)
         {
             tellSlappy = 1f;
             var worked = false;
-            var slot = actor.ObjectIndex;
-            // The range it accepts.
-            if (slot is >= 200 and <= 239)
+            // Yours and friends', all in one go. The range is the one it accepts.
+            var slots = friends.Slots.Append(present && actor.Settled ? actor.ObjectIndex : -1).Where(s => s is >= 200 and <= 239).ToArray();
+            if (slots.Length > 0 || introduced)
                 try
                 {
                     guests ??= PluginInterface.GetIpcSubscriber<int[], object?>("GrabbySlappy.Actors.Guests");
-                    guests.InvokeAction([slot]);
+                    guests.InvokeAction(slots);
                     worked = true;
                 }
                 catch (Dalamud.Plugin.Ipc.Exceptions.IpcError) { }
-            if (worked != slappyKnows || !slappyTold) ChatLog($"   slappy: {(worked ? "knows her" : "not there, or too old")}, slot {slot}\n");
-            slappyTold = true;
+            introduced = slots.Length > 0 && worked;
+            if (slots.Length > 0 && (worked != slappyKnows || !slappyTold))
+            {
+                ChatLog($"   slappy: {(worked ? "knows them" : "not there, or too old")}, slots {string.Join(", ", slots)}\n");
+                slappyTold = true;
+            }
             if (!worked) embraced = false;
             slappyKnows = worked;
         }
@@ -1115,9 +1121,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!slappyKnows) return;
         foreach (var touch in touches.Update(dt))
         {
-            // Its log hides names. While you've got her targeted it's her, and from then on she knows what it calls her.
+            // Its log hides names. While you've got someone targeted it's them, and from then on it's known what it calls them.
             var target = Targets.Target;
-            if (target?.Address == actor.Address) herLabels.Add(touch.Whom);
+            if (friends.Whose(target?.Address ?? 0) is { } friend) (friendLabels[touch.Whom], herLabels) = (friend, [.. herLabels.Where(l => l != touch.Whom)]);
+            if (friendLabels.TryGetValue(touch.Whom, out var whose) && (!present || target?.Address != actor.Address))
+            {
+                friends.Touched(whose, touch.What, touch.Over);
+                continue;
+            }
+            if (!present) continue;
+            if (target?.Address == actor.Address) { herLabels.Add(touch.Whom); friendLabels.Remove(touch.Whom); }
             else if (!herLabels.Contains(touch.Whom) && (target != null || !Closest())) continue;
             ChatLog($"{DateTime.Now:HH:mm:ss}   slappy: {touch.What}{(touch.Over ? " over" : "")} ({touch.Whom})\n");
             var close = touch.What is Touch.Hug or Touch.Kiss;
@@ -1138,7 +1151,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
-    private bool slappyTold;
+    private bool slappyTold, introduced;
+    private readonly Dictionary<string, string> friendLabels = [];
+    private float heldByFriend;
+
+    /// <summary>A friend did something to her on their screen. She shows how she feels about it, which they see too. The AI isn't asked for that.</summary>
+    private void TouchedByFriend(Touch what, bool over)
+    {
+        if (!present) return;
+        ChatLog($"{DateTime.Now:HH:mm:ss}   a friend: {what}{(over ? " over" : "")}\n");
+        var close = what is Touch.Hug or Touch.Kiss;
+        // She stays put for it, but not forever, in case the end of it never arrives.
+        if (close) heldByFriend = over ? 0 : 60f;
+        if (close == over) reactions.Feel(what);
+    }
+
 
     /// <summary>Nobody else is nearer to you than she is.</summary>
     private bool Closest() => Objects.LocalPlayer is { } you && People().All(p => Vector3.Distance(p.Position, you.Position) > Vector3.Distance(follower.Position, you.Position));
@@ -1314,7 +1341,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         voices.Speaker = 0;
         todo.Clear();
-        embraced = slappyKnows = slappyTold = false;
+        embraced = slappyTold = false;
+        heldByFriend = 0;
         herLabels.Clear();
         if (present && dressed && actor.Settled) wardrobe.Remember(actor.ObjectIndex, spawnedName);
         if (present) PluginInterface.SavePluginConfig(config);
