@@ -212,6 +212,9 @@ public sealed class Follower(IWorld world, int seed = 0)
         public float Age, Stay = 1.5f;
     }
     private Visit? visit;
+
+    /// <summary>On her way to someone or some place, or staying there.</summary>
+    public bool Visiting => visit != null;
     private Task<List<Vector3>>? visitRoute;
 
     /// <summary>Her attention is on the person she was sent to, not on you. At their side or back, she looks where they look.</summary>
@@ -1679,6 +1682,19 @@ public sealed class Follower(IWorld world, int seed = 0)
         var direction = toGoal;
         if (moving && toGoal.Length() > 0.01f)
         {
+            // A bit ahead of her spot next to you: she eases off until you've caught up. Turning back for it while keeping
+            // up with you would cancel out, and have her waver from side to side.
+            if (Mode == "beside" && !parking && playerSpeed > 0.6f)
+            {
+                var way = playerVelocity / playerSpeed;
+                var lag = Vector3.Dot(toGoal, way);
+                if (lag is < 0f and > -3f)
+                {
+                    direction = toGoal - way * lag;
+                    // Sideways she still has to get there.
+                    remaining = MathF.Max(0f, 0.4f + direction.Length() * 0.3f + lag);
+                }
+            }
             // Match the player's pace, plus a bit to close the gap; ease off when arriving.
             want = playerSpeed > 0.6f
                 ? playerSpeed + Math.Clamp((remaining - 0.4f) * 1.3f, -playerSpeed * 0.6f, 4f)

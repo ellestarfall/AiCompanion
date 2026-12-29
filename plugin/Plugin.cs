@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.36.5";
+    private const string Version = "0.37.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -218,6 +218,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
+        watchdog = new Watchdog(SaveProblem);
         actor.Note = EmoteLog;
         faces = new Faces(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "faces.json"));
         brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
@@ -264,6 +265,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(() => SaveReport());
             // Not mentioned anywhere on purpose.
             else if (args.Trim().Equals("mind", StringComparison.OrdinalIgnoreCase)) mindOpen = !mindOpen;
+            // For what only you can see: "/aicompanion weird she's facing the wrong way".
+            else if (args.Trim() is var said && said.StartsWith("weird", StringComparison.OrdinalIgnoreCase)) later.Enqueue(() =>
+            {
+                watchdog.Tell("you", $"You noticed something{(said.Length > 6 ? $": {said[5..].Trim()}" : string.Empty)}", true);
+                Chat.Print("Noted, with what she was just doing.", "AI Companion");
+            });
             else ToggleWindow();
         }) { HelpMessage = "Open the AI Companion window." });
         PluginInterface.UiBuilder.Draw += Draw;
@@ -303,14 +310,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // The game's own frame time. Dalamud's is rounded to whole milliseconds, which makes fast movement stutter.
             var game = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework.Instance();
             var dt = game != null && game->FrameDeltaTime > 0 ? game->FrameDeltaTime : (float)framework.UpdateDelta.TotalSeconds;
+            var began = System.Diagnostics.Stopwatch.GetTimestamp();
             Tick(dt);
             RunSoon(dt);
+            Watch(dt);
+            watchdog.Took(System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
             KeepChat(dt);
         }
         catch (Exception e)
         {
             // Stop straight away rather than repeating the error every frame.
             Log.Error(e, "Companion stopped after an error.");
+            watchdog.Tell("error", $"She stopped because of an error: {e}", true);
             wanted = false;
             Remove("Stopped after an error (see /xllog)");
         }
@@ -331,6 +342,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         catch (Exception e)
         {
             Log.Error(e, "Sync stopped after an error.");
+            watchdog.Tell("error", $"Syncing with friends stopped because of an error: {e}", true);
             friends.Stop();
             syncNote = "Stopped after an error (see /xllog)";
         }
@@ -392,6 +404,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 cooldown = 2f;
                 Log.Warning("The game refused to create the character.");
+                watchdog.Tell("refused", "The game refused to create her");
                 if (++failures >= 3) { wanted = false; status = "Couldn't spawn: the game refused"; }
                 return;
             }
@@ -432,6 +445,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 follower.CatchUp(closeness);
             }
             back = null;
+            watchdog.Arrived();
             Log.Information($"Companion spawned as {spawnedName}.");
         }
 
@@ -461,6 +475,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (follower.GaveUp != gaveUp)
         {
             gaveUp = follower.GaveUp;
+            watchdog.Tell("path", "She got stuck and gave up on finding a way");
             if (pathReports++ < 4) SaveReport("path-report.txt");
         }
         hold.Check(Vector3.Distance(follower.Position, player.Position), Vector3.Distance(follower.Position, player.Position) < 20f && actor.Led != null, dt);
@@ -1424,7 +1439,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (listed.Length > 0 && wanted && t.IsCompletedSuccessfully && t.Result.Blocked) { Think(message); return; }
             if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
             var thought = t.IsCompletedSuccessfully ? t.Result : new Thought(null, string.Empty, "Something went wrong");
-            if (t.Exception != null) Log.Error(t.Exception, "The AI reply failed.");
+            if (t.Exception != null) { Log.Error(t.Exception, "The AI reply failed."); watchdog.Tell("ai error", $"Thinking of an answer failed: {t.Exception.InnerException ?? t.Exception}"); }
+            else if ((DateTime.UtcNow - started).TotalSeconds > 20) watchdog.Tell("ai slow", $"She took {(DateTime.UtcNow - started).TotalSeconds:F0} seconds to answer");
             if (thought.Problem.Length > 0 && thought.Problem != aiStatus) Chat.Print($"{thought.Problem}. Using simple replies for now.", "AI Companion");
             aiStatus = thought.Problem;
             if (wanted)
@@ -1461,7 +1477,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         // One of the phrases you taught her. If it's the one you just said, she's at it already.
                         if (onlyTalk && Tricks.Heard(part, config.Tricks) is { } same && same == Tricks.Heard(order, config.Tricks)) { phraseToo = true; continue; }
                         if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
-                        else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step) lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
+                        else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step)
+                        {
+                            lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
+                            watchdog.Tell($"unknown {part}", $"She said she'd do something, but it isn't anything she can do: {part}");
+                        }
                         else if (step.Missing)
                         {
                             lastDone = $" You couldn't do \"{part}\": nobody nearby has that name.";
@@ -2263,7 +2283,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             // Not to be seen yet: modded clothes can take a while to load. So it's looked at again, instead of taking it for fine.
             if (++unseen <= 30) checkClothes = 0.4f;
-            else { unseen = 0; ChatLog("   clothes: she couldn't be checked, she's not showing\n"); if (!clothesRedrawn) { clothesRedrawn = true; respawn = true; } }
+            else { unseen = 0; ChatLog("   clothes: she couldn't be checked, she's not showing\n"); watchdog.Tell("clothes", "Her clothes couldn't be checked because she wasn't showing"); if (!clothesRedrawn) { clothesRedrawn = true; respawn = true; } }
             return;
         }
         unseen = 0;
@@ -2474,6 +2494,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void Trouble(string line, string why)
     {
+        watchdog.Tell($"couldn't {why}", $"She couldn't do what you asked: {why}");
         brain.Said(line, why);
         Say(line, 0.5f);
     }
@@ -2646,12 +2667,59 @@ public sealed unsafe class Plugin : IDalamudPlugin
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { motionQuiet = 3600f; }
     }
 
+    private Watchdog watchdog = null!;
+    private float lookGround;
+    private float? groundUnder;
+
+    /// <summary>Has a look at how she's doing. If something's off, it goes in the problem report. That stays on this PC.</summary>
+    private void Watch(float dt)
+    {
+        if (!present || Objects.LocalPlayer is not { } you) { watchdog.Clear(); return; }
+        var her = actor.Live;
+        var drawn = her == null ? null : her->GameObject.DrawObject;
+        if ((lookGround -= dt) <= 0)
+        {
+            lookGround = 0.5f;
+            groundUnder = follower.Standing && follower.Still && world.Ground(follower.Position, out var y) ? y : null;
+        }
+        var ids = her == null ? [] : her->Timeline.TimelineSequencer.TimelineIds;
+        var animated = false;
+        foreach (var id in ids) animated |= id != 0;
+        var led = actor.Led != null || hold.Any || embraced || heldByFriend > 0;
+        watchdog.Update(new Look
+        {
+            At = follower.Position, Turned = follower.Rotation, Gait = follower.Gait, You = you.Position, Led = led, Ready = actor.Settled && dressed, Ground = groundUnder, Animated = animated || drawn == null,
+            Follows = !stay && !follower.Wandering && !follower.Visiting && !follower.UsingSeat && !follower.Parked && !follower.Frozen && !follower.Committed && follower.Standing && reactions.Held == null && todo.Count == 0,
+            Plain = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0,
+            DrawnOff = drawn == null ? 0 : new Vector2(drawn->Object.Position.X - follower.Position.X, drawn->Object.Position.Z - follower.Position.Z).Length(),
+            Note = $"{follower.Debug}{(reactions.Held is { } held ? $" held={held.Name}" : string.Empty)} pose={idles.Pose}",
+        }, dt);
+    }
+
+    private void SaveProblem(string text)
+    {
+        try
+        {
+            var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "problems.txt");
+            // The oldest go first when there's too much.
+            if (new FileInfo(path) is { Exists: true, Length: > 600_000 })
+            {
+                var old = File.ReadAllText(path);
+                var from = old.IndexOf("\n\n", old.Length / 2, StringComparison.Ordinal);
+                File.WriteAllText(path, from < 0 ? string.Empty : old[(from + 2)..]);
+            }
+            File.AppendAllText(path, $"[{Version}, zone {ClientState.TerritoryType}] {text}");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the problem report."); }
+    }
+
     private int seatLogs;
     private int emoteLogs;
 
     /// <summary>Which emotes she did and how each one ended.</summary>
     private void EmoteLog(string text)
     {
+        watchdog.Emote(ushort.TryParse(text.Split(' ')[0], out var which) ? reactions.Called(which) : "Pose", text);
         if (emoteLogs >= 400) return;
         var id = ushort.TryParse(text.Split(' ')[0], out var n) ? n : (ushort)0;
         var line = $"{DateTime.Now:HH:mm:ss.f} {reactions.Called(id)} {text} | {follower.Gait} you={Vector3.Distance(follower.Position, Objects.LocalPlayer?.Position ?? default):F1}m away{(reactions.Held is { } held ? $", keeping up {held.Name}" : "")}\n";
