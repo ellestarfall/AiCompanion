@@ -17,8 +17,17 @@ public sealed class Idles(int seed = 0)
     public bool Chair;
     private (ushort Intro, ushort Loop)[] Poses(bool seated) => seated ? Chair ? InChair : Seated : Standing;
 
-    // Stretching, looking around, checking her outfit and thinking. The game's own idle fidgets (4 to 6) get cut off at once, so not those.
-    private static readonly ushort[] Fidgets = [734, 713, 714, 736];
+    // Stretching and looking around. The game's own idle fidgets (4 to 6) get cut off at once, so not those.
+    // Checking her outfit and thinking (714, 736) go round and round, so they could only be broken off in the middle: not those either.
+    private static readonly ushort[] Fidgets = [734, 713];
+
+    // How long one thing gets before the next: getting into a pose takes a few seconds, and nobody goes straight on to something else.
+    private const float Rest = 12f;
+    private float since = 100f;
+
+    /// <summary>She isn't in the middle of getting into or out of a pose, so something else won't interrupt it.</summary>
+    public bool Rested => since >= Rest;
+
 
     /// <summary>
     /// A pose to keep instead of shifting around, or null. Numbered like /cpose and /dpose: 0 is the plain one.
@@ -50,22 +59,31 @@ public sealed class Idles(int seed = 0)
         // If she was asked to keep a pose, she keeps the new one.
         if (Hold is { } hold && hold.Seated == seated) Hold = (seated, (at + 1) % poses.Length + 1);
         until = 25f + random.NextSingle() * 20f;
+        since = 0;
     }
 
     private float until, fidgetIn = 60f;
     private bool wasSeated;
     private ushort lastFidget;
 
-    public ushort Pose { get; private set; }
+    public ushort Pose { get => pose; private set { if (pose != value) since = 0; pose = value; } }
+    private ushort pose;
     public ushort Intro { get; private set; }
 
     /// <summary>Returns a fidget to play now, or zero.</summary>
-    public ushort Update(bool free, bool seated, float dt, bool busy = false)
+    /// <param name="starts">May begin something new. If not, she keeps the pose she's in: you taking a step is no reason to drop it.</param>
+    public ushort Update(bool free, bool seated, float dt, bool busy = false, bool starts = true)
     {
+        since += dt;
         // Goes on whatever she's doing, so walking about in between doesn't start it over.
         fidgetIn -= dt;
         // In the middle of an emote: leave her pose alone, or it would be cut off.
-        if (busy && seated == wasSeated) return 0;
+        if (busy && seated == wasSeated)
+        {
+            // And not straight on to the next thing when it's over.
+            until = MathF.Max(until, Rest);
+            return 0;
+        }
         if (!free || seated != wasSeated)
         {
             wasSeated = seated;
@@ -78,13 +96,20 @@ public sealed class Idles(int seed = 0)
             (Intro, Pose) = Numbered(seated, keep.Number);
             return 0;
         }
-        if ((until -= dt) > 0) return 0;
+        if ((until -= dt) > 0 || !starts || !Rested) return 0;
         until = 40f + random.NextSingle() * 50f;
 
         var roll = random.NextSingle();
         // A stretch or a look around is nice once in a while, not every half minute.
         if (!seated && fidgetIn <= 0)
         {
+            // Out of the pose first, then a moment of just standing there.
+            if (Pose != 0)
+            {
+                Pose = Intro = 0;
+                until = Rest;
+                return 0;
+            }
             fidgetIn = 180f + random.NextSingle() * 180f;
             var options = Fidgets.Where(f => f != lastFidget).ToArray();
             return lastFidget = options[random.Next(options.Length)];

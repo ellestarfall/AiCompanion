@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.36.4";
+    private const string Version = "0.36.5";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -568,7 +568,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         follower.Committed = reactions.Committed || embraced || heldByFriend > 0;
         follower.Frozen = reactions.Held != null || reactions.Outro != 0;
         follower.Busy = reactions.Busy || reactions.Dance != 0;
-        var fidget = idles.Update(follower.Still && follower.PlayerSettled && !follower.Turning && (follower.Standing || follower.Seated), follower.Seated, dt, follower.Busy);
+        var fidget = idles.Update(follower.Still && !follower.Turning && (follower.Standing || follower.Seated), follower.Seated, dt, follower.Busy, follower.PlayerSettled);
+        if (idles.Pose != posedAs) EmoteLog($"pose {posedAs} -> {idles.Pose}{(follower.Still ? string.Empty : ", moving")}{(follower.Turning ? ", turning" : string.Empty)}");
+        posedAs = idles.Pose;
         if (emote == 0) emote = fidget;
         var her = actor.Live;
         herVoices = voices.For(her);
@@ -622,6 +624,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     // A real tell came in, so the reply key belongs to them again.
     private readonly Archive archive = new(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "chats"));
+    private ushort posedAs;
     private float saveChat = 20f;
     private int savingChat;
 
@@ -1630,10 +1633,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             else if ((glance -= dt) <= 0 || occupied)
             {
                 aim = glanceAt = 0;
-                if (!follower.Wandering && follower.Standing && reactions.Held == null && posedBy.Length == 0 && Chance() < 0.6f) follower.FacePlayer();
+                if (!follower.Wandering && follower.Standing && reactions.Held == null && posedBy.Length == 0 && idles.Pose == 0 && Chance() < 0.6f) follower.FacePlayer();
             }
         }
-        var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && !hold.Any && heldByFriend <= 0 && !reactions.Busy;
+        var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && !hold.Any && heldByFriend <= 0 && !reactions.Busy && idles.Rested;
         {
             var onFeet = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0;
             var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
@@ -1641,18 +1644,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 case Whims.Whim.LookAtYou:
                     Glance(player.GameObjectId, whims.Between(4f, 9f));
-                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && Chance() < 0.7f) follower.FacePlayer();
+                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && idles.Pose == 0 && Chance() < 0.7f) follower.FacePlayer();
                     break;
                 case Whims.Whim.LookAtSomeone:
                     var who = near[Random.Shared.Next(near.Count)];
                     Glance(who.GameObjectId, whims.Between(5f, 14f));
                     if (Vector3.Distance(who.Position, player.Position) < 12f && moments.Remarks(0.12, DateTime.Now) && sight.Describe((Character*)who.Address) is { } looks)
                         Soon($"You were just looking at someone nearby: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean.", Channel.Tell);
-                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && Chance() < 0.6f) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
+                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && idles.Pose == 0 && Chance() < 0.6f) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
                     break;
                 case Whims.Whim.Stroll: lately.Add("you took a little walk by yourself"); follower.Wander(false, whims.Between(18f, 45f)); break;
                 case Whims.Whim.Closer: follower.ComeHere(Spot.Beside, false); break;
                 case Whims.Whim.Gesture:
+                    // It would cut off the pose she's in.
+                    if (idles.Pose != 0) break;
                     var sky = Weather().Name;
                     var small = (DateTime.Now.Hour is >= 1 and < 7 && Chance() < 0.6f ? new[] { "yawn", "stretch" }
                         : (sky.Contains("snow") || sky.Contains("blizzard") || sky.Contains("rain") || sky.Contains("showers")) && Chance() < 0.5f ? ["shiver", "huh", "upset"]
