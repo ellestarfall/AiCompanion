@@ -60,8 +60,8 @@ public sealed record SyncState(string Id, string Owner, string Name, float X, fl
         && Enum.IsDefined((Gait)Gait) && Job is > 0 and < 100;
 }
 
-/// <summary>One message between friends: how she is, how she looks, that she's gone, what she says in the party or out loud, or that you touched someone's companion.</summary>
-public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false, string? Say = null, string? Aloud = null);
+/// <summary>One message between friends: how she is, how she looks, that she's gone, what she says in the party or out loud, how you're holding her, or that you touched someone's companion.</summary>
+public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false, string? Say = null, string? Aloud = null, string? Shape = null);
 
 /// <summary>The connection to the sync server. Has no game code in it.</summary>
 public sealed class Sync : IDisposable

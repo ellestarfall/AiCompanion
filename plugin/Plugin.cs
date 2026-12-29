@@ -130,7 +130,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.39.0";
+    private const string Version = "0.40.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -172,6 +172,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private HashSet<string> herLabels = [];
     private float tellSlappy, quietTouch;
     private readonly Hold hold = new();
+    private Shaper shaper = null!;
+    // What your hands are at right now, and for how long at most, in case the end of it isn't told.
+    private readonly Dictionary<Touch, float> hands = [];
     private bool wasHeld, wasLed;
     private bool slappyKnows, embraced, felt;
     private readonly ModSwitch mods;
@@ -246,6 +249,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         actor.Repeats = reactions.Repeats;
         share = new ModShare(PluginInterface, Log, config.SeenFiles ??= []);
         friends = new Friends(() => new Clicker(GameGui, Targets, Objects), Objects, Log, wardrobe, share, Path.Combine(PluginInterface.ConfigDirectory.FullName, "FriendFiles"), ChatLog, line => Chat.Print(line, "AI Companion"), reactions.Repeats, reactions.Exists);
+        friends.Shaper = shaper = new Shaper(Interop, Log);
         (config.FriendCodes ??= []).RemoveAll(c => !SyncCode.Fits(c));
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
@@ -2606,13 +2610,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 ChatLog($"   slappy: {(worked ? "knows them" : "not there, or too old")}, slots {string.Join(", ", slots)}\n");
                 slappyTold = true;
             }
-            if (!worked) { embraced = false; hold.Clear(); }
+            if (!worked) { embraced = false; hold.Clear(); hands.Clear(); }
             slappyKnows = worked;
         }
         quietTouch -= dt;
+        foreach (var (what, left) in hands.ToList()) if (left - dt <= 0) hands.Remove(what); else hands[what] = left - dt;
+        if (Objects.LocalPlayer is { } me2) friends.TellHeld(present && actor.Settled && (hold.Any || embraced || hands.Count > 0), hold.By(Touch.Carry) || embraced, me2.Address, actor.Address, dt);
         if (!slappyKnows) return;
         var news = touches.Update(dt);
-        if (touches.Restarted) { touches.Restarted = false; hold.Clear(); embraced = false; }
+        if (touches.Restarted) { touches.Restarted = false; hold.Clear(); hands.Clear(); embraced = false; }
         foreach (var touch in news)
         {
             // Its log hides names. While you've got someone targeted it's them, and from then on it's known what it calls them.
@@ -2632,6 +2638,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Hugs and kisses pose her already, so she shows how she feels about it afterwards.
             if (close == touch.Over) reactions.Feel(touch.What);
             hold.Heard(touch.What, touch.Over);
+            if (touch.Over) hands.Remove(touch.What); else hands[touch.What] = touch.What == Touch.Slap ? 1.2f : 120f;
             if (touch.Over) continue;
             // She shows it, but doesn't say anything about it: not every touch needs an answer. She does know about it when you bring it up.
             lately.Add(touch.What switch
@@ -2919,6 +2926,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         todo.Clear();
         embraced = slappyTold = false;
         hold.Clear();
+        hands.Clear();
         wasHeld = wasLed = false;
         heldByFriend = 0;
         herLabels.Clear();
@@ -3322,5 +3330,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         brain.Dispose();
         chat.Dispose();
         voices.Dispose();
+        shaper.Dispose();
     }
 }

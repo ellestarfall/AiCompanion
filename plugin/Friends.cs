@@ -30,6 +30,10 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         public Vector3 At;
         public float Turn;
         public Queue<(ushort Emote, ushort Outro)> Once = new();
+        /// <summary>How she's being held: what was told last, how far it's shown, and how long ago it was told.</summary>
+        public Shape? To;
+        public Shaper.Held? Held;
+        public float ShapeAge;
     }
 
     /// <summary>What a friend's companion looks like. Kept even while she's away, so it only has to come once.</summary>
@@ -62,6 +66,52 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     private string look = string.Empty, lookId = string.Empty;
     private int once;
     private bool sendLook;
+
+    /// <summary>Shows how friends hold theirs, and reads how you hold yours.</summary>
+    public Shaper? Shaper;
+    private float sinceShape;
+    private bool shaped;
+
+    /// <summary>You're holding yours, or not any more. Friends see the two of you the way you do.</summary>
+    /// <param name="whole">All of her is held, like when she's carried.</param>
+    public void TellHeld(bool holding, bool whole, nint you, nint her, float dt)
+    {
+        sinceShape += dt;
+        if (sync is not { Connected: true } || sync.Here.Count == 0) { shaped = false; return; }
+        if (!holding)
+        {
+            if (shaped) sync.Send(new SyncMessage(Id: id, Shape: "-"));
+            shaped = false;
+            return;
+        }
+        if (sinceShape < 0.075f || Shaper == null) return;
+        if (Shaper.Take((Character*)you, (Character*)her, whole) is not { } now) return;
+        sinceShape = 0;
+        if (!shaped) note($"   friends are shown how she's held ({(whole ? "all of her" : "from the waist up")})\n");
+        shaped = true;
+        sync.Send(new SyncMessage(Id: id, Shape: now.Pack()));
+    }
+
+    /// <summary>Works out how a friend's companion is held in the coming frame.</summary>
+    private void Hold(Friend f, Character* owner, float dt)
+    {
+        f.ShapeAge += dt;
+        // Not told for a moment: let go of, or the connection's gone.
+        if (f.ShapeAge > 1f) f.To = null;
+        if (f.To == null && f.Held == null) return;
+        if (Shaper == null || !f.Actor.Settled) { f.Held = null; return; }
+        if (f.To is { } to)
+        {
+            if (f.Held == null) Shaper.Ready();
+            f.Held ??= new Shaper.Held { Now = to.Copy() };
+            f.Held.Now.Towards(to, 1f - MathF.Exp(-16f * dt));
+        }
+        // Into it and out of it over a moment.
+        f.Held!.Share = Math.Clamp(f.Held.Share + (f.To != null ? dt : -dt) / 0.3f, 0f, 1f);
+        if (f.To == null && f.Held.Share <= 0) { f.Held = null; return; }
+        (f.Held.Her, f.Held.HerAddress, f.Held.Owner, f.Held.OwnerAddress) = (f.Actor.ObjectIndex, f.Actor.Address, owner->GameObject.ObjectIndex, (nint)owner);
+        Shaper.Frame.Add(f.Held);
+    }
 
     public string Status => sync == null ? "Off" : sync.Status;
     public bool Taken => sync is { Taken: true };
@@ -113,10 +163,11 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     /// <summary>Takes friends' companions off your screen, without forgetting them.</summary>
     public void Hide()
     {
+        Shaper?.Frame.Clear();
         foreach (var f in friends.Values)
         {
             f.Actor.Despawn();
-            (f.Placed, f.Worn) = (false, null);
+            (f.Placed, f.Worn, f.Held) = (false, null, null);
         }
     }
 
@@ -255,6 +306,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
             var keeper = post ??= new FilePost(folder, (to, message) => sync?.SendTo(to, message) == true);
             System.Threading.Tasks.Task.Run(() => keeper.Tidy(used, Unused, MostKept));
         }
+        Shaper?.Frame.Clear();
         if (sync == null) return;
         while (sync.Next(out var m)) Hear(m);
 
@@ -313,6 +365,10 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         {
             if (friends.TryGetValue(who2, out var f) && f.Placed) OnAloud?.Invoke(f.State.Name, System.Text.RegularExpressions.Regex.Replace(loud, @"[\p{C}\uE000-\uF8FF]+", " ").Trim(), f.Actor);
         }
+        else if (m is { Shape: { } shape, Id: { } holder })
+        {
+            if (friends.TryGetValue(holder, out var f)) (f.To, f.ShapeAge) = (Shape.Unpack(shape), 0);
+        }
         else if (m.Touch is { } touch)
         {
             if (m.To == id && Enum.IsDefined((Touch)touch)) OnTouch?.Invoke((Touch)touch, m.Over);
@@ -350,9 +406,10 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         var body = new Body(f.At, f.Turn, (Gait)s.Gait, s.Playback, s.Chair);
         if (!f.Actor.Update(body, null, new Act(Known(s.Dance), Known(s.Pose), Known(s.PoseIntro), emote, s.Voice, Known(s.DanceIntro), outro)))
         {
-            f.Placed = false;
+            (f.Placed, f.Held) = (false, null);
             return;
         }
+        Hold(f, owner, dt);
         if (f.Actor.Drawn)
         {
             // Clicking her targets her, the same way as with your own.
