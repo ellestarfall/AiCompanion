@@ -9,18 +9,9 @@ namespace AiCompanion;
 /// <summary>What she keeps between play sessions: short notes, and the end of your last conversation. One small file on this PC.</summary>
 public sealed class Memory
 {
-    public sealed record Line(bool Hers, string Text, DateTime? When = null)
-    {
-        // Worked out once. There can be a hundred thousand of these to look through.
-        private HashSet<string>? words;
-        internal HashSet<string> Words => words ??= Recall.Words(Recall.Said(this));
-    }
+    public sealed record Line(bool Hers, string Text, DateTime? When = null);
     /// <summary>A few sentences about a stretch of talk, so she still knows about it when the words themselves are long gone.</summary>
-    public sealed record Page(DateTime When, string Text)
-    {
-        private HashSet<string>? words;
-        internal HashSet<string> Words => words ??= Recall.Words(Text);
-    }
+    public sealed record Page(DateTime When, string Text);
     private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null);
     /// <summary>How much a note matters, from 1 for something passing to 3 for something she'd never forget, and when she made it.</summary>
     public sealed record Weight(int Matters, DateTime When);

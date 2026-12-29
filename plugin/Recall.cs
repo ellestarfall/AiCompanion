@@ -85,9 +85,17 @@ public static class Recall
         if (wanted.Count == 0) return [];
         // Only the ones with any of the words in them, so a hundred thousand lines take no time.
         var all = new List<(int At, HashSet<string> Has)>();
-        for (var i = 0; i < lines.Count; i++) if (lines[i].Words is var has && wanted.Any(has.Contains)) all.Add((i, has));
-        var written = pages.Select((p, i) => (At: i, Has: p.Words)).ToList();
-        var total = lines.Count + written.Count;
+        string[] look = [.. wanted];
+        for (var i = 0; i < lines.Count; i++)
+        {
+            // The letters first, that's quick. Which words they really are only matters for the few that are left.
+            // Nothing's kept from it: lists of words for years of talk would slow down the whole game.
+            var near = false;
+            foreach (var word in look) if (lines[i].Text.Contains(word, StringComparison.OrdinalIgnoreCase)) { near = true; break; }
+            if (near && Words(Said(lines[i])) is var has && wanted.Overlaps(has)) all.Add((i, has));
+        }
+        var written = pages.Select((p, i) => (At: i, p.Text)).Where(p => wanted.Any(w => p.Text.Contains(w, StringComparison.OrdinalIgnoreCase))).Select(p => (p.At, Has: Words(p.Text))).ToList();
+        var total = lines.Count + pages.Count;
         // The rarer a word, the more it says. One that's in every other line says nothing.
         var worth = wanted.ToDictionary(w => w, w => all.Count(l => l.Has.Contains(w)) + written.Count(l => l.Has.Contains(w)) is var n && n > 0 ? Math.Log((total + 1.0) / n) : 0);
         double Score(HashSet<string> has) => wanted.Where(has.Contains).Sum(w => worth[w]);

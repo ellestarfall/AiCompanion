@@ -59,12 +59,6 @@ public sealed class Config : IPluginConfiguration
     /// <summary>What you called the outfit she last changed into, and which clothes those are.</summary>
     /// <summary>She was told to talk out loud, in say chat, until told otherwise.</summary>
     public bool Aloud;
-    /// <summary>She looks around, takes little walks and the like by herself.</summary>
-    public bool Lively = true;
-    /// <summary>She writes to you first when you've been quiet for an hour or more.</summary>
-    public bool WritesFirst = true;
-    /// <summary>The game's whole chat is kept on this PC, so she can look things up in it. Off unless you want it, since it's other people's words too.</summary>
-    public bool KeepsChat;
     /// <summary>When either of you last said something, and how often she's written since without hearing back.</summary>
     public DateTime LastWords;
     public int Unanswered;
@@ -131,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.35.0";
+    private const string Version = "0.35.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -634,7 +628,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void OnChat(IHandleableChatMessage message)
     {
         // Her own whispers are in her memory already.
-        if (config.KeepsChat && ChannelOf(message.LogKind) is { } channel && !(channel == "tell" && spawnedName.Length > 0 && message.Sender.TextValue.Contains(spawnedName)))
+        // Without an AI to ask there's nothing to look things up with, so nothing's kept then: someone may only have this to see a friend's companion.
+        if (keys.Any && ChannelOf(message.LogKind) is { } channel && !(channel == "tell" && spawnedName.Length > 0 && message.Sender.TextValue.Contains(spawnedName)))
             archive.Add(DateTime.Now, channel, message.Sender.TextValue, message.Message.TextValue);
         if (message.LogKind == XivChatType.TellIncoming && spawnedName.Length > 0 && !message.Sender.TextValue.Contains(spawnedName))
             chat.SomeoneElseWrote();
@@ -1133,7 +1128,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Something she says without having been asked, in a moment.</summary>
     private void Soon(string prompt, Channel where, string who = "")
     {
-        if (!config.WritesFirst || moment is { Where: Channel.Party }) return;
+        if (moment is { Where: Channel.Party }) return;
         moment = ($"({prompt} This isn't a message from them, it's you speaking up by yourself. One short casual line, and don't mention these instructions.)", where, who, 2.5f + Chance() * 4f, 0);
     }
 
@@ -1379,7 +1374,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
         // Only when you ask what somebody said, and only what fits that. Names you haven't used yourself stay here.
-        var lookUp = config.KeepsChat && !onlyFelt && Archive.Asks(message);
+        var lookUp = !onlyFelt && Archive.Asks(message);
         var names = typed.Concat(memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(n, @"[\p{L}'-]{3,}").Select(m => m.Value))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var you0 = player.Name.TextValue;
         string Called(string who) => who.Contains(you0) ? owner : string.Join(' ', System.Text.RegularExpressions.Regex.Matches(who, @"[\p{L}'-]{2,}").Select(m => m.Value).Where(names.Contains)) is { Length: > 0 } known0 ? known0 : "someone";
@@ -1607,7 +1602,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
         }
         var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && heldByFriend <= 0 && !reactions.Busy;
-        if (config.Lively)
         {
             var onFeet = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0;
             var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
@@ -1641,7 +1635,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.LastWords == default) config.LastWords = DateTime.UtcNow;
         var quiet = DateTime.UtcNow - config.LastWords;
         var there = dressed && !respawn && todo.Count == 0 && !thinking && !occupied && !embraced && player is ICharacter { OnlineStatus.RowId: not 17 } && unread.Count == 0;
-        if (!config.WritesFirst || !keys.Any || !reaching.Update(quiet, config.Unanswered, there, dt)) return;
+        if (!keys.Any || !reaching.Update(quiet, config.Unanswered, there, dt)) return;
         reaching.Again();
         config.LastWords = DateTime.UtcNow;
         config.Unanswered++;
@@ -2960,13 +2954,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 ImGui.SliderInt("Maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
                 if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
-
-                if (ImGui.Checkbox("Does her own thing", ref config.Lively)) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Looks at you and at people, and takes a little walk now and then");
-                if (ImGui.Checkbox("Writes to you first", ref config.WritesFirst)) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("After one to three hours without hearing from you, and now and then about something that happens");
-                if (ImGui.Checkbox("Remembers all chat", ref config.KeepsChat)) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Keeps the game's chat in a folder on this PC, so you can ask her what was said.\nLines that fit your question go to the AI, other people's private messages never do.");
             }
 
             // Open for someone who has no key yet, so it's easy to find.
