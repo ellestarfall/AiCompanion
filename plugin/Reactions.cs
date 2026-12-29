@@ -166,7 +166,8 @@ internal sealed unsafe class Reactions(IDataManager data)
         {
             var name = emote.Name.ExtractText().ToLowerInvariant();
             var id = (ushort)emote.ActionTimeline[0].RowId;
-            if (name.Length > 0 && id != 0) found.TryAdd(name, id);
+            // Changing pose is something she does herself. As an emote it would make her stand up for it.
+            if (name.Length > 0 && id != 0 && !name.StartsWith("change pose")) found.TryAdd(name, id);
         }
         return found;
     }

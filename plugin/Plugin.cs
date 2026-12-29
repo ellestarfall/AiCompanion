@@ -76,7 +76,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.23.2";
+    private const string Version = "0.23.3";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -437,6 +437,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
 
+        WatchMotion(her, dt);
         if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, dt);
         if (actor.Drawn) clicker.Update(actor, follower.Position, overWindow, viewport, dt);
         status = !actor.Drawn ? "Loading model..." : stay ? "Staying put" : follower.Wandering ? "Wandering" : $"{follower.Gait}, {follower.Mode}";
@@ -1313,6 +1314,41 @@ public sealed unsafe class Plugin : IDalamudPlugin
             File.AppendAllText(ChatLogPath, text);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the chat log."); }
+    }
+
+    private readonly Queue<(Vector3 Hips, float Turned, string Line)> motion = new();
+    private float motionIn, motionQuiet, lastTurned;
+
+    /// <summary>
+    /// When she goes round and round without having been told to, notes what she was doing: whether it's her walking and
+    /// turning, or the animation that's playing. Only on this PC.
+    /// </summary>
+    private void WatchMotion(Character* her, float dt)
+    {
+        motionQuiet -= dt;
+        if ((motionIn -= dt) > 0 || !actor.Settled || her == null) return;
+        motionIn = 0.1f;
+        if (CompanionActor.Hips(her) is not { } hips) return;
+        var drawn = her->GameObject.DrawObject;
+        var (sin, cos) = MathF.SinCos(follower.Rotation);
+        var at = follower.Position + new Vector3(sin * hips.Forward, 0, cos * hips.Forward) with { Y = hips.Up };
+        var turned = MathF.Abs(Follower.WrapAngle(follower.Rotation - lastTurned));
+        lastTurned = follower.Rotation;
+        var ids = her->Timeline.TimelineSequencer.TimelineIds.ToArray();
+        var playing = string.Join(",", Enumerable.Range(0, Math.Min(4, ids.Length)).Select(i => ids[i]).Where(i => i != 0).Select(i => $"{i} {reactions.Called(i)}"));
+        motion.Enqueue((at, turned, $"{DateTime.Now:HH:mm:ss.f} her={follower.Position:F2} rot={follower.Rotation:F2} model={(Vector3)drawn->Object.Position:F2} hips={hips.Forward:F2},{hips.Up:F2} {follower.Gait} {follower.Debug} anims={playing} held={reactions.Held?.Name} pose={idles.Pose} friend={heldByFriend:F0} slappy={embraced}"));
+        if (motion.Count > 60) motion.Dequeue();
+        if (motionQuiet > 0 || motion.Count < 60 || follower.Gait is Gait.Run) return;
+        var points = motion.ToArray();
+        var path = 0f;
+        for (var i = 1; i < points.Length; i++) path += Vector3.Distance(points[i].Hips with { Y = 0 }, points[i - 1].Hips with { Y = 0 });
+        var gone = Vector3.Distance(points[0].Hips with { Y = 0 }, points[^1].Hips with { Y = 0 });
+        // A long way without getting anywhere, or turning more than a full circle.
+        if (points.Sum(p => p.Turned) < 7f && (path < 3f || gone > path * 0.4f)) return;
+        motionQuiet = 60f;
+        var file = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "motion-log.txt");
+        try { File.AppendAllText(file, $"== {Version}: hips went {path:F1} m and ended {gone:F1} m away, turned {points.Sum(p => p.Turned):F1}, zone {ClientState.TerritoryType}, you={Objects.LocalPlayer?.Position:F2}\n{string.Join("\n", points.Where((_, i) => i % 3 == 0).Select(p => p.Line))}\n"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { motionQuiet = 3600f; }
     }
 
     private int seatLogs;
