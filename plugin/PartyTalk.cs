@@ -2,15 +2,17 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-/// <summary>Works out which of your party messages are for her: only the ones with her name in them. Has no game code in it.</summary>
+/// <summary>Works out which of your party messages are for her: the ones with her name in them, or any while you're looking at her. Has no game code in it.</summary>
 public static class PartyTalk
 {
     /// <returns>What you said to her, without her name around it, or null if it's not for her.</returns>
-    public static string? ForHer(string message, string name)
+    /// <param name="looking">You have her targeted.</param>
+    public static string? ForHer(string message, string name, bool looking = false)
     {
         message = message.Trim();
         var first = Regex.Escape(name.Split(' ')[0]);
-        if (first.Length < 2 || !Regex.IsMatch(message, $@"\b{first}\b", RegexOptions.IgnoreCase)) return null;
+        if (message.Length == 0) return null;
+        if (first.Length < 2 || !Regex.IsMatch(message, $@"\b{first}\b", RegexOptions.IgnoreCase)) return looking ? message : null;
         // "Tina, sit" and "sit tina": her name isn't part of the order.
         var last = name.Contains(' ') ? $"( {Regex.Escape(name.Split(' ')[^1])})?" : string.Empty;
         var bare = Regex.Replace(message, $@"^\W*((hey|hi|ok|okay) )?{first}{last}\b[\s,:!.-]+", string.Empty, RegexOptions.IgnoreCase);

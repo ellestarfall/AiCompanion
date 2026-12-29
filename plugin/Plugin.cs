@@ -102,7 +102,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.3";
+    private const string Version = "0.24.4";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -549,10 +549,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private List<Pretend> pretends = [];
     private float lookParty;
 
-    /// <summary>You said something in the party. She only answers when you say her name.</summary>
+    /// <summary>You said something in the party. She answers when you say her name or have her targeted.</summary>
     private void PartyLine(string text)
     {
-        if (PartyTalk.ForHer(text, spawnedName) is not { } hers) return;
+        if (PartyTalk.ForHer(text, spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address)) is not { } hers) return;
         Hear(hers, false, true);
     }
 
