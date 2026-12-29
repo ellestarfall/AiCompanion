@@ -52,7 +52,7 @@ public sealed class Idles(int seed = 0)
         until = 25f + random.NextSingle() * 20f;
     }
 
-    private float until;
+    private float until, fidgetIn = 60f;
     private bool wasSeated;
     private ushort lastFidget;
 
@@ -62,13 +62,15 @@ public sealed class Idles(int seed = 0)
     /// <summary>Returns a fidget to play now, or zero.</summary>
     public ushort Update(bool free, bool seated, float dt, bool busy = false)
     {
+        // Goes on whatever she's doing, so walking about in between doesn't start it over.
+        fidgetIn -= dt;
         // In the middle of an emote: leave her pose alone, or it would be cut off.
         if (busy && seated == wasSeated) return 0;
         if (!free || seated != wasSeated)
         {
             wasSeated = seated;
             Pose = Intro = 0;
-            until = 5f + random.NextSingle() * 7f;
+            until = 15f + random.NextSingle() * 20f;
             return 0;
         }
         if (Hold is { } keep && keep.Seated == seated)
@@ -77,11 +79,13 @@ public sealed class Idles(int seed = 0)
             return 0;
         }
         if ((until -= dt) > 0) return 0;
-        until = 10f + random.NextSingle() * 18f;
+        until = 40f + random.NextSingle() * 50f;
 
         var roll = random.NextSingle();
-        if (!seated && roll < 0.35f)
+        // A stretch or a look around is nice once in a while, not every half minute.
+        if (!seated && fidgetIn <= 0)
         {
+            fidgetIn = 180f + random.NextSingle() * 180f;
             var options = Fidgets.Where(f => f != lastFidget).ToArray();
             return lastFidget = options[random.Next(options.Length)];
         }
