@@ -18,6 +18,9 @@ public sealed class DanceFloor(int seed = 0)
 
     public enum Step { Nothing, Join, Stop }
 
+    /// <summary>Are most of the people you know dancing? At least two of them. Once she's in, half of them is enough, so one taking a break doesn't end it.</summary>
+    public static bool Most(int dancing, int near, bool joined) => joined ? dancing > 0 && dancing * 2 >= near : dancing >= 2 && dancing * 2 > near;
+
     /// <param name="you">You're dancing.</param>
     /// <param name="friends">How many of your party around you are.</param>
     /// <param name="others">How many other people around you are.</param>

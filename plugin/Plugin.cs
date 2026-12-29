@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.36.2";
+    private const string Version = "0.36.3";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1591,14 +1591,30 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if ((lookAtDancers -= dt) > 0) return;
         lookAtDancers = 0.25f;
-        // Only you count. Others dancing around you is no reason: you may just be standing there.
-        var yours = fighting || player is ICharacter { OnlineStatus.RowId: 17 } ? null : YourDance(you);
+        // You, or most of the friends and party members around you. Strangers are no reason, and neither is anyone while you're away.
+        var away = fighting || player is ICharacter { OnlineStatus.RowId: 17 };
+        var yours = away ? null : YourDance(you);
+        var (company, moving) = (0, new List<string>());
+        if (!away)
+            foreach (var o in Objects)
+            {
+                if (o.ObjectKind != ObjectKind.Pc || o.ObjectIndex >= 200 || o.Address == player.Address || o is not ICharacter pal || Vector3.Distance(o.Position, player.Position) > 10f) continue;
+                if (!pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) && !pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.PartyMember)
+                    && !party.Any(m => m.Name == o.Name.TextValue)) continue;
+                company++;
+                if (reactions.DanceOf((Character*)o.Address) is { } theirs) moving.Add(theirs);
+            }
+        var most = DanceFloor.Most(moving.Count, company, dancing.Joined);
         dancePending = MathF.Max(0, dancePending - 0.25f);
         if (reactions.Held != null) dancePending = 0;
         var sits = follower.Seated || follower.UsingSeat || follower.Wandering;
-        switch (dancing.Update(yours != null, 0, 0, idle && !sits && near < 25f, reactions.Held != null || dancePending > 0 && !(todo.Count == 0 && whenBack == null && !playSoon && !respawn && dancePending < 12f), 0.25f))
+        switch (dancing.Update(yours != null, most ? moving.Count : 0, 0, idle && !sits && near < 25f && (yours != null || follower.PlayerSettled), reactions.Held != null || dancePending > 0 && !(todo.Count == 0 && whenBack == null && !playSoon && !respawn && dancePending < 12f), 0.25f))
         {
-            case DanceFloor.Step.Join: StartDancing(yours, near); break;
+            case DanceFloor.Step.Join:
+                dancedWith = yours != null ? "they're dancing" : $"{moving.Count} of the {company} friends and party members around them are dancing. Your owner wasn't dancing";
+                ChatLog($"{DateTime.Now:HH:mm:ss}   dances because {dancedWith}\n");
+                StartDancing(yours ?? moving.GroupBy(d => d).MaxBy(g => g.Count())?.Key, near, yours != null);
+                break;
             case DanceFloor.Step.Stop when reactions.Held is { } dance && (reactions.IsDance(dance.Name) || Mods.Alike(dance.Name, lastDance)): reactions.Release(); break;
         }
     }
@@ -1668,6 +1684,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void Glance(ulong at, float seconds) => (aim, glanceAt, glance) = (at, at, seconds);
 
+    // Why she joined in, for when she's asked.
+    private string dancedWith = "they're dancing";
+
     // The dance emote you did last, whether it's really a dance, and the mod that says so. Asked again now and then, since mods get switched.
     private (string Emote, bool Real, string Mod, long Until) dancedAs = (string.Empty, false, string.Empty, 0);
 
@@ -1687,7 +1706,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Comes over and dances. With one of your dance mods if there's one that works for her.</summary>
-    private void StartDancing(string? yours, float near)
+    private void StartDancing(string? yours, float near, bool you)
     {
         var her = actor.ObjectIndex;
         var own = mods.Own(her, Others());
@@ -1708,8 +1727,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var (dance, mod) = dancing.Pick(yours, modded, lastDance);
         if (!reactions.Knows(dance)) dance = "dance";
         lastDance = mod ?? dance;
-        lately.Add($"you joined in dancing with them{(mod != null ? $", with the dance from the mod \"{mod}\"" : string.Empty)}");
-        ChatLog($"{DateTime.Now:HH:mm:ss}   joins in dancing: {dance}{(mod != null ? $" with \"{mod}\"" : string.Empty)} | you: {yours ?? "-"} | {modded.Count} modded dances to choose from\n");
+        lately.Add($"you joined in dancing with {(you ? "them" : "their friends")}{(mod != null ? $", with the dance from the mod \"{mod}\"" : string.Empty)}");
+        ChatLog($"{DateTime.Now:HH:mm:ss}   joins in dancing: {dance}{(mod != null ? $" with \"{mod}\"" : string.Empty)} | {(you ? "you" : "friends")}: {yours ?? "-"} | {modded.Count} modded dances to choose from\n");
         List<Answer> steps = [];
         // Over to you first. If she was told to wait where she is, she dances there.
         if (!stay && near > 2.6f) steps.Add(new Answer(string.Empty, Wish.Go));
@@ -1765,7 +1784,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (worn != null) wardrobe.Tidy(spawnedName, worn);
         var called = config.Outfit.Length > 0 && worn != null && Pieces(worn) == config.OutfitPieces ? $" That's the outfit they call \"{config.Outfit}\", so call it that. The names of its pieces may be wrong." : string.Empty;
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
-        if (dancing.Joined) doing += ". You joined in dancing by yourself, because they're dancing";
+        if (dancing.Joined) doing += $". You joined in dancing by yourself, because {dancedWith}";
         if (Condition[ConditionFlag.InCombat]) doing += ". They're in a fight, and you're there to cheer them on";
         else if (Condition[ConditionFlag.BoundByDuty]) doing += ". You've come along into a duty with them, for moral support";
         if (config.InParty) doing += ", in a party with them";
