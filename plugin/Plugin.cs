@@ -1,0 +1,1545 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Text;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Configuration;
+using Dalamud.Game.Chat;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Game.Command;
+using Dalamud.Game.Gui.ContextMenu;
+using Dalamud.Game.Text;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+
+namespace AiCompanion;
+
+[Serializable]
+public sealed class Config : IPluginConfiguration
+{
+    public int Version { get; set; } = 2;
+    public string Name = "Companion";
+    /// <summary>Her voice, or zero to match how she looks.</summary>
+    public ushort Voice;
+    public string VoiceGroup = string.Empty;
+    /// <summary>The Gemini key, scrambled by Windows. Empty means simple built-in replies.</summary>
+    public string Key = string.Empty;
+    /// <summary>The Groq key, kept the same way.</summary>
+    public string GroqKey = string.Empty;
+    /// <summary>The code you share with friends, scrambled like the keys.</summary>
+    public string SyncCode = string.Empty;
+    public string MuseKey = string.Empty;
+    /// <summary>The most Muse may cost in a month, in dollars.</summary>
+    public float MuseLimit = 10f;
+    /// <summary>Her attitude, from 0 (submissive) to 100 (bratty).</summary>
+    public int Bratty = 50;
+    /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
+    public float HipsUp = 0.1f, HipsForward;
+    /// <summary>Where her feet go for that, from last time.</summary>
+    public float FitForward = 0.3f, FitUp = -0.45f;
+    /// <summary>Which way seats face, in quarter turns. Learned the same way.</summary>
+    public int SeatTurns;
+    /// <summary>What she's taken off, so she can put it back on.</summary>
+    public List<TakenOff> Off = [];
+    /// <summary>She was told not to run.</summary>
+    public bool WalkOnly;
+    /// <summary>What she was wearing when she left.</summary>
+    public List<LastLook> Looks = [];
+    /// <summary>Penumbra mods she was asked to turn on or off.</summary>
+    public List<ModChoice> Mods = [];
+    /// <summary>Phrases you taught her.</summary>
+    public List<Trick> Tricks = [];
+}
+
+public sealed unsafe class Plugin : IDalamudPlugin
+{
+    // Kneeling is /cpose 1 while sitting on the ground.
+    private const int KneelPose = 1;
+    private const string Command = "/aicompanion";
+    private const string Version = "0.21.2";
+
+    [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
+    [PluginService] private static ICommandManager Commands { get; set; } = null!;
+    [PluginService] private static IFramework Framework { get; set; } = null!;
+    [PluginService] private static IObjectTable Objects { get; set; } = null!;
+    [PluginService] private static IClientState ClientState { get; set; } = null!;
+    [PluginService] private static ICondition Condition { get; set; } = null!;
+    [PluginService] private static ITargetManager Targets { get; set; } = null!;
+    [PluginService] private static IGameGui GameGui { get; set; } = null!;
+    [PluginService] private static IContextMenu ContextMenu { get; set; } = null!;
+    [PluginService] private static IGameInteropProvider Interop { get; set; } = null!;
+    [PluginService] private static IDataManager Data { get; set; } = null!;
+    [PluginService] private static IChatGui Chat { get; set; } = null!;
+    [PluginService] private static IPluginLog Log { get; set; } = null!;
+
+    // Situations where the companion steps out, then comes back by itself.
+    private static readonly ConditionFlag[] HideDuring =
+    [
+        ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51,
+        ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78,
+        ConditionFlag.Mounted, ConditionFlag.RidingPillion, ConditionFlag.InFlight,
+        ConditionFlag.Swimming, ConditionFlag.Diving,
+        ConditionFlag.BoundByDuty, ConditionFlag.BoundByDuty56, ConditionFlag.BoundByDuty95,
+    ];
+
+    // These only matter while she's coming along with you. Told to wait, she's fine where she is.
+    private static readonly ConditionFlag[] OnlyWithYou =
+        [ConditionFlag.Mounted, ConditionFlag.RidingPillion, ConditionFlag.InFlight, ConditionFlag.Swimming, ConditionFlag.Diving];
+    private (uint Zone, Vector3 At, float Facing)? post;
+
+    private readonly Config config;
+    private readonly CompanionActor actor = new();
+    private readonly Wardrobe wardrobe;
+    private readonly Friends friends;
+    private string syncInput = string.Empty, syncNote = string.Empty;
+    private readonly Touches touches;
+    private readonly HashSet<string> herLabels = [];
+    private float tellSlappy, quietTouch;
+    private bool slappyKnows, embraced, felt;
+    private readonly ModSwitch mods;
+    private bool dressed, respawn, retarget;
+    private float noteLook;
+    private (uint Zone, Vector3 At, float Facing, bool Stay, bool Sitting, List<Answer> Todo)? back;
+    private Action? whenBack;
+    private readonly HashSet<string> modsRestored = [], modsLoaded = [];
+    private readonly GameWorld world;
+    private readonly Follower follower;
+    private readonly Clicker clicker;
+    private readonly Reactions reactions;
+    private readonly Voices voices;
+    private readonly Idles idles = new();
+    private readonly Talk talk = new();
+    private readonly ChatLink chat;
+    private readonly List<(float In, Action Do)> soon = [];
+    private float noticeIn;
+    private bool looksBack;
+    private Voices.Group? herVoices;
+    private readonly ConcurrentQueue<Action> later = new();
+    private readonly Memory memory;
+    private readonly Brain brain;
+    private readonly List<string> unread = [];
+    private Keys keys;
+    private string geminiInput, groqInput, museInput, aiStatus = string.Empty;
+    private bool thinking;
+
+    private bool windowOpen, wanted, present, stay, overWindow;
+    private string spawnedName = string.Empty, nameInput, status = "Not spawned";
+    // How near she likes to be. It drifts a little, as it would with anyone.
+    private float closeness = 2f, closenessFor;
+    private float cooldown;
+    private int failures;
+    private float lookAround;
+    private float historyTimer;
+    private readonly Queue<string> history = new();
+    private Vector2 viewport;
+
+    public Plugin()
+    {
+        config = PluginInterface.GetPluginConfig() as Config ?? new Config();
+        config.Version = 2;
+        nameInput = config.Name;
+        memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
+        if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
+        actor.Note = EmoteLog;
+        brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
+        keys = new Keys(geminiInput = Secret.Unlock(config.Key), groqInput = Secret.Unlock(config.GroqKey), museInput = Secret.Unlock(config.MuseKey));
+        wardrobe = new Wardrobe(PluginInterface, Log, config.Off ??= [], config.Looks ??= [], () => PluginInterface.SavePluginConfig(config));
+        mods = new ModSwitch(PluginInterface, Log, config.Mods ??= [], () => PluginInterface.SavePluginConfig(config));
+        Mods.Known = name => Mods.Find(mods.All(), name).Count > 0;
+        touches = new Touches(Path.Combine(PluginInterface.ConfigDirectory.Parent!.FullName, "GrabbySlappy", "support_log"));
+        Mods.TurnedOn = name => mods.IsOn(spawnedName, name);
+        follower = new Follower(world = new GameWorld(PluginInterface));
+        follower.SeatFit = (config.FitForward, config.FitUp);
+        follower.WalkOnly = config.WalkOnly;
+        reactions = new Reactions(Data);
+        actor.Repeats = reactions.Repeats;
+        friends = new Friends(Objects, Log, wardrobe, reactions.Repeats, reactions.Exists);
+        syncInput = Secret.Unlock(config.SyncCode);
+        if (SyncCode.Read(syncInput) is { } shared) friends.Use(shared);
+        voices = new Voices(Data, Interop);
+        chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
+        clicker = new Clicker(GameGui, Targets, Objects);
+
+        Commands.AddHandler(Command, new CommandInfo((_, args) =>
+        {
+            if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(SaveReport);
+            else ToggleWindow();
+        }) { HelpMessage = "Open the AI Companion window." });
+        PluginInterface.UiBuilder.Draw += Draw;
+        PluginInterface.UiBuilder.OpenMainUi += ToggleWindow;
+        PluginInterface.UiBuilder.OpenConfigUi += ToggleWindow;
+        ContextMenu.OnMenuOpened += OnMenuOpened;
+        Chat.ChatMessage += OnChat;
+        Framework.Update += OnUpdate;
+        Log.Information($"AI Companion {Version} loaded.");
+    }
+
+    private void ToggleWindow() => windowOpen = !windowOpen;
+
+    /// <summary>
+    /// Glamourer and Penumbra only recognise "First Last" names, each part capitalised.
+    /// A single name gets "Companion" as a surname.
+    /// </summary>
+    internal static string FullName(string input, string player)
+    {
+        var parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => new string(p.Where(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z').ToArray()))
+            .Where(p => p.Length >= 2)
+            .Select(p => char.ToUpperInvariant(p[0]) + p[1..Math.Min(p.Length, 10)].ToLowerInvariant())
+            .Take(2).ToList();
+        if (parts.Count == 0) parts.Add("My");
+        if (parts.Count == 1) parts = parts[0] == "Companion" ? ["My", "Companion"] : [parts[0], "Companion"];
+        var name = string.Join(' ', parts);
+        // Never share the player's name, or changes to her would apply to the player too.
+        return name.Equals(player, StringComparison.OrdinalIgnoreCase) ? "My Companion" : name;
+    }
+
+    private void OnUpdate(IFramework framework)
+    {
+        try
+        {
+            while (later.TryDequeue(out var action)) action();
+            // The game's own frame time. Dalamud's is rounded to whole milliseconds, which makes fast movement stutter.
+            var game = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework.Instance();
+            var dt = game != null && game->FrameDeltaTime > 0 ? game->FrameDeltaTime : (float)framework.UpdateDelta.TotalSeconds;
+            Tick(dt);
+            RunSoon(dt);
+        }
+        catch (Exception e)
+        {
+            // Stop straight away rather than repeating the error every frame.
+            Log.Error(e, "Companion stopped after an error.");
+            wanted = false;
+            Remove("Stopped after an error (see /xllog)");
+        }
+        try
+        {
+            // Friends' companions show up whether yours is out or not.
+            if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
+            else friends.Hide();
+        }
+        catch (Exception e)
+        {
+            Log.Error(e, "Sync stopped after an error.");
+            friends.Stop();
+            syncNote = "Stopped after an error (see /xllog)";
+        }
+    }
+
+    private static readonly ConditionFlag[] HideFriends = [ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.BoundByDuty, ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78];
+
+    private void Tick(float dt)
+    {
+        if (!wanted)
+        {
+            if (present) Remove("Not spawned");
+            // Spawned again later, she starts out with you.
+            stay = false;
+            post = null;
+            return;
+        }
+
+        var player = Objects.LocalPlayer;
+        if (player == null || ClientState.IsPvP || ClientState.IsGPosing || (stay && present ? Condition.Any(HideDuring.Except(OnlyWithYou).ToArray()) : Condition.Any(HideDuring)))
+        {
+            if (present) Remove(string.Empty);
+            status = "Waiting (loading, mounted, swimming, in a duty, cutscene or group pose)";
+            cooldown = 1f;
+            return;
+        }
+
+        var native = (Character*)player.Address;
+        if (respawn)
+        {
+            respawn = false;
+            if (present)
+            {
+                // Gone and back on the same spot. It's the only thing that makes the game load her standing and walking animations again.
+                back = (ClientState.TerritoryType, follower.Position, follower.Rotation, stay, follower.Seated && !follower.InChair, [.. todo]);
+                retarget = Targets.Target?.Address == actor.Address;
+                Remove("Changing...");
+                cooldown = 0.4f;
+                return;
+            }
+        }
+        if (!present)
+        {
+            cooldown -= dt;
+            if (cooldown > 0) return;
+
+            spawnedName = FullName(config.Name, player.Name.TextValue);
+            if (!actor.Spawn(native, player.Position, player.Rotation, spawnedName))
+            {
+                cooldown = 2f;
+                Log.Warning("The game refused to create the character.");
+                if (++failures >= 3) { wanted = false; status = "Couldn't spawn: the game refused"; }
+                return;
+            }
+            failures = 0;
+            present = true;
+            dressed = false;
+            looksBack = false;
+            chat.Name = spawnedName;
+            reactions.Reset();
+            follower.Reset(player.Position, player.Rotation, player.Position);
+            // Told to wait before a loading screen or the like? Back to that spot. In another area, she's come along.
+            if (back is { } same && same.Zone == ClientState.TerritoryType && Vector3.Distance(same.At, player.Position) < 25f)
+            {
+                follower.Reset(same.At, same.Facing, player.Position);
+                stay = same.Stay;
+                if (same.Sitting) follower.Sit();
+                todo.AddRange(same.Todo);
+                sinceStep = 0;
+            }
+            else if (stay && post is { } kept && kept.Zone == ClientState.TerritoryType) follower.Reset(kept.At, kept.Facing, player.Position);
+            else
+            {
+                stay = false;
+                follower.CatchUp(closeness);
+            }
+            back = null;
+            Log.Information($"Companion spawned as {spawnedName}.");
+        }
+
+        // Only changes while she's on the move, so it never makes her shuffle about.
+        if ((closenessFor -= dt) <= 0 && follower.Gait is (Gait.Walk or Gait.Run))
+        {
+            closeness = 1.6f + Chance() * 0.9f;
+            closenessFor = 20f + Chance() * 60f;
+        }
+        follower.PlayerFacing = player.Rotation;
+        if ((lookAround -= dt) <= 0)
+        {
+            lookAround = 0.25f;
+            follower.Others = Objects
+                .Where(o => (o.ObjectKind is ObjectKind.Pc or ObjectKind.BattleNpc or ObjectKind.EventNpc)
+                            && o.Address != player.Address && o.Address != actor.Address
+                            && (Vector3.Distance(o.Position, player.Position) < 5f || Vector3.Distance(o.Position, follower.Position) < 5f))
+                .Select(o => o.Position).ToList();
+        }
+        follower.Update(player.Position, native->IsJumping(), closeness, dt, stay);
+        post = stay ? (ClientState.TerritoryType, follower.Position, follower.Rotation) : null;
+
+        if ((historyTimer += dt) >= 0.1f)
+        {
+            historyTimer = 0;
+            history.Enqueue($"{DateTime.Now:HH:mm:ss.f} you={player.Position:F2} facing={player.Rotation:F2} jump={native->IsJumping()} her={follower.Position:F2} {follower.Gait} {follower.Debug}");
+            if (history.Count > 300) history.Dequeue();
+        }
+
+        // Target her and she targets you back, once she's noticed.
+        reactions.Acting = actor.Acting;
+        var targeted = actor.Address != 0 && Targets.Target?.Address == actor.Address;
+        if (targeted == looksBack) noticeIn = targeted ? 1f + Chance() * 1.8f : 0.7f + Chance() * 1.3f;
+        else if ((noticeIn -= dt) <= 0) looksBack = targeted;
+        var emote = reactions.Update(native, player.Position, targeted, Targets.Target != null && !targeted, follower, dt, out var beckoned);
+        if (beckoned && reactions.Held is not { Planted: true })
+        {
+            stay = false;
+            reactions.Release();
+            follower.ComeHere();
+        }
+        DoNext(dt);
+        LearnFromYou(dt);
+        FitSeat(dt);
+        if (follower.CantReach)
+        {
+            follower.CantReach = false;
+            Trouble(talk.SeatOutOfReach(spawnedName), "You couldn't find a way to walk to that seat.");
+        }
+        if (follower.VisitReady)
+        {
+            follower.VisitReady = false;
+            if (emoteAfterWalk.Length > 0) follower.StayAWhile(reactions.Perform(emoteAfterWalk));
+            // Something she keeps up, like a dance, is still for them.
+            heldForThem = reactions.Held != null;
+            if (sitAfterWalk) follower.SitHere();
+        }
+        Slappy(dt);
+        idles.Chair = follower.InChair;
+        if (actor.Settled && !dressed)
+        {
+            dressed = true;
+            noteLook = 5f;
+            ChatLog($"   back in what she had on: {wardrobe.WearLast(actor.ObjectIndex, spawnedName)}\n");
+            if (modsRestored.Add(spawnedName) && mods.Restore(actor.ObjectIndex, Others(), spawnedName)) respawn = true;
+            if (retarget && Targets.Target == null && Objects.FirstOrDefault(o => o.Address == actor.Address) is { } herself) Targets.Target = herself;
+            retarget = false;
+            if (!respawn && whenBack is { } then)
+            {
+                whenBack = null;
+                soon.Add((0.5f, then));
+            }
+        }
+        // The game can take her away without warning, so it's noted now and then as well.
+        if (dressed && actor.Settled && (noteLook -= dt) <= 0)
+        {
+            noteLook = 10f;
+            wardrobe.Remember(actor.ObjectIndex, spawnedName);
+        }
+        // A dance ends when you wander off. Playing dead doesn't.
+        if (reactions.Held == null) { heldFrom = player.Position; heldForThem = false; }
+        else if (!reactions.Held.Planted && !stay && Vector3.Distance(player.Position, heldFrom) > 6f && Vector3.Distance(player.Position, follower.Position) > 6f) reactions.Release();
+        follower.Committed = reactions.Committed || embraced;
+        follower.Frozen = reactions.Held != null || reactions.Outro != 0;
+        follower.Busy = reactions.Busy || reactions.Dance != 0;
+        var fidget = idles.Update(follower.Still && follower.PlayerSettled && !follower.Turning && (follower.Standing || follower.Seated), follower.Seated, dt, follower.Busy);
+        if (emote == 0) emote = fidget;
+        var her = actor.Live;
+        herVoices = voices.For(her);
+        var voice = voices.Choose(her, native, config.Voice, config.VoiceGroup);
+        var act = new Act(reactions.Dance, idles.Pose, idles.Intro, emote, voice, reactions.Held?.Intro ?? 0, reactions.Outro);
+        if (follower.NoRoom)
+        {
+            follower.NoRoom = false;
+            follower.GetUp();
+            var line = talk.NoRoom(spawnedName);
+            brain.Said(line, "You tried to go where they asked, but people or things fill every free spot there.");
+            Say(line, 0.6f);
+        }
+        var body = new Body(follower.Position, follower.Rotation, follower.Gait, follower.Playback, follower.InChair);
+        if (!actor.Update(body, follower.MindsThem || heldForThem ? Them() : looksBack ? &native->GameObject : null, act))
+        {
+            present = false;
+            cooldown = 1f;
+            Log.Information("The game removed the companion; respawning.");
+            return;
+        }
+
+        if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, dt);
+        if (actor.Drawn) clicker.Update(actor, follower.Position, overWindow, viewport, dt);
+        status = !actor.Drawn ? "Loading model..." : stay ? "Staying put" : follower.Wandering ? "Wandering" : $"{follower.Gait}, {follower.Mode}";
+    }
+
+    private static float Chance() => Random.Shared.NextSingle();
+
+    private void RunSoon(float dt)
+    {
+        for (var i = 0; i < soon.Count; i++)
+        {
+            var (left, action) = soon[i];
+            soon[i] = (left - dt, action);
+        }
+        // Snapshot first: what runs may add more.
+        var due = soon.Where(s => s.In <= 0).Select(s => s.Do).ToList();
+        soon.RemoveAll(s => s.In <= 0);
+        foreach (var action in due) action();
+    }
+
+    private static void Show(XivChatType type, string name, string text)
+        => Chat.Print(new XivChatEntry { Type = type, Name = name, Message = text });
+
+    // A real tell came in, so the reply key belongs to them again.
+    private void OnChat(IHandleableChatMessage message)
+    {
+        if (message.LogKind == XivChatType.TellIncoming && spawnedName.Length > 0 && !message.Sender.TextValue.Contains(spawnedName))
+            chat.SomeoneElseWrote();
+    }
+
+    private void Say(string line, float after)
+        => soon.Add((after, () =>
+        {
+            // Her ready-made lines too, but names of people keep their capitals.
+            var typed = line.Length > 0 && char.IsUpper(line[0]) && !People().Any(p => line.StartsWith(p.Name.TextValue.Split(' ')[0])) ? Persona.Casual(line) : line;
+            Show(XivChatType.TellIncoming, spawnedName, typed);
+            ChatLog($"{DateTime.Now:HH:mm:ss} HER: {typed}\n");
+            if (Objects.LocalPlayer is { } player) chat.SheWrote(player.HomeWorld.Value.Name.ExtractText(), (ushort)player.HomeWorld.RowId);
+        }));
+
+    /// <summary>You sent her a tell. She reads it, types something back, and then does what you asked.</summary>
+    /// <param name="show">Whether your line still needs to be put in the chat log.</param>
+    private void Hear(string message, bool show)
+    {
+        if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
+        if (!wanted)
+        {
+            Chat.Print($"{spawnedName} isn't here right now.", "AI Companion");
+            return;
+        }
+        if (Talk.AsksWhoIsHere(message, People().Select(o => o.Name.TextValue).ToList()) is { } here)
+        {
+            // The plugin knows this for certain, so the AI doesn't get a say. It isn't told the names either.
+            memory.Add(new Memory.Line(false, message));
+            brain.Said(here.Count == 0 ? "I don't see them." : "I can see them.", "You looked around and told them exactly who is near.");
+            Respond(new Answer(WhoIsHere(here)), 0);
+            return;
+        }
+        if (Lesson(message) is { } learned)
+        {
+            memory.Add(new Memory.Line(false, message));
+            brain.Said(learned, "They were teaching you phrases, or asking about the ones you know.");
+            ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   tricks: {string.Join(" / ", config.Tricks.Select(t => $"{t.Phrase} -> {t.Does}"))}\n");
+            Respond(new Answer(learned), 0);
+            return;
+        }
+        if (!keys.Any)
+        {
+            var simple = Local(message);
+            if (Taught(message) is { } known) simple = Several(known, "Like this?");
+            Keep(message, simple.Line);
+            Respond(simple, 0);
+            return;
+        }
+        // Something you taught her: she does it right away, and only what she says about it takes some thought.
+        if (Taught(Roleplay.Spoken(message)) is { } steps)
+        {
+            alreadyDoing = true;
+            steps = Talk.Sensible(steps);
+            ChatLog($"{DateTime.Now:HH:mm:ss} heard \"{message}\", does: {string.Join(", ", steps.Select(s => $"{s.Wish} {s.Emote}{s.Worn}".Trim()))}\n");
+            soon.Add((0.35f, () =>
+            {
+                todo.Clear();
+                todo.AddRange(steps);
+                sinceStep = 99f;
+            }));
+        }
+        unread.Add(message);
+        if (!thinking) Think();
+    }
+
+    private bool alreadyDoing;
+    private readonly Roleplay roleplay = new();
+    private int room;
+
+    /// <summary>What a request comes down to, or null if she can't do all of it.</summary>
+    private List<Answer>? Understand(string wording) => Understand(wording, out _);
+
+    private List<Answer>? Understand(string wording, out string unclear)
+    {
+        var steps = talk.Everything(wording, reactions.Knows, People().Select(o => o.Name.TextValue).ToList(), TargetedPlayer(), out unclear);
+        // A mod has to be there, and it has to be clear which one.
+        if (steps?.Where(s => Mods.Is(s.Wish) && Mods.Find(mods.All(), s.Emote).Count != 1).Select(s => s.Emote).FirstOrDefault() is not { } mod) return steps;
+        unclear = $"the {mod} mod";
+        return null;
+    }
+
+    /// <summary>Learning, forgetting and listing phrases. Returns what she says about it, or null if the message is about something else.</summary>
+    private string? Lesson(string message)
+    {
+        if (Tricks.Teach(message, wording => Understand(wording, out var unclear) == null ? unclear : null) is { } lesson)
+        {
+            if (lesson.Does.Length == 0) return $"I don't know how to do \"{lesson.Unclear}\". Say it like you'd normally tell me, with the exact mod name.";
+            config.Tricks.RemoveAll(t => t.Phrase == lesson.Phrase);
+            config.Tricks.Add(new Trick { Phrase = lesson.Phrase, Does = lesson.Does });
+            PluginInterface.SavePluginConfig(config);
+            return $"Got it, \"{lesson.Phrase}\" means {lesson.Does}.";
+        }
+        if (Tricks.Forget(message, config.Tricks) is { } gone)
+        {
+            config.Tricks.Remove(gone);
+            PluginInterface.SavePluginConfig(config);
+            return $"Okay, forgot \"{gone.Phrase}\".";
+        }
+        if (Tricks.AsksForList(message)) return config.Tricks.Count == 0 ? "You haven't taught me any yet." : $"I know {string.Join(", ", config.Tricks.Take(12).Select(t => $"\"{t.Phrase}\""))}.";
+        return null;
+    }
+
+    /// <summary>What you taught her to do when you say this, or null.</summary>
+    private List<Answer>? Taught(string message) => Tricks.Heard(message, config.Tricks) is { } trick ? Understand(trick.Does) : null;
+
+    private Answer Several(List<Answer> steps, string line)
+    {
+        next = [.. steps.Skip(1)];
+        return steps[0] with { Line = line };
+    }
+
+    /// <summary>Without the AI she still hears you, so it's kept for when the AI is back.</summary>
+    private void Keep(string message, string reply)
+    {
+        memory.Add(new Memory.Line(false, message));
+        brain.Said(reply, "A quick reply while you were distracted.");
+    }
+
+    private void WipeMemory()
+    {
+        unread.Clear();
+        memory.Clear();
+        config.Tricks.Clear();
+        PluginInterface.SavePluginConfig(config);
+        // The log has the same things in it, so that goes too.
+        try { File.Delete(ChatLogPath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't delete the chat log."); }
+        chatLogOpen = false;
+        loggedNotes = string.Empty;
+        // An answer still on its way belongs to what she just forgot.
+        asked++;
+        thinking = false;
+    }
+
+    private Answer Local(string message) => reactions.Held != null && Talk.MeansStop(message) ? new Answer("Mm? Okay.", Wish.GetUp) : talk.Reply(message, spawnedName, reactions.Knows, People().Select(p => p.Name.TextValue).ToList(), TargetedPlayer());
+
+    /// <summary>Other players close enough for her to wave at. Their names are only matched here, never sent anywhere.</summary>
+    private IEnumerable<IGameObject> People()
+        => Objects.LocalPlayer is not { } player ? [] : Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.Address != player.Address && o.Address != actor.Address
+               && o.Name.TextValue.Length > 0 && Vector3.Distance(o.Position, player.Position) < 25f)
+            .OrderBy(o => Vector3.Distance(o.Position, player.Position));
+
+    private string? Targeted() => Targets.Target is { ObjectKind: ObjectKind.Pc } t && t.Address != actor.Address && t.Address != Objects.LocalPlayer?.Address ? t.Name.TextValue : null;
+
+    private string lastPerson = string.Empty;
+
+    /// <summary>Who "my friend" or "her" is: your target, otherwise whoever you last mentioned, otherwise the closest one.</summary>
+    private string? TargetedPlayer()
+        => Targeted() ?? People().FirstOrDefault(p => p.Name.TextValue == lastPerson)?.Name.TextValue ?? People().FirstOrDefault()?.Name.TextValue;
+
+    /// <summary>The closest few, in order. The AI only hears where they are, as person 1, person 2 and so on.</summary>
+    private List<string> seen = [];
+
+    // Names you've typed yourself, so she can tell who you mean. Nobody else's name is passed on.
+    private readonly HashSet<string> typed = new(StringComparer.OrdinalIgnoreCase);
+
+    // Names Google's filter trips over. It gets "person 1" for these instead.
+    private readonly HashSet<string> unsayable = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The same message with nearby people's names taken out. Null if there weren't any.</summary>
+    private string? WithoutNames(string message)
+    {
+        var clean = message;
+        for (var i = 0; i < seen.Count; i++)
+            foreach (var part in seen[i].Split(' ').Where(n => n.Length > 1))
+            {
+                var without = System.Text.RegularExpressions.Regex.Replace(clean, $@"\b{System.Text.RegularExpressions.Regex.Escape(part)}\b", $"person {i + 1}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (without == clean) continue;
+                clean = without;
+                unsayable.Add(part);
+                typed.Remove(part);
+            }
+        return clean == message ? null : clean;
+    }
+
+    private string WhoIsHere(List<string> names)
+    {
+        if (Objects.LocalPlayer is not { } player || names.Count == 0) return People().Any() ? "Nope, they're not around here." : "Nobody but you right now.";
+        var first = names.Take(5).Select(n => n.Split(' ')[0]).ToList();
+        if (names.Count == 1 && People().FirstOrDefault(p => p.Name.TextValue == names[0]) is { } one)
+            return $"Yep, I see {first[0]}! {(Vector3.Distance(one.Position, player.Position) < 3f ? "Right next to you." : $"About {Vector3.Distance(one.Position, player.Position):F0} steps from you.")}";
+        return $"I see {string.Join(", ", first.SkipLast(1))} and {first[^1]}{(names.Count > 5 ? $", plus {names.Count - 5} more" : "")}.";
+    }
+
+    private string DescribePeople(IGameObject player)
+    {
+        var near = People().Where(p => Vector3.Distance(p.Position, player.Position) < 25f).Take(8).ToList();
+        seen = near.Select(p => p.Name.TextValue).ToList();
+        if (near.Count == 0) return " No other players are close by.";
+        var target = Targeted();
+        return " Other players close by: " + string.Join("; ", near.Select((p, i) =>
+        {
+            var d = p.Position - player.Position;
+            var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
+            var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(typed.Contains));
+            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}";
+        })) + ".";
+    }
+
+    /// <summary>Turns "person 1" back into a name, here on this PC.</summary>
+    private string WithNames(string text, bool firstOnly) => System.Text.RegularExpressions.Regex.Replace(text, @"\bperson (\d)\b", m =>
+    {
+        var i = m.Groups[1].Value[0] - '1';
+        return i < 0 || i >= seen.Count ? "them" : firstOnly ? seen[i].Split(' ')[0] : seen[i];
+    }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private int asked;
+    private readonly HashSet<string> warned = [];
+    private string? emoteNames;
+    private string lastDone = string.Empty;
+
+    /// <summary>Asks the AI about everything you've sent since she last answered.</summary>
+    /// <param name="again">What to ask once more, after Google refused it the first time.</param>
+    private void Think(string? again = null)
+    {
+        if (Objects.LocalPlayer is not { } player) return;
+        var message = again ?? string.Join("\n", unread);
+        if (again == null) unread.Clear();
+        thinking = true;
+        var (onlyFelt, onlyTalk) = (felt, alreadyDoing);
+        felt = alreadyDoing = false;
+        if (again == null) room = roleplay.Room(message, onlyFelt);
+        // What you do yourself between asterisks isn't an order.
+        var order = Roleplay.Spoken(message);
+        var turn = ++asked;
+        var started = DateTime.UtcNow;
+        foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
+        var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene(), config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
+        // The answer arrives on another thread, so it's handed back to the game's own.
+        var asked0 = $"{DateTime.Now:HH:mm:ss} you: {message}{(room > 0 ? $" (roleplay, up to {room})" : string.Empty)}\n   told her: {Scene()}\n";
+        ask.ContinueWith(t => later.Enqueue(() =>
+        {
+            if (t.IsCompletedSuccessfully) ChatLog(asked0 + $"   said: {t.Result.Say} | do: {t.Result.Do} | {t.Result.Problem} {t.Result.Detail}\n");
+            if (turn != asked) return;
+            thinking = false;
+            foreach (var service in new[] { "Meta", "Groq", "Google" })
+                if (t.IsCompletedSuccessfully && t.Result.Say != null && t.Result.Detail.Contains($"{service} didn't accept the key") && warned.Add(service + keys.GetHashCode()))
+                    Chat.Print($"{service} didn't accept your key, so she's using the other one. Check it in her window.", "AI Companion");
+            if (keys.Muse.Length > 0 && brain.Purse.Spent > brain.Purse.Limit * 0.99 && warned.Add($"limit {DateTime.Now:yyyy-MM}"))
+                Chat.Print($"Muse has reached this month's ${brain.Purse.Limit:F0} limit, so she's on the free ones until next month.", "AI Companion");
+            if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
+            var thought = t.IsCompletedSuccessfully ? t.Result : new Thought(null, string.Empty, "Something went wrong");
+            if (t.Exception != null) Log.Error(t.Exception, "The AI reply failed.");
+            if (thought.Problem.Length > 0 && thought.Problem != aiStatus) Chat.Print($"{thought.Problem}. Using simple replies for now.", "AI Companion");
+            aiStatus = thought.Problem;
+            if (wanted)
+            {
+                var people = People().Select(o => o.Name.TextValue).ToList();
+                var answer = new Answer(string.Empty);
+                if (thought.Say == null && onlyFelt) { }
+                else if (thought.Say == null)
+                {
+                    // Without the AI, the simple replies take over.
+                    answer = Local(WithNames(message, false));
+                    // Canned small talk mostly misses the point, so that's only for when there's no AI at all.
+                    if (!answer.Missing && talk.Command(WithNames(message, false), reactions.Knows, people, TargetedPlayer()) == null && !(reactions.Held != null && Talk.MeansStop(message)))
+                        answer = new Answer(talk.Missed(spawnedName));
+                    if (onlyTalk) answer = new Answer("Like this?");
+                    // Something Google won't read would only get the next message refused as well.
+                    if (!thought.Blocked) Keep(message, answer.Line);
+                }
+                else
+                {
+                    // Her actions are worded like requests, so they go through the same rules as yours.
+                    var steps = new List<Answer>();
+                    lastDone = string.Empty;
+                    foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        // One of the phrases you taught her.
+                        if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
+                        else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step) lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
+                        else if (step.Missing)
+                        {
+                            lastDone = $" You couldn't do \"{part}\": nobody nearby has that name.";
+                            thought = thought with { Say = step.Line };
+                        }
+                        else steps.Add(step);
+                    }
+                    // She never just talks about it: if you clearly told her to do something, it gets done.
+                    if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { Wish: Wish.NextPose, Pose: 0 or < 0 } pose) steps = [.. steps.Where(s => s.Wish is not (Wish.NextPose or Wish.Wait or Wish.GetUp)), pose];
+                    if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait)) steps.Add(new Answer(string.Empty, Wish.Wait));
+                    if (steps.Count == 0 && lastDone.Length == 0)
+                    {
+                        if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
+                        else if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { } told) steps.Add(told);
+                    }
+                    thought = thought with { Say = WithNames(thought.Say!, true) };
+                    answer = new Answer(thought.Say);
+                    // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
+                    if (reactions.Held != null && !Talk.SoundsLikeOrder(message, reactions.Names)) steps.Clear();
+                    if (reactions.Held != null && Talk.MeansStop(message)) steps = [new Answer(string.Empty, Wish.GetUp)];
+                    // About how fast she goes, not a request to go somewhere.
+                    if (Talk.Pace(order) is { } pace) steps = [.. steps.Where(s => s.Wish is not (Wish.Pace or Wish.Wander or Wish.Wait)), pace];
+                    // The name of a mod is taken from what you typed, in case the AI changed it.
+                    steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name).Count > 0);
+                    // Being touched isn't an order, and something you taught her is already on its way.
+                    if (onlyFelt || onlyTalk) steps.Clear();
+                    if (onlyTalk) lastDone = $" You just did what \"{message}\" means.";
+                    steps = Talk.Sensible(steps);
+                    if (steps.Count > 0)
+                    {
+                        lastDone += $" You last did: {(thought.Do.Length > 0 ? thought.Do : message)}.";
+                        answer = steps[0] with { Line = thought.Say };
+                        next = steps.Skip(1).ToList();
+                    }
+                }
+                Respond(answer, (float)(DateTime.UtcNow - started).TotalSeconds);
+            }
+            if (unread.Count > 0 && wanted) Think(); else unread.Clear();
+        }));
+    }
+
+    /// <summary>What's going on around her, for the AI. Nothing about other players.</summary>
+    private string Scene()
+    {
+        var place = Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().TryGetRow(ClientState.TerritoryType, out var zone) ? zone.PlaceName.ValueNullable?.Name.ExtractText() : null;
+        var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : follower.Seated ? "sitting down" : stay ? "waiting in one spot" : "standing with them or following them";
+        var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
+        if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
+    }
+
+    /// <param name="waited">Seconds already spent thinking, which count towards the time it takes her to type.</param>
+    private void Respond(Answer answer, float waited)
+    {
+        var typing = 0.9f + MathF.Min(2.2f, answer.Line.Length * 0.035f) + Chance() * 0.8f;
+        typing = MathF.Max(0.1f, typing - waited);
+        // Sometimes she just does it, without a word.
+        if (answer.Line.Length > 0) Say(answer.Line, typing);
+        if (answer.Wish == Wish.None) return;
+        List<Answer> all = [answer, .. next];
+        next = [];
+        soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
+        {
+            todo.Clear();
+            todo.AddRange(all);
+            sinceStep = 99f;
+        }));
+    }
+
+    private List<Answer> next = [];
+    private readonly List<Answer> todo = [];
+    private float sinceStep, patience;
+
+    /// <summary>Works through what she was told, one thing at a time.</summary>
+    private void DoNext(float dt)
+    {
+        sinceStep += dt;
+        // While she's coming back she isn't herself yet: anything she took off now would be put back on.
+        if (todo.Count == 0 || !dressed || respawn) return;
+        // The first one interrupts whatever she's doing. After that, each waits for the one before, within reason.
+        if (sinceStep < 90f && (sinceStep < 0.5f || sinceStep < (follower.Wandering ? 3600f : 25f) && (!follower.Settled || reactions.Performing))) return;
+        var step = todo[0];
+        // She can do this in any pose, so nothing else has to stop for it.
+        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish == Wish.Pace) && sinceStep >= 0.5f)
+        {
+            todo.RemoveAt(0);
+            Obey(step);
+            return;
+        }
+        // Lets her finish an emote first, unless she's told to stop.
+        if (reactions.Held == null && reactions.Committed && step.Wish != Wish.Wait && (patience += dt) < 20f) return;
+        patience = 0;
+        // She's in the middle of something without an end. Being told to do something else ends it, once it's had a fair turn.
+        if (reactions.Held != null && step.Wish != Wish.Wait)
+        {
+            if (sinceStep is < 90f and < 10f) return;
+            reactions.Release();
+            sinceStep = 0;
+            return;
+        }
+        // No sitting version of this one, so up she gets.
+        if (step is { Wish: Wish.Emote, At.Length: 0 } && !follower.Standing && !reactions.WorksSeated(step.Emote, follower.InChair))
+        {
+            if (sinceStep >= 90f || follower.Settled)
+            {
+                if (idles.Hold is { Seated: true }) idles.Hold = null;
+                follower.GetUp();
+                sinceStep = 0;
+            }
+            return;
+        }
+        todo.RemoveAt(0);
+        sinceStep = 0;
+        Obey(step);
+    }
+
+    private void Obey(Answer answer)
+    {
+        if (!present) return;
+        // Kneeling lasts until she's asked for something else to do with her legs.
+        if (answer.Kneel) idles.Hold = (true, KneelPose);
+        else if (answer.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander && idles.Hold is not { Seated: false }) idles.Hold = null;
+        switch (answer.Wish)
+        {
+            case Wish.ModOn or Wish.ModOff or Wish.ModPlay: SwitchMod(answer); break;
+            case Wish.Undress or Wish.Dress or Wish.Outfit: ChangeClothes(answer); break;
+            case Wish.Pace:
+                follower.WalkOnly = config.WalkOnly = !answer.Jog;
+                PluginInterface.SavePluginConfig(config);
+                ChatLog($"   pace: {(answer.Jog ? "may run" : "only walks")}\n");
+                break;
+            case Wish.NextPose:
+                if (answer.Pose is < 0) idles.Hold = null;
+                else if (answer.Pose is { } number)
+                {
+                    // A standing pose means standing.
+                    if (answer.Up) { follower.GetUp(); idles.Hold = (false, number); break; }
+                    if (answer.Sit && !follower.Seated) follower.Sit();
+                    idles.Hold = (answer.Sit || follower.Seated, number);
+                }
+                else idles.Next(follower.Seated);
+                break;
+            case Wish.Wander:
+                stay = false;
+                follower.Wander(answer.Jog, answer.For);
+                break;
+            case Wish.Seat:
+                if (!TakeSeat(answer.Near, answer.Other) && answer.Ground) follower.Sit();
+                else if (!follower.UsingSeat) Trouble(talk.NoSeat(spawnedName), "There's no free seat nearby.");
+                break;
+            case Wish.Go when answer.At.Length > 0:
+                if (People().FirstOrDefault(p => p.Name.TextValue == answer.At) is not { } by) break;
+                stay = false;
+                lastPerson = answer.At;
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = answer.Sit;
+                var byId = visiting = by.GameObjectId;
+                follower.StandBy(() => Objects.FirstOrDefault(o => o.GameObjectId == byId)?.Position, () => Objects.FirstOrDefault(o => o.GameObjectId == byId)?.Rotation ?? 0f, answer.Where);
+                break;
+            // You're in a chair yourself: she takes one too, if there is one.
+            case Wish.Sit or Wish.Go when answer is { Sit: true, Kneel: false, Where: Spot.Beside or Spot.Left or Spot.Right or Spot.Front } && !answer.Ground && YouSit() && TakeSeat(true, false): break;
+            case Wish.Go when answer.Where == Spot.Closer:
+                stay = false;
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = answer.Sit;
+                visiting = Objects.LocalPlayer?.GameObjectId ?? 0;
+                follower.ComeClose();
+                break;
+            case Wish.Go:
+                stay = false;
+                if (answer.Sit) follower.Sit(); else follower.GetUp();
+                follower.ComeHere(answer.Where, false);
+                break;
+            case Wish.Sit: follower.Sit(); break;
+            case Wish.Jump: follower.Jump(); break;
+            case Wish.Spin: follower.Spin(); break;
+            case Wish.Emote when answer.At.Length > 0:
+                if (People().FirstOrDefault(p => p.Name.TextValue == answer.At) is not { } someone) break;
+                lastPerson = answer.At;
+                sitAfterWalk = false;
+                var id = visiting = someone.GameObjectId;
+                var touching = answer.Emote is "slap" or "pet" or "hug" or "embrace" or "poke" or "high five" or "fist bump" or "dote" or "comfort" or "soothe";
+                emoteAfterWalk = answer.Emote;
+                follower.GoUpTo(() => Objects.FirstOrDefault(o => o.GameObjectId == id)?.Position, touching ? 0.75f : 1.1f, answer.Where, () => Objects.FirstOrDefault(o => o.GameObjectId == id)?.Rotation ?? 0f,
+                    answer.Emote switch { "hug" or "embrace" => 0.35f, "dote" or "comfort" or "soothe" or "poke" => 0.5f, "pet" or "slap" or "high five" or "fist bump" => 0.6f, _ => null });
+                break;
+            case Wish.Emote: reactions.Perform(answer.Emote); break;
+            case Wish.GetUp: follower.GetUp(); break;
+            case Wish.Follow:
+                stay = false;
+                follower.Follow();
+                break;
+            case Wish.Wait:
+                if (follower.UsingSeat && !follower.InChair) follower.Relax();
+                stay = true;
+                break;
+            case Wish.LookAtMe: follower.LookAtMe(); break;
+            case Wish.LookAway: follower.Face(Follower.WrapAngle(follower.Rotation + MathF.PI)); break;
+            case Wish.SameWay when Objects.LocalPlayer is { } player: follower.Face(player.Rotation); break;
+            default: reactions.Play(answer.Wish); break;
+        }
+    }
+
+    /// <summary>Everybody else's slot in the object list, yours included.</summary>
+    private List<int> Others() => [.. Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.Address != actor.Address).Select(o => (int)o.ObjectIndex)];
+
+    private void SwitchMod(Answer answer)
+    {
+        if (actor.ObjectIndex is var her && her < 0) return;
+        var on = answer.Wish == Wish.ModOn;
+        var hits = Mods.Find(mods.All(), answer.Emote);
+        // Names of mods are only shown here, they aren't sent to the AI.
+        if (hits.Count == 0) { Trouble("I can't find a mod called that.", "None of their Penumbra mods has that name."); return; }
+        if (hits.Count > 1)
+        {
+            brain.Said("Which one?", "More than one mod fits that name, so you asked which.");
+            Say($"Which one? There's {string.Join(", ", hits.Take(5).Select(h => h.Name))}{(hits.Count > 5 ? $" and {hits.Count - 5} more" : string.Empty)}.", 0.5f);
+            return;
+        }
+        if (answer.Wish == Wish.ModPlay)
+        {
+            mods.Look(her, hits[0].Folder, hits[0].Name);
+            PlayMod(hits[0].Folder, hits[0].Name);
+            return;
+        }
+        if (!on)
+        {
+            reactions.Release();
+            modsLoaded.Remove(hits[0].Folder);
+        }
+        var result = mods.Set(her, Others(), spawnedName, hits[0].Folder, hits[0].Name, on);
+        ChatLog($"   mod: {answer.Wish} \"{answer.Emote}\" -> {hits[0].Name}: {result} {mods.Problem}\n");
+        switch (result)
+        {
+            case ModSwitch.Result.Already or ModSwitch.Result.Done when on:
+                // Loads everything of hers again, or she might still have the old animation in memory.
+                var (folder, name) = hits[0];
+                var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder);
+                modsLoaded.Add(folder);
+                if (ready) soon.Add((0.1f, () => PlayMod(folder, name)));
+                else
+                {
+                    whenBack = () => PlayMod(folder, name);
+                    respawn = true;
+                }
+                break;
+            case ModSwitch.Result.Done:
+                // Off again: same thing, or she'd keep the modded animation.
+                whenBack = null;
+                respawn = true;
+                break;
+            case ModSwitch.Result.Already: Trouble(on ? "That one's already on." : "That one's already off.", "The mod was already that way."); break;
+            case ModSwitch.Result.Shared:
+                Trouble("I can't, that would change yours too.", "You share a Penumbra collection with someone else, so changing a mod would change them as well.");
+                Chat.Print($"{spawnedName} uses the same Penumbra collection as you or somebody nearby, so changing her mods would change theirs. Give her a collection of her own in Penumbra's Collections tab first.", "AI Companion");
+                break;
+            case ModSwitch.Result.Failed: Trouble("It won't let me.", "Penumbra didn't let you change that mod."); break;
+        }
+    }
+
+    private static readonly string[] NotToPlay = ["change pose", "sit", "sit on ground", "stand up", "draw weapon", "sheathe weapon"];
+
+    /// <summary>Does whatever a mod animates, since Penumbra only swaps the animation and doesn't start it.</summary>
+    private void PlayMod(string folder, string name)
+    {
+        if (!present || mods.Animations(folder) is not { } found) return;
+        var ids = found.Keys.Select(k => (Key: k, Id: reactions.Find(k))).ToList();
+        var body = actor.Live is var c && c != null && c->GameObject.DrawObject != null && c->GameObject.DrawObject->Object.GetObjectType() == FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectType.CharacterBase
+                   && ((FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)c->GameObject.DrawObject)->GetModelType() == FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase.ModelType.Human
+            ? $"c{((FFXIVClientStructs.FFXIV.Client.Graphics.Scene.Human*)c->GameObject.DrawObject)->RaceSexId:D4}" : "?";
+        var did = Start();
+        ChatLog($"   plays mod \"{name}\": {did} | her body {body}, mod has {string.Join(",", found.Races.Order())} | {string.Join(", ", ids.Take(30).Select(i => $"{i.Key}={i.Id}"))}{(found.AllOff ? " | its options are all off" : "")}\n");
+        if (found.AllOff)
+        {
+            Trouble("It's on, but none of its options are.", "The mod is on, but every option with an animation in it is off.");
+            Chat.Print($"\"{name}\" is on, but no option with an animation is picked. Pick one for it in Penumbra, in {spawnedName}'s collection.", "AI Companion");
+        }
+        else if (found.Races.Count > 0 && body != "?" && !found.Races.Contains(body) && !found.Races.Contains("c0101") && !found.Races.Contains("c0201"))
+            Chat.Print($"\"{name}\" may not show on {spawnedName}: it isn't made for her race.", "AI Companion");
+
+        string Start()
+        {
+            if (ids.Count == 0) return "no animations in it";
+            // The emote most of its files belong to.
+            var emote = ids.Where(i => i.Id != 0).SelectMany(i => reactions.EmotesWith(i.Id)).Where(e => !NotToPlay.Contains(e)).GroupBy(e => e).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key;
+            if (emote != null)
+            {
+                todo.Add(new Answer(string.Empty, Wish.Emote, Emote: emote));
+                if (todo.Count == 1) sinceStep = 99f;
+                return $"emote {emote}";
+            }
+            foreach (var (key, id) in ids)
+                if (id != 0 && Idles.PoseWith(id) is { Chair: false } pose)
+                {
+                    Obey(new Answer(string.Empty, Wish.NextPose, Sit: pose.Seated, Pose: pose.Number, Up: !pose.Seated));
+                    return $"pose {pose.Number}{(pose.Seated ? " sitting" : "")}";
+                }
+            if (ids.Any(i => i.Key.Contains("event_base_ground") || i.Key.Contains("jmn") || i.Id is 653 or 654)) { Obey(new Answer(string.Empty, Wish.Sit, Sit: true)); return "sitting on the ground"; }
+            if (ids.Any(i => i.Id == 3 || i.Key.EndsWith("resident/idle") || i.Key == "resident/idle"))
+            {
+                Obey(new Answer(string.Empty, Wish.NextPose, Pose: 0, Up: true));
+                return "standing pose";
+            }
+            if (ids.Any(i => i.Id is 13 or 22 || i.Key.StartsWith("resident/move")))
+            {
+                stay = false;
+                follower.Wander(false, 15f);
+                return "walking";
+            }
+            if (ids.FirstOrDefault(i => i.Id != 0 && reactions.Repeats(i.Id)) is { Id: not 0 } loop) { reactions.PerformDirectly(loop.Id, name); return $"directly, {loop.Key}"; }
+            if (ids.FirstOrDefault(i => i.Id != 0) is { Id: not 0 } once) { reactions.PerformDirectly(once.Id, name); return $"directly, {once.Key}"; }
+            return "nothing she knows how to start";
+        }
+    }
+
+    private void ChangeClothes(Answer answer)
+    {
+        if (actor.ObjectIndex is var her && her < 0) return;
+        string[] places = answer.Worn.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        static string List(IEnumerable<string> p) => string.Join(" and ", p.Select(Clothes.Called).Distinct());
+        List<string>? done;
+        switch (answer.Wish)
+        {
+            case Wish.Undress:
+                done = wardrobe.TakeOff(her, spawnedName, places);
+                if (done is { Count: 0 } && places.Length < 4 && wardrobe.Problem.Length == 0) Trouble($"I'm not wearing any {List(places)}.", "Glamourer says there's nothing there to take off.");
+                break;
+            case Wish.Dress:
+                done = wardrobe.PutBack(her, spawnedName, places);
+                if (done is { Count: 0 } && wardrobe.Problem.Length == 0) Trouble("I haven't taken that off.", "You only know how to put back what you took off yourself.");
+                break;
+            default:
+                // "Put on your hat" when that's what she took off.
+                if (places.Length > 0 && places.All(p => wardrobe.Off(spawnedName).Contains(p))) { done = wardrobe.PutBack(her, spawnedName, places); break; }
+                var designs = wardrobe.Designs();
+                done = null;
+                if (wardrobe.Problem.Length > 0) break;
+                if (answer.Emote.Length > 0 && Clothes.Match(designs, answer.Emote) is { } design) { if (wardrobe.Wear(her, spawnedName, design)) done = []; break; }
+                done = [];
+                // Only shown here. The names of saved designs aren't sent to the AI.
+                if (designs.Count == 0) Trouble("I don't have any other outfits saved.", "There are no saved Glamourer designs.");
+                else
+                {
+                    brain.Said("Which one?", "You couldn't tell which saved outfit they meant, so you asked for its name.");
+                    Say($"{(answer.Emote.Length > 0 ? "I can't find that one. " : string.Empty)}Which one? There's {string.Join(", ", designs.Take(6).Select(d => d.Name))}{(designs.Count > 6 ? $" and {designs.Count - 6} more" : string.Empty)}.", 0.5f);
+                }
+                break;
+        }
+        ChatLog($"   clothes: {answer.Wish} {answer.Worn} {(done == null ? "FAILED" : string.Join(",", done))} {wardrobe.Problem}\n");
+        if (done == null || wardrobe.Problem.Length > 0) Trouble("Something's stuck, I can't change right now.", "Glamourer didn't let you change your clothes.");
+    }
+
+    private ICallGateSubscriber<int[], object?>? guests;
+
+    /// <summary>
+    /// Works with Slappy and Grabby. It only lets you touch players you've paired with, and characters another plugin introduces as its own.
+    /// So she's introduced, by her slot, again and again while she's here. That's how it asks for it. None of its settings are touched.
+    /// </summary>
+    private void Slappy(float dt)
+    {
+        if ((tellSlappy -= dt) <= 0 && actor.Settled)
+        {
+            tellSlappy = 1f;
+            var worked = false;
+            var slot = actor.ObjectIndex;
+            // The range it accepts.
+            if (slot is >= 200 and <= 239)
+                try
+                {
+                    guests ??= PluginInterface.GetIpcSubscriber<int[], object?>("GrabbySlappy.Actors.Guests");
+                    guests.InvokeAction([slot]);
+                    worked = true;
+                }
+                catch (Dalamud.Plugin.Ipc.Exceptions.IpcError) { }
+            if (worked != slappyKnows || !slappyTold) ChatLog($"   slappy: {(worked ? "knows her" : "not there, or too old")}, slot {slot}\n");
+            slappyTold = true;
+            if (!worked) embraced = false;
+            slappyKnows = worked;
+        }
+        quietTouch -= dt;
+        if (!slappyKnows) return;
+        foreach (var touch in touches.Update(dt))
+        {
+            // Its log hides names. While you've got her targeted it's her, and from then on she knows what it calls her.
+            var target = Targets.Target;
+            if (target?.Address == actor.Address) herLabels.Add(touch.Whom);
+            else if (!herLabels.Contains(touch.Whom) && (target != null || !Closest())) continue;
+            ChatLog($"{DateTime.Now:HH:mm:ss}   slappy: {touch.What}{(touch.Over ? " over" : "")} ({touch.Whom})\n");
+            var close = touch.What is Touch.Hug or Touch.Kiss;
+            if (close) embraced = !touch.Over;
+            // Hugs and kisses pose her already, so she shows how she feels about it afterwards.
+            if (close == touch.Over) reactions.Feel(touch.What);
+            if (touch.Over || quietTouch > 0 || thinking) continue;
+            quietTouch = 9f + Chance() * 8f;
+            var did = touch.What switch
+            {
+                Touch.Slap => "slaps you", Touch.Hand => "takes your hand", Touch.Ears => "touches your ear", Touch.Tail => "pulls your tail", Touch.Hair => "plays with your hair",
+                Touch.Poke => "pokes your belly", Touch.Hug => "hugs you", Touch.Kiss => "kisses you", Touch.Leash => "puts you on a leash", _ => "picks you up",
+            };
+            if (!keys.Any) { Say(touch.What == Touch.Slap ? "Ow! Hey!" : "Hm? Hehe.", 0.6f); continue; }
+            unread.Add($"*{did}*");
+            felt = true;
+            Think();
+        }
+    }
+
+    private bool slappyTold;
+
+    /// <summary>Nobody else is nearer to you than she is.</summary>
+    private bool Closest() => Objects.LocalPlayer is { } you && People().All(p => Vector3.Distance(p.Position, you.Position) > Vector3.Distance(follower.Position, you.Position));
+
+    private ulong visiting;
+    private Vector3 heldFrom;
+    private bool heldForThem;
+
+    /// <summary>The person she was sent to. She targets them, which is what makes the game turn her head and eyes their way.</summary>
+    private FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject* Them()
+        => Objects.FirstOrDefault(o => o.GameObjectId == visiting) is { } them ? (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)them.Address : null;
+
+    private void Trouble(string line, string why)
+    {
+        brain.Said(line, why);
+        Say(line, 0.5f);
+    }
+
+    private static readonly float[] SideAngles = [0f, -MathF.PI / 2f, MathF.PI, MathF.PI / 2f]; // Front, right, back, left.
+
+    private bool YouSit() => Objects.LocalPlayer is { } player && ((Character*)player.Address)->EmoteController.GetPosture() == FFXIVClientStructs.FFXIV.Client.Game.Control.EmoteController.Posture.SittingInChair;
+
+    /// <summary>Picks the free seat you most likely mean and sends her to it.</summary>
+    /// <param name="near">Right by you, rather than the one you're looking at.</param>
+    private bool TakeSeat(bool near, bool other)
+    {
+        if (Objects.LocalPlayer is not { } player) return false;
+        var log = new StringBuilder();
+        log.AppendLine($"== {DateTime.Now:HH:mm:ss} zone {ClientState.TerritoryType} you={player.Position:F2} facing={player.Rotation:F2} her={follower.Position:F2} near={near} other={other}");
+        var people = Objects.Where(o => o.ObjectKind is ObjectKind.Pc or ObjectKind.EventNpc && o.Address != actor.Address).Select(o => o.Position).ToList();
+        var options = new List<(float Cost, Vector3 At, float Facing)>();
+        foreach (var seat in GameWorld.Seats(player.Position, near ? 5f : 15f))
+        {
+            var line = $"seat {seat.At:F2} facing={seat.Facing:F2} sides={seat.Sides:X} active={seat.Active}";
+            if (other && follower.SeatAt is { } mine && Vector3.Distance(mine, seat.At) < 0.5f) { log.AppendLine(line + " hers already"); continue; }
+            if (people.Any(p => new Vector2(p.X - seat.At.X, p.Z - seat.At.Z).Length() < 0.45f && MathF.Abs(p.Y - seat.At.Y) < 1.2f)) { log.AppendLine(line + " taken"); continue; }
+            var to = seat.At - player.Position;
+            var off = MathF.Abs(Follower.WrapAngle(MathF.Atan2(to.X, to.Z) - player.Rotation));
+            var cost = to.Length() + (near ? 0f : off * 2.5f) + MathF.Abs(to.Y) * 2f;
+            // The sides you're allowed to sit from. If one is up against something, the other ones are better.
+            for (var side = 0; side < 4; side++)
+            {
+                if (seat.Sides != 0 && (seat.Sides & 1 << side) == 0 || seat.Sides == 0 && side != 0) continue;
+                var facing = Follower.WrapAngle(seat.Facing + SideAngles[side] + config.SeatTurns * MathF.PI / 2f);
+                var room = world.Legroom(seat.At, facing);
+                var ahead = new Vector3(MathF.Sin(facing), 0, MathF.Cos(facing));
+                var towards = Vector3.Dot(ahead, Vector3.Normalize(follower.Position - seat.At + new Vector3(0.001f, 0, 0)));
+                options.Add((cost + (room ? 0f : 20f) - towards * 0.3f, seat.At, facing));
+                line += $" [side {side} room={room}]";
+            }
+            log.AppendLine(line);
+        }
+        var sat = false;
+        foreach (var o in options.OrderBy(o => o.Cost).Take(12))
+        {
+            if (!follower.SitOn(o.At, o.Facing)) continue;
+            stay = false;
+            log.AppendLine($"chose {o.At:F2} facing={o.Facing:F2}");
+            sat = true;
+            break;
+        }
+        if (!sat) log.AppendLine("nothing suitable");
+        SeatLog(log.ToString());
+        return sat;
+    }
+
+    private string emoteAfterWalk = string.Empty;
+    private bool sitAfterWalk;
+    private float onSeat;
+    private bool fitted;
+
+    /// <summary>Once she's sitting, checks where her hips really are and settles them onto the seat.</summary>
+    private void FitSeat(float dt)
+    {
+        if (!follower.InChair || !follower.Seated || actor.Acting) { onSeat = 0; if (!follower.InChair) fitted = false; return; }
+        if ((onSeat += dt) < 0.3f || CompanionActor.Hips(actor.Live) is not { } hips) return;
+        var want = (Forward: Math.Clamp(config.HipsForward - hips.Forward, -0.9f, 0.9f), Up: Math.Clamp(config.HipsUp - hips.Up, -1.3f, 0.4f));
+        var now = follower.SeatFit;
+        // Breathing moves her hips a little. That shouldn't move her.
+        if (fitted && MathF.Abs(want.Forward - now.Forward) + MathF.Abs(want.Up - now.Up) < 0.06f) return;
+        var step = 1f - MathF.Exp(-5f * dt);
+        follower.SeatFit = (now.Forward + (want.Forward - now.Forward) * step, now.Up + (want.Up - now.Up) * step);
+        if (MathF.Abs(want.Forward - now.Forward) + MathF.Abs(want.Up - now.Up) > 0.01f) { fitted = false; return; }
+        if (!fitted) SeatLog($"   her hips: up={hips.Up:F3} forward={hips.Forward:F3}, so she sits at up={want.Up:F3} forward={want.Forward:F3}\n");
+        fitted = true;
+        (config.FitForward, config.FitUp) = want;
+        PluginInterface.SavePluginConfig(config);
+    }
+
+    private float youSatFor;
+
+    /// <summary>When you sit on a chair yourself, notes how the game placed you on it, so she sits exactly the same way.</summary>
+    private void LearnFromYou(float dt)
+    {
+        var was = youSatFor;
+        youSatFor = YouSit() ? youSatFor + dt : 0f;
+        if (youSatFor < 2.5f || was >= 2.5f || Objects.LocalPlayer is not { } player) return;
+        var seats = GameWorld.Seats(player.Position, 1.5f).OrderBy(s => Vector3.Distance(s.At, player.Position)).ToList();
+        if (seats.Count == 0) { SeatLog($"== you sat at {player.Position:F2}, no marker near\n"); return; }
+        var seat = seats[0];
+        var d = player.Position - seat.At;
+        var ahead = new Vector3(MathF.Sin(player.Rotation), 0, MathF.Cos(player.Rotation));
+        var forward = Vector3.Dot(d, ahead);
+        var turned = Follower.WrapAngle(player.Rotation - seat.Facing);
+        SeatLog($"== you sat at {player.Position:F3} facing={player.Rotation:F2}; seat {seat.At:F3} facing={seat.Facing:F2} sides={seat.Sides:X}; up={d.Y:F3} forward={forward:F3} turned={turned:F2}\n");
+        if (CompanionActor.Hips((Character*)player.Address) is { } hips)
+        {
+            var up = d.Y + hips.Up;
+            var front = forward + hips.Forward;
+            SeatLog($"   your hips compared to the seat: up={up:F3} forward={front:F3}\n");
+            // Anything else means it matched the wrong seat.
+            if (MathF.Abs(up) < 0.4f && MathF.Abs(front) < 0.4f) (config.HipsUp, config.HipsForward) = (up, front);
+        }
+        // Only a seat with a single side says for sure which way "front" is.
+        var sides = Enumerable.Range(0, 4).Where(i => (seat.Sides & 1 << i) != 0).ToList();
+        if (sides.Count == 1) config.SeatTurns = ((int)MathF.Round(Follower.WrapAngle(turned - SideAngles[sides[0]]) / (MathF.PI / 2f)) + 4) % 4;
+        PluginInterface.SavePluginConfig(config);
+    }
+
+    private bool chatLogOpen;
+    private string loggedNotes = string.Empty;
+    private string ChatLogPath => Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "chat-log.txt");
+
+    /// <summary>What was said and what she had to go on, kept between sessions. Only on this PC. The oldest part goes once it gets big.</summary>
+    private void ChatLog(string text)
+    {
+        try
+        {
+            if (!chatLogOpen || new FileInfo(ChatLogPath) is { Exists: true, Length: > 1_000_000 })
+            {
+                if (File.Exists(ChatLogPath) && new FileInfo(ChatLogPath).Length > 500_000)
+                {
+                    var old = File.ReadAllText(ChatLogPath);
+                    File.WriteAllText(ChatLogPath, old[Math.Min(old.Length, old.IndexOf('\n', Math.Max(0, old.Length - 250_000)) + 1)..]);
+                }
+                if (!chatLogOpen) File.AppendAllText(ChatLogPath, $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm} version {Version} =====\n");
+                chatLogOpen = true;
+            }
+            // What she remembers about you shapes what she says, so it's written down whenever it changes.
+            var notes = string.Join(" / ", memory.Notes);
+            if (notes != loggedNotes) File.AppendAllText(ChatLogPath, $"   her notes: {loggedNotes = notes}\n");
+            File.AppendAllText(ChatLogPath, text);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the chat log."); }
+    }
+
+    private int seatLogs;
+    private int emoteLogs;
+
+    /// <summary>Which emotes she did and how each one ended.</summary>
+    private void EmoteLog(string text)
+    {
+        if (emoteLogs >= 400) return;
+        var id = ushort.TryParse(text.Split(' ')[0], out var n) ? n : (ushort)0;
+        var line = $"{DateTime.Now:HH:mm:ss.f} {reactions.Called(id)} {text} | {follower.Gait} you={Vector3.Distance(follower.Position, Objects.LocalPlayer?.Position ?? default):F1}m away{(reactions.Held is { } held ? $", keeping up {held.Name}" : "")}\n";
+        var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "emote-log.txt");
+        try { if (emoteLogs++ == 0) File.WriteAllText(path, $"{Version}\n{line}"); else File.AppendAllText(path, line); }
+        catch (Exception e) { Log.Warning(e, "Couldn't save the emote log."); emoteLogs = 400; }
+    }
+
+    private void SeatLog(string text)
+    {
+        if (seatLogs >= 40) return;
+        var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "seat-log.txt");
+        try { if (seatLogs++ == 0) File.WriteAllText(path, text); else File.AppendAllText(path, text); }
+        catch (Exception e) { Log.Warning(e, "Couldn't save the seat log."); seatLogs = 40; }
+    }
+
+    private void Remove(string newStatus)
+    {
+        voices.Speaker = 0;
+        todo.Clear();
+        embraced = slappyKnows = slappyTold = false;
+        herLabels.Clear();
+        if (present && dressed && actor.Settled) wardrobe.Remember(actor.ObjectIndex, spawnedName);
+        if (present) PluginInterface.SavePluginConfig(config);
+        actor.Despawn();
+        if (!respawn && back == null) friends.Gone();
+        present = false;
+        status = newStatus;
+    }
+
+    /// <summary>Puts her Glamourer automation back on and redraws her, keeping manual Glamourer changes it doesn't cover.</summary>
+    private void Refresh()
+    {
+        if (!present || !actor.Drawn || Objects.LocalPlayer is not { } player) return;
+        // Both only ever address her: one by full name and world, the other by her own slot.
+        if (!Commands.ProcessCommand($"/glamour reapplyautomation p|{spawnedName}@{player.HomeWorld.Value.Name}"))
+            Log.Warning("Glamourer isn't loaded.");
+        try { PluginInterface.GetIpcSubscriber<int, int, object?>("Penumbra.RedrawObject.V5").InvokeAction(actor.ObjectIndex, 0); }
+        catch (Exception e) { Log.Warning(e, "Penumbra didn't redraw her."); }
+    }
+
+    private void OnMenuOpened(IMenuOpenedArgs args)
+    {
+        if (!present || args.Target is not MenuTargetDefault target || target.TargetName != spawnedName) return;
+        clicker.NativeMenuOpened = true;
+        if (!ChatLink.TrimMenu((AgentContext*)args.AgentPtr))
+            args.AddMenuItem(new MenuItem { Name = "Send Tell", PrefixChar = 'C', Priority = -1, OnClicked = _ => later.Enqueue(StartTell) });
+        foreach (var (label, action) in MenuActions())
+            args.AddMenuItem(new MenuItem { Name = label, PrefixChar = 'C', OnClicked = _ => later.Enqueue(() => { reactions.Release(); action(); }) });
+    }
+
+    private void StartTell()
+    {
+        if (Objects.LocalPlayer is not { } player) return;
+        chat.StartTell(player.HomeWorld.Value.Name.ExtractText(), (ushort)player.HomeWorld.RowId);
+    }
+
+    private IEnumerable<(string, Action)> MenuActions()
+    {
+        yield return (stay ? "Follow Me" : "Wait Here", () => { if (stay = !stay) return; follower.Follow(); });
+        yield return ("Look at Me", follower.LookAtMe);
+        yield return (follower.Standing ? "Sit Down" : "Get Up", () => { if (idles.Hold is { Seated: true }) idles.Hold = null; if (follower.Standing) follower.Sit(); else follower.GetUp(); });
+        yield return ("Refresh", Refresh);
+        yield return ("Dismiss", () => wanted = false);
+    }
+
+    private void Draw()
+    {
+        viewport = ImGui.GetMainViewport().Pos;
+        overWindow = ImGui.GetIO().WantCaptureMouse;
+        DrawMenu();
+        if (windowOpen) DrawWindow();
+    }
+
+    private void DrawMenu()
+    {
+        if (clicker.OpenMenu)
+        {
+            clicker.OpenMenu = false;
+            ImGui.OpenPopup("##companionMenu");
+        }
+        if (!ImGui.BeginPopup("##companionMenu")) return;
+        ImGui.TextDisabled(spawnedName);
+        ImGui.Separator();
+        if (ImGui.MenuItem("Send Tell")) later.Enqueue(StartTell);
+        foreach (var (label, action) in MenuActions())
+            if (ImGui.MenuItem(label)) later.Enqueue(() => { reactions.Release(); action(); });
+        ImGui.EndPopup();
+    }
+
+    private void DrawVoices()
+    {
+        if (!ImGui.BeginCombo("Voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
+        VoiceOption("Automatic", 0, string.Empty);
+        // Hers first, then everyone else's.
+        if (present && herVoices is { } hers) VoiceGroup(hers);
+        foreach (var group in voices.Groups)
+            if (!present || group.Name != herVoices?.Name) VoiceGroup(group);
+        ImGui.EndCombo();
+    }
+
+    private void VoiceGroup(Voices.Group group)
+    {
+        ImGui.Separator();
+        for (var i = 0; i < group.Ids.Length; i++) VoiceOption($"{group.Name} {i + 1}", group.Ids[i], group.Name);
+    }
+
+    // The list stays open, so you can click through and listen.
+    private void VoiceOption(string label, ushort id, string group)
+    {
+        if (!ImGui.Selectable(label, config.Voice == id && config.VoiceGroup == group, ImGuiSelectableFlags.DontClosePopups)) return;
+        config.Voice = id;
+        config.VoiceGroup = group;
+        PluginInterface.SavePluginConfig(config);
+        later.Enqueue(reactions.Laughing);
+    }
+
+    /// <summary>Writes the last 30 seconds of movement and the nearby collision next to the plugin file.</summary>
+    private void SaveReport()
+    {
+        if (!present || Objects.LocalPlayer is not { } player) { Chat.Print("Spawn her first.", "AI Companion"); return; }
+        var text = new StringBuilder();
+        text.AppendLine($"AI Companion movement report, zone {ClientState.TerritoryType}, distance {closeness:F1}");
+        text.AppendLine("== Sounds");
+        lock (voices.Heard) foreach (var line in voices.Heard) text.AppendLine(line);
+        text.AppendLine("== Movement");
+        foreach (var line in history) text.AppendLine(line);
+        GameWorld.Describe(text, "you", player.Position);
+        GameWorld.Describe(text, "her", follower.Position);
+        var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "movement-report.txt");
+        File.WriteAllText(path, text.ToString());
+        Chat.Print("Movement report saved.", "AI Companion");
+    }
+
+    private void DrawWipe()
+    {
+        var sure = true;
+        if (!ImGui.BeginPopupModal("Wipe her memory?", ref sure, ImGuiWindowFlags.AlwaysAutoResize)) return;
+        ImGui.TextUnformatted("She'll forget everything about you and all your conversations.\nThis can't be undone.");
+        ImGui.Spacing();
+        if (ImGui.Button("Yes, wipe it", new Vector2(120, 0)))
+        {
+            later.Enqueue(WipeMemory);
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel", new Vector2(120, 0))) ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
+    }
+
+    private void DrawKey(string label, ref string input)
+    {
+        ImGui.InputText(label, ref input, 200, ImGuiInputTextFlags.Password);
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            (geminiInput, groqInput, museInput) = (geminiInput.Trim(), groqInput.Trim(), museInput.Trim());
+            // Pasted into the wrong box? Groq's and Google's are easy to recognise, so those go where they belong.
+            var pasted = input.Trim();
+            if (Keys.LooksLikeGroq(pasted)) (geminiInput, groqInput, museInput) = (label == "Gemini Key" ? keys.Gemini : geminiInput, pasted, label == "Muse Key" ? keys.Muse : museInput);
+            else if (Keys.LooksLikeGoogle(pasted)) (geminiInput, groqInput, museInput) = (pasted, label == "Groq Key" ? keys.Groq : groqInput, label == "Muse Key" ? keys.Muse : museInput);
+            keys = new Keys(geminiInput, groqInput, museInput);
+            (config.Key, config.GroqKey, config.MuseKey) = (Secret.Lock(geminiInput), Secret.Lock(groqInput), Secret.Lock(museInput));
+            aiStatus = string.Empty;
+            PluginInterface.SavePluginConfig(config);
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(!keys.Any ? "Paste a key here so she can really talk" : aiStatus.Length > 0 ? aiStatus : input.Length > 0 ? "In use" : "Optional: more keys mean she can talk for longer");
+    }
+
+    /// <summary>One box: a friend's code goes in as it is, and just the server's address turns into a new code to give to friends.</summary>
+    private void DrawSync()
+    {
+        ImGui.InputText("Sync Code", ref syncInput, 200, ImGuiInputTextFlags.Password);
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            var typed = syncInput.Trim();
+            var code = SyncCode.Read(typed);
+            var made = code != null && !typed.Contains(code.Secret, StringComparison.OrdinalIgnoreCase);
+            syncNote = typed.Length > 0 && code == null ? "That isn't a sync code" : string.Empty;
+            syncInput = code?.Text ?? string.Empty;
+            if (made) ImGui.SetClipboardText(syncInput);
+            if (made) Chat.Print("New sync code made and copied. Paste it to your friends, and keep it private: anyone with it can join.", "AI Companion");
+            config.SyncCode = Secret.Lock(syncInput);
+            PluginInterface.SavePluginConfig(config);
+            later.Enqueue(() => friends.Use(code));
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(syncNote.Length > 0 ? syncNote : syncInput.Length == 0 ? "Paste a friend's code here to see each other's companions" : $"{friends.Status}\nClick Copy Code to share it");
+        if (syncInput.Length > 0 && ImGui.Button("Copy Code", new Vector2(200, 0))) ImGui.SetClipboardText(syncInput);
+    }
+
+    private void DrawWindow()
+    {
+        if (ImGui.Begin($"AI Companion {Version}###AiCompanion", ref windowOpen, ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            const float width = 200f;
+            if (ImGui.Button(wanted ? "Dismiss" : "Spawn", new Vector2(width, 0)))
+            {
+                wanted = !wanted;
+                failures = 0;
+                cooldown = 0;
+            }
+            // Says why, if she isn't showing up.
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(status);
+
+            ImGui.BeginDisabled(!present);
+            if (ImGui.Button("Refresh", new Vector2(width, 0))) later.Enqueue(Refresh);
+            ImGui.EndDisabled();
+
+            if (ImGui.Button("Wipe Memory", new Vector2(width, 0))) ImGui.OpenPopup("Wipe her memory?");
+            DrawWipe();
+
+            ImGui.SetNextItemWidth(width);
+            ImGui.InputText("Name", ref nameInput, 21);
+            if (ImGui.IsItemDeactivatedAfterEdit() && nameInput != config.Name)
+            {
+                config.Name = nameInput;
+                PluginInterface.SavePluginConfig(config);
+                later.Enqueue(() => { if (present) Remove("Changing name..."); cooldown = 0.5f; });
+            }
+            if (present && ImGui.IsItemHovered()) ImGui.SetTooltip($"Listed as {spawnedName} in Glamourer and Penumbra");
+
+            ImGui.SetNextItemWidth(width);
+            DrawVoices();
+
+            ImGui.SetNextItemWidth(width);
+            ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
+            if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
+
+            ImGui.SetNextItemWidth(width);
+            DrawKey("Muse Key", ref museInput);
+            if (keys.Muse.Length > 0)
+            {
+                ImGui.SetNextItemWidth(width);
+                ImGui.SliderFloat("Monthly Limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
+                    brain.Purse.Limit = config.MuseLimit;
+                    PluginInterface.SavePluginConfig(config);
+                }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"About ${brain.Purse.Spent:F2} used this month, over {brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
+            }
+            ImGui.SetNextItemWidth(width);
+            DrawKey("Groq Key", ref groqInput);
+            ImGui.SetNextItemWidth(width);
+            DrawKey("Gemini Key", ref geminiInput);
+            ImGui.SetNextItemWidth(width);
+            DrawSync();
+        }
+        ImGui.End();
+    }
+
+    public void Dispose()
+    {
+        Framework.Update -= OnUpdate;
+        ContextMenu.OnMenuOpened -= OnMenuOpened;
+        Chat.ChatMessage -= OnChat;
+        PluginInterface.UiBuilder.Draw -= Draw;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleWindow;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleWindow;
+        Commands.RemoveHandler(Command);
+        try
+        {
+            void All() { Remove("Unloaded"); friends.Stop(); }
+            if (Framework.IsInFrameworkUpdateThread) All();
+            else Framework.RunOnFrameworkThread(All).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception e) { Log.Error(e, "Couldn't remove the companion while unloading."); }
+        brain.Dispose();
+        chat.Dispose();
+        voices.Dispose();
+    }
+}

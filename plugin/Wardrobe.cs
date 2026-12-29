@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using Newtonsoft.Json.Linq;
+
+namespace AiCompanion;
+
+/// <summary>Something she took off, so it can go back on just as it was, dye included.</summary>
+[Serializable]
+public sealed class TakenOff
+{
+    public string Who = string.Empty, Place = string.Empty;
+    public ulong Item;
+    public List<byte> Dyes = [];
+}
+
+/// <summary>What she had on when she was last here.</summary>
+[Serializable]
+public sealed class LastLook
+{
+    public string Who = string.Empty, Look = string.Empty;
+}
+
+/// <summary>
+/// Dresses her through Glamourer. Only ever by her own slot in the object list, so nobody else's look is touched,
+/// and no saved design or setting is changed.
+/// </summary>
+internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, List<TakenOff> off, List<LastLook> looks, Action save)
+{
+    private static readonly Dictionary<string, byte> Places = new()
+    {
+        ["Head"] = 3, ["Body"] = 4, ["Hands"] = 5, ["Legs"] = 7, ["Feet"] = 8, ["Ears"] = 9, ["Neck"] = 10, ["Wrists"] = 11, ["RFinger"] = 12, ["LFinger"] = 14,
+    };
+    private const ulong Once = 1, Equipment = 2, Customization = 4;
+    private const byte GlassesSlot = 1;
+
+    /// <summary>What went wrong last, for the log.</summary>
+    public string Problem { get; private set; } = string.Empty;
+
+    public string[] Off(string who) => [.. off.Where(o => o.Who == who).Select(o => o.Place)];
+
+    private int Set(int her, string place, ulong item, IReadOnlyList<byte> dyes) => place == "Glasses"
+        ? plugins.GetIpcSubscriber<int, byte, ulong, uint, ulong, int>("Glamourer.SetBonusItem").InvokeFunc(her, GlassesSlot, item, 0, Once)
+        : plugins.GetIpcSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>("Glamourer.SetItem.V3").InvokeFunc(her, Places[place], item, dyes, 0, Once);
+
+    private T Try<T>(Func<T> what, T otherwise)
+    {
+        Problem = string.Empty;
+        try { return what(); }
+        catch (Exception e)
+        {
+            Problem = e.Message;
+            log.Warning(e, "Glamourer couldn't change her clothes.");
+            return otherwise;
+        }
+    }
+
+    private JObject? Look(int her) => plugins.GetIpcSubscriber<int, uint, (int, JObject?)>("Glamourer.GetState").InvokeFunc(her, 0).Item2;
+
+    // What a look is made of. Anything else a design has in it, like links to your mods, stays here.
+    private static readonly string[] Parts = ["FileVersion", "Equipment", "Bonus", "Customize", "Parameters", "Materials"];
+
+    /// <summary>Her whole look, face and body too, for friends. Null if Glamourer didn't answer.</summary>
+    public string? Share(int her)
+    {
+        try
+        {
+            if (Look(her) is not { } look || look["Equipment"] == null || look["Customize"] == null) return null;
+            foreach (var extra in look.Properties().Where(p => !Parts.Contains(p.Name)).ToList()) extra.Remove();
+            return look.ToString(Newtonsoft.Json.Formatting.None);
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't read her look for friends."); return null; }
+    }
+
+    /// <summary>Puts a friend's companion in her own look.</summary>
+    public void WearShared(int them, string look)
+    {
+        try
+        {
+            var result = plugins.GetIpcSubscriber<object, int, uint, ulong, int>("Glamourer.ApplyState").InvokeFunc(JObject.Parse(look), them, 0, Once | Equipment | Customization);
+            if (result > 1) log.Warning($"A friend's companion couldn't be dressed: ApplyState said {result}.");
+        }
+        catch (Exception e) { log.Warning(e, "A friend's companion couldn't be dressed. Glamourer is needed for that."); }
+    }
+
+    /// <summary>Notes what she's wearing, for when she comes back.</summary>
+    public void Remember(int her, string who)
+    {
+        try
+        {
+            if (Look(her) is not { } look || look["Equipment"] == null) return;
+            looks.RemoveAll(l => l.Who == who);
+            looks.Add(new LastLook { Who = who, Look = look.ToString(Newtonsoft.Json.Formatting.None) });
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't note what she's wearing."); }
+    }
+
+    /// <summary>Puts on what she had on last time. Only clothes: her face and body are left alone.</summary>
+    /// <returns>What happened, for the log.</returns>
+    public string WearLast(int her, string who) => Try(() =>
+    {
+        if (looks.FirstOrDefault(l => l.Who == who) is not { } last) return "nothing noted";
+        var then = JObject.Parse(last.Look);
+        if (Look(her) is { } now && JToken.DeepEquals(now["Equipment"], then["Equipment"]) && JToken.DeepEquals(now["Bonus"], then["Bonus"])) return "already wearing it";
+        var result = plugins.GetIpcSubscriber<object, int, uint, ulong, int>("Glamourer.ApplyState").InvokeFunc(then, her, 0, Once | Equipment);
+        return result <= 1 ? "put back on" : $"ApplyState said {result}";
+    }, "failed");
+
+    /// <returns>What really came off, or null if Glamourer didn't answer.</returns>
+    public List<string>? TakeOff(int her, string who, string[] places) => Try<List<string>?>(() =>
+    {
+        var (code, state) = plugins.GetIpcSubscriber<int, uint, (int, JObject?)>("Glamourer.GetState").InvokeFunc(her, 0);
+        if (state == null) { Problem = $"GetState said {code}"; return null; }
+        var done = new List<string>();
+        foreach (var place in places)
+        {
+            var worn = place == "Glasses" ? state["Bonus"]?["Glasses"] : state["Equipment"]?[place];
+            if (worn == null) { Problem = $"nothing listed for {place}"; continue; }
+            var item = worn[place == "Glasses" ? "BonusId" : "ItemId"]?.Value<ulong>() ?? 0;
+            // Glamourer's own number for an empty place.
+            if (item == 0 || place != "Glasses" && item == uint.MaxValue - 128u - Places[place]) continue;
+            var dyes = new[] { "Stain", "Stain2" }.Select(k => worn[k]?.Value<byte>() ?? 0).ToList();
+            var result = Set(her, place, 0, [0, 0]);
+            if (result > 1) { Problem = $"SetItem {place} said {result}"; continue; }
+            off.RemoveAll(o => o.Who == who && o.Place == place);
+            off.Add(new TakenOff { Who = who, Place = place, Item = item, Dyes = dyes });
+            done.Add(place);
+        }
+        if (done.Count > 0) save();
+        return done;
+    }, null);
+
+    /// <summary>Puts back what she took off: some places, or everything if none are named.</summary>
+    public List<string>? PutBack(int her, string who, string[] places) => Try<List<string>?>(() =>
+    {
+        var done = new List<string>();
+        foreach (var piece in off.Where(o => o.Who == who && (places.Length == 0 || places.Contains(o.Place))).ToList())
+        {
+            var result = Set(her, piece.Place, piece.Item, piece.Dyes);
+            if (result > 1) { Problem = $"SetItem {piece.Place} said {result}"; continue; }
+            off.Remove(piece);
+            done.Add(piece.Place);
+        }
+        if (done.Count > 0) save();
+        return done;
+    }, null);
+
+    public List<(Guid Id, string Name)> Designs() => Try(() => plugins.GetIpcSubscriber<Dictionary<Guid, string>>("Glamourer.GetDesignList.V2").InvokeFunc().Select(d => (d.Key, d.Value)).OrderBy(d => d.Value).ToList(), []);
+
+    /// <summary>Puts on the clothes from a saved design. Her face and body stay as they are.</summary>
+    public bool Wear(int her, string who, Guid design) => Try(() =>
+    {
+        var result = plugins.GetIpcSubscriber<Guid, int, uint, ulong, int>("Glamourer.ApplyDesign").InvokeFunc(design, her, 0, Once | Equipment);
+        if (result > 1) { Problem = $"ApplyDesign said {result}"; return false; }
+        off.RemoveAll(o => o.Who == who);
+        save();
+        return true;
+    }, false);
+}

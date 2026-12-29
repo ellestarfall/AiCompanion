@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace AiCompanion;
+
+/// <summary>Something you taught her: a phrase, and what to do when she hears it.</summary>
+[Serializable]
+public sealed class Trick
+{
+    public string Phrase = string.Empty, Does = string.Empty;
+}
+
+/// <summary>Understands "when I say X, do Y" and recognises X later. Has no game code in it.</summary>
+public static class Tricks
+{
+    private const RegexOptions Any = RegexOptions.IgnoreCase;
+    private const string Polite = @"(?:(?:ok(?:ay)?|hey|now|please|so|and|then|from now on|remember|remember that|learn this|new trick|can you|could you|will you|go|just)[\s,:]+)*";
+
+    private static string Plain(string s) => Regex.Replace(Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty).Replace("’", string.Empty), @"[\W_]+", " "), @"\s+", " ").Trim();
+
+    /// <summary>Without the words around it that don't matter: "ok now get on all fours for me please" is "get on all fours".</summary>
+    private static string Core(string s)
+    {
+        var p = Plain(s);
+        p = Regex.Replace(p, @"^((ok|okay|hey|now|please|so|and|then|go|just|can you|could you|will you|i want you to|be a good girl and) )+", string.Empty);
+        return Regex.Replace(p, @"( (please|now|again|for me|right now|already))+$", string.Empty);
+    }
+
+    /// <param name="Phrase">What you'll say.</param>
+    /// <param name="Does">What she does then. Empty if she doesn't know how to do what you described.</param>
+    public sealed record Lesson(string Phrase, string Does, string Unclear = "");
+
+    /// <summary>"When I say get on all fours, turn on the dog crawl mod". Null if it isn't a lesson.</summary>
+    /// <param name="can">Says which part of a request she doesn't know how to do, or null if she can do all of it.</param>
+    public static Lesson? Teach(string message, Func<string, string?> can)
+    {
+        var m = Regex.Replace(message.Trim().Replace('“', '"').Replace('”', '"'), @"[.!]+$", string.Empty);
+        var when = Regex.Match(m, "^" + Polite + @"(?:when(?:ever)?|if|every time|any ?time|each time) i (?:say|type|tell you|ask you|want you|write)(?: to you)?(?: to)?[\s,:]+(?<rest>.+)$", Any | RegexOptions.Singleline);
+        if (when.Success)
+        {
+            var rest = when.Groups["rest"].Value.Trim();
+            var quoted = Regex.Match(rest, "^\"(?<phrase>[^\"]+)\"[\\s,:]*(?<does>.+)$");
+            if (quoted.Success) return Make(quoted.Groups["phrase"].Value, quoted.Groups["does"].Value);
+            // After a comma, or wherever the rest is something she can do.
+            var comma = rest.IndexOf(',');
+            if (comma > 0 && Make(rest[..comma], rest[(comma + 1)..]) is { Unclear: "" } split) return split;
+            var words = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 1; i < words.Length; i++)
+                if (Make(string.Join(' ', words[..i]), string.Join(' ', words[i..])) is { Unclear: "" } found) return found;
+            return comma > 0 ? Make(rest[..comma], rest[(comma + 1)..]) : null;
+        }
+        var means = Regex.Match(m, "^" + Polite + "\"?(?<phrase>[^\",]{2,50}?)\"? means (?:that )?(?<does>.+)$", Any);
+        // "That means a lot" isn't a lesson, so this one only counts if she can do it.
+        return means.Success && Make(means.Groups["phrase"].Value, means.Groups["does"].Value) is { Unclear: "" } meant ? meant : null;
+
+        Lesson? Make(string phrase, string does)
+        {
+            phrase = Plain(phrase);
+            does = Regex.Replace(does.Trim(' ', ',', '"'), @"^((then|please|you|you should|you have to|you need to|you can|it means|that means|i want you to|i mean|to|just|go ahead and)[\s,]+)+", string.Empty, Any);
+            // "...and do that emote" goes without saying for a mod.
+            does = Regex.Replace(does, @"[\s,]+(and |then |and then )?(do|play|start|use) (that|it|the|this)( (emote|animation|move|pose|one|mod))?$", string.Empty, Any).Trim();
+            if (phrase.Length < 2 || phrase.Length > 60 || does.Length < 2) return null;
+            return can(does) is { } unclear ? new Lesson(phrase, string.Empty, unclear) : new Lesson(phrase, does);
+        }
+    }
+
+    /// <summary>"Forget the trick get on all fours": which of them, or null if that's not what's being asked.</summary>
+    public static Trick? Forget(string message, IEnumerable<Trick> tricks)
+    {
+        if (!Regex.IsMatch(message, "^" + Polite + @"(forget|unlearn|remove|delete)\b", Any)) return null;
+        var said = Plain(message);
+        return tricks.Where(t => Regex.IsMatch(said, $@"\b{Regex.Escape(t.Phrase)}\b")).OrderByDescending(t => t.Phrase.Length).FirstOrDefault();
+    }
+
+    public static bool AsksForList(string message) => Regex.IsMatch(message, @"\bwhat (tricks|phrases|commands) (do you know|did i teach|have i taught|have you learned)|\b(list|show me) (your |all your |the )?tricks\b|\bwhat (did i|have i) (teach|taught) you\b", Any);
+
+    /// <summary>The trick a message is asking for, or null.</summary>
+    public static Trick? Heard(string message, IEnumerable<Trick> tricks)
+    {
+        var all = tricks.OrderByDescending(t => t.Phrase.Length).ToList();
+        var core = Core(message);
+        if (all.FirstOrDefault(t => Core(t.Phrase) == core || t.Phrase == Plain(message)) is { } exact) return exact;
+        // In the middle of a sentence it has to be a few words long, and part of a request.
+        var said = Plain(message);
+        if (Regex.IsMatch(said, @"\b(dont|do not|never|not|did|didnt|when|why|how|if|were|was|cant|wont|should|stop|forget|means|i)\b")) return null;
+        return all.FirstOrDefault(t => t.Phrase.Contains(' ') && Regex.IsMatch(said, $@"\b{Regex.Escape(t.Phrase)}\b") && said.Split(' ').Length <= t.Phrase.Split(' ').Length + 6);
+    }
+}

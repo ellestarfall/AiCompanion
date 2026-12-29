@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace AiCompanion;
+
+/// <summary>Understands "turn on the ... mod" and works out which one is meant. Has no game code in it.</summary>
+public static class Mods
+{
+    /// <summary>Whether something is the name of an installed mod, so "turn on X" works without saying "mod".</summary>
+    public static Func<string, bool>? Known;
+
+    /// <summary>Whether something is the name of a mod she has turned on, so just its name is enough to have her do it.</summary>
+    public static Func<string, bool>? TurnedOn;
+
+    public static bool Is(Wish wish) => wish is Wish.ModOn or Wish.ModOff or Wish.ModPlay;
+
+    public static Answer? In(string message, string line)
+    {
+        var m = Regex.Replace(message.Trim(), @"[?!]+$|(?<=\w)[.,]+$", string.Empty);
+        m = Regex.Replace(m, @"\s*,\s*", " ");
+        const RegexOptions any = RegexOptions.IgnoreCase;
+        if (Regex.IsMatch(m, @"\b(don'?t|do not|never|did|didn'?t|why|how|should|i|i'?m|i'?ll)\b", any)) return null;
+        const string verb = @"(?<verb>turn|switch|put|enable|activate|disable|deactivate)", polite = @"^\W*((ok(ay)?|now|please|can you|could you|will you|go|and|then|hey|you can|just|try to|try|to) )*";
+        // "Play the dog crawl mod", "do the dog crawl", or just "dog crawl" once it's on.
+        var play = Regex.Match(m, polite + @"((do|play|start|use|show me|perform|try|repeat) )?(the |your |that |a )?(?<name>.+?)(?<mod>( (mod|animation|emote))*)( (please|now|again|for me))*$", any);
+        if (play.Success && !Regex.IsMatch(m, polite + verb + @"\b", any))
+        {
+            var what = play.Groups["name"].Value.Trim(' ', '"', '\'');
+            var asked = play.Groups["mod"].Value.Contains("mod", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(m, polite + @"(do|play|start|use|show me|perform|try|repeat) ", any);
+            if (what.Length > 1 && !Regex.IsMatch(what, @"^(you|we|they|it|this|that)\b", any) && (asked || TurnedOn?.Invoke(what) == true)) return new Answer(line, Wish.ModPlay, Emote: what);
+        }
+        var found = Regex.Match(m, polite + verb + @" (?<way>on |off |back on )?(?<name>.+?)( (?<late>back on|on|off))?( (please|now|again|for me))*$", any);
+        if (!found.Success) return null;
+        var way = (found.Groups["way"].Value + found.Groups["late"].Value).Trim().ToLowerInvariant();
+        var word = found.Groups["verb"].Value.ToLowerInvariant();
+        bool on;
+        if (word is "enable" or "activate") on = true;
+        else if (word is "disable" or "deactivate") on = false;
+        else if (way.Length > 0) on = way.EndsWith("on");
+        else return null;
+        var name = found.Groups["name"].Value.Trim();
+        var says = Regex.IsMatch(name, @"\bmods?\b", any);
+        // "Turn off the crawl mod and get up": only the first part is the name.
+        name = Regex.Replace(name, @"(?<=\bmod) (and|then) .+$", string.Empty, any);
+        name = Regex.Replace(name, @"^(the|your|that|a|an|my) |^(penumbra )?mods? (called |named )?|( penumbra)? mods?$|^""|""$", string.Empty, any).Trim(' ', '"', '\'');
+        name = Regex.Replace(name, @"^(penumbra )?mods? (called |named )?", string.Empty, any).Trim(' ', '"', '\'');
+        if (name.Length < 2 || !says && Known?.Invoke(name) != true) return null;
+        // "Put" is mostly about clothes.
+        if (word == "put" && !says) return null;
+        return new Answer(line, on ? Wish.ModOn : Wish.ModOff, Emote: name);
+    }
+
+    /// <summary>For bare names: all of it, or at least two words of it, so "dance" isn't taken for a mod called "better dance".</summary>
+    public static bool Names(string mod, string said)
+    {
+        var (a, b) = (Plain(mod), Plain(said));
+        return b.Length > 1 && (a == b || b.Contains(' ') && Regex.IsMatch(a, $@"\b{Regex.Escape(b)}\b"));
+    }
+
+    /// <summary>
+    /// What to do about mods, going by both what you typed and what the AI made of it: your spelling of the name, and the AI's word on
+    /// whether it goes on or off when you only said the name.
+    /// </summary>
+    /// <param name="exists">Whether a name fits an installed mod.</param>
+    public static List<Answer> Settle(string message, List<Answer> steps, Func<string, bool> exists)
+    {
+        var typed = Regex.Split(message, @"\s+(?:and then|and|then)\s+|[.;]+", RegexOptions.IgnoreCase).Prepend(message).Select(p => In(p, string.Empty)).FirstOrDefault(a => a is { } x && exists(x.Emote));
+        if (typed is not { } mod) return steps;
+        var at = steps.FindIndex(s => Is(s.Wish));
+        if (at < 0) return mod.Wish == Wish.ModPlay ? [mod] : [.. steps, mod];
+        var said = Regex.IsMatch(message, @"\b(turn|switch|enable|activate|disable|deactivate|play|start)\b", RegexOptions.IgnoreCase);
+        steps[at] = mod with { Wish = said ? mod.Wish : steps[at].Wish };
+        return steps;
+    }
+
+    private static string Plain(string s) => Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty), @"[\W_]+", " ").Trim();
+
+    /// <summary>The mods that fit a name best: one if it's clear, several if it could be any of them.</summary>
+    public static List<(string Folder, string Name)> Find(IEnumerable<KeyValuePair<string, string>> mods, string wanted)
+    {
+        var want = Plain(wanted);
+        if (want.Length < 2) return [];
+        var all = mods.Select(m => (Folder: m.Key, Name: m.Value, Plain: Plain(m.Value))).OrderBy(m => m.Name.Length).ToList();
+        foreach (var fits in new Func<string, bool>[]
+                 {
+                     n => n == want,
+                     n => Regex.IsMatch(n, $@"\b{Regex.Escape(want)}\b"),
+                     n => want.Split(' ').All(w => Regex.IsMatch(n, $@"\b{Regex.Escape(w)}")),
+                     n => n.Replace(" ", string.Empty).Contains(want.Replace(" ", string.Empty)),
+                 })
+            if (all.Where(m => fits(m.Plain)).Select(m => (m.Folder, m.Name)).ToList() is { Count: > 0 } hits) return hits;
+        return [];
+    }
+}

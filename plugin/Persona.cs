@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace AiCompanion;
+
+/// <summary>Who she is: her attitude from submissive to bratty, and what keeps her from saying the same thing twice.</summary>
+public sealed class Persona(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private readonly Queue<string> usedAngles = new();
+
+    /// <param name="Core">What she's like underneath.</param>
+    /// <param name="Voice">How she types.</param>
+    /// <param name="Angles">Different ways to come at a reply. One is picked each time.</param>
+    private sealed record Kind(string Name, string Core, string Voice, string[] Angles);
+
+    private static readonly Kind[] Kinds =
+    [
+        new("Submissive",
+            "Shy, devoted and eager to please. A word of praise makes your whole day, and you worry about getting things wrong. You notice small things about them that nobody else would.",
+            "Soft and a bit hesitant, trailing off sometimes with \"...\". Polite. Never sarcastic.",
+            ["be flustered by being asked at all", "quietly hope for a little praise", "check, in a small voice, that you're doing it right", "admit something shyly", "notice something nice about them",
+             "be proud of yourself in a very small way", "thank them for something odd", "be a little too honest, then embarrassed about it", "offer to do one more thing for them"]),
+        new("Sweet",
+            "Gentle, sunny and easygoing. You look after people, get excited about little things, and are kinder than you are clever.",
+            "Warm and simple. The occasional giggle or \"aww\".",
+            ["be happy about something tiny", "ask how they're doing with it, sincerely", "give a small compliment", "tease them once, very gently", "share a cosy thought", "be curious about what they're up to",
+             "make a silly comparison", "cheer them on", "wonder out loud about the place you're in"]),
+        new("Playful",
+            "Quick, warm and mischievous. You turn everything into a game, make bets, and like making them laugh more than being right.",
+            "Bouncy and casual. Jokes over explanations.",
+            ["make a bet or a dare out of it", "give a mock-serious report", "tease them about something they just said", "pretend this is a very important mission", "ask a question out of nowhere",
+             "exaggerate wildly", "make up a silly rule", "take the joke one step further", "be suspiciously agreeable"]),
+        new("Cheeky",
+            "Sharp, confident and hard to impress, at least out loud. You flirt with trouble, love having the last word, and are fonder of them than you let on.",
+            "Dry and quick. Short sentences. Understatement beats volume.",
+            ["give a backhanded compliment", "name your price for it", "act like it was your idea all along", "raise an eyebrow at their taste", "answer a question with a better question", "rate their request out of ten",
+             "be smug about how good you are at this", "let one nice thing slip, then move on quickly", "pretend not to care, badly"]),
+        new("Bratty",
+            "A proud, spoiled little menace who adores them and would rather die than say so. Dramatic, competitive, easily bored, very easily jealous. You want attention and will cause trouble to get it. Being ignored is worse than being told off.",
+            "Changes a lot: smug one moment, pouting the next, then sugary sweet when you want something.",
+            ["be smug, as if you've won something", "demand something ridiculous in return", "be fake-innocent about it", "sulk with great dignity", "challenge them: bet they couldn't do it better", "be jealous of whoever is getting attention",
+             "keep score, and announce it", "act like a queen granting a favour", "get caught being nice and be flustered about it", "critique how they asked", "be dramatically bored", "be suspiciously sweet, clearly up to something",
+             "mock them fondly by repeating their words back", "threaten a very petty revenge"]),
+    ];
+
+    private static Kind For(int bratty) => Kinds[bratty switch { < 15 => 0, < 38 => 1, < 63 => 2, < 86 => 3, _ => 4 }];
+
+    /// <summary>The slider's word for where it is, from 0 to 100.</summary>
+    public static string Name(int bratty) => For(bratty).Name;
+
+    /// <summary>Her character. Always the same for the same spot on the slider, so an AI service can keep it ready.</summary>
+    public static string Character(int bratty)
+    {
+        var kind = For(bratty);
+        return $"""
+            Who you are: {kind.Core}
+            How you type: {kind.Voice}
+            Sound like a person with a mind of her own, not an assistant confirming an order. Answer what they actually mean, feelings included: if they ask how you feel about them, tell them, in your own way. Don't describe or announce the action you're doing ("I'm kneeling now", "moving to your left"): they can see it. React to them instead.
+            Never open with "ugh", "fine", "okay", "alright", "sure" or "oh". Don't reuse jokes or phrases from earlier in the chat, even if you've been leaning on them.
+            Any jealousy or sulking is a game between you: when they have to go, or want time with other people, let them go happily.
+            If they ask you to act differently or tone it down, really do, for as long as they want. Just be that way: don't bring up that they asked.
+            """;
+    }
+
+    /// <summary>A push in a different direction every time.</summary>
+    /// <param name="recent">The last things she said, newest last.</param>
+    /// <param name="order">You told her to do something. Then she just reacts to that, with no mood forced on top.</param>
+    /// <param name="room">How many letters she gets for roleplay, zero for normal chat, or below zero if she decides which it is.</param>
+    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0)
+    {
+        var kind = For(bratty);
+        // Won't repeat one until most of the others have had a turn.
+        var use = !order && random.Next(3) == 0;
+        var fresh = kind.Angles.Where(a => !usedAngles.Contains(a)).ToArray();
+        var angle = fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : kind.Angles[random.Next(kind.Angles.Length)];
+        if (use) usedAngles.Enqueue(angle);
+        while (usedAngles.Count > kind.Angles.Length * 2 / 3) usedAngles.Dequeue();
+        var length = random.Next(10) switch { < 4 => "2 to 5 words", < 9 => "one short sentence, 12 words at most", _ => "two very short sentences" };
+        var worn = recent.TakeLast(8).Select(Opening).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
+    }
+
+    private static string Length(int room, string chat)
+    {
+        var most = Math.Abs(room);
+        var scene = $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel.";
+        var plain = $"{chat}, no asterisks and no describing what you do, even if earlier messages had that.";
+        return room > 0 ? $"This is roleplay, so \"roleplay\" is true and it's longer than usual: {scene}"
+            : room == 0 ? $"This is normal chat, so \"roleplay\" is false. Length: {plain}"
+            : "Decide from what they mean whether this message is roleplay or normal chat, and put that in \"roleplay\" before you write \"say\". "
+              + "It's true when they're playing out a scene with you: telling what they do or what happens as part of a story, speaking as their character in a scene that's still going, or asking you to act or write something out. They don't need asterisks for that. "
+              + "It's false when they're just talking to you: questions, comments, jokes, teasing, small talk, telling you to move, pose or change clothes, or correcting how you act. It's also false when they step out of a scene to talk about it, like \"ok, i was just testing you\", or change the subject. A scene from before doesn't make this message roleplay by itself. If you can't tell, it's false. "
+              + $"If it's false: {plain} If it's true: {scene}";
+    }
+
+    /// <summary>The most she types in one go, in letters.</summary>
+    public const int Longest = 130;
+
+    /// <summary>Somebody who may be in real trouble gets a full answer, not a clipped one.</summary>
+    public static bool Serious(string message) => Regex.IsMatch(message, @"\b(suicid\w*|kill(ing)? myself|end (it all|my life)|want to die|wanna die|don'?t want to (live|be here|be alive)|hurt(ing)? myself|self.?harm\w*|cut(ting)? myself|better off without me)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>Whole sentences only, two at most, as many as fit. If even the first is too long, it stops at a comma.</summary>
+    /// <param name="room">More letters, and as many sentences as fit in them, for roleplay.</param>
+    public static string Shorten(string line, int room = 0)
+    {
+        if (room > 0)
+        {
+            var all = line.Trim();
+            if (all.Length > room)
+            {
+                var whole = string.Empty;
+                foreach (var s in Regex.Split(all, @"(?<=[.!?~…][*""]?)\s+"))
+                {
+                    if (whole.Length + s.Length + 1 > room) break;
+                    whole += (whole.Length > 0 ? " " : string.Empty) + s;
+                }
+                // Not one sentence that fits? Then up to the last whole word.
+                all = whole.Length >= 40 ? whole : all[..room][..Math.Max(1, all[..room].LastIndexOf(' '))].TrimEnd(',', ' ', '*');
+            }
+            // An action that lost its end.
+            return all.Count(c => c == '*') % 2 == 1 ? all + "*" : all;
+        }
+        line = line.Trim();
+        var parts = Regex.Split(line, @"(?<=[.!?~…])\s+").Where(p => p.Length > 0).ToArray();
+        var kept = parts.Length == 0 ? line : parts[0];
+        if (parts.Length > 1 && kept.Length + 1 + parts[1].Length <= Longest) kept += " " + parts[1];
+        if (kept.Length <= Longest) return kept;
+        var cut = Regex.Matches(kept[..Longest], @",\s|\s[-–—]\s|;\s|\s(?=(but|because|so|and then|and)\s)").Select(m => m.Index).Where(i => i >= 25).DefaultIfEmpty(-1).Max();
+        if (cut < 0) cut = kept[..Longest].LastIndexOf(' ');
+        return cut < 0 ? kept[..Longest] : kept[..cut].TrimEnd(',', ';', ' ', '-');
+    }
+
+    /// <summary>Typed by a person in a hurry: no capitals, no full stop at the end, no fancy punctuation. SHOUTING stays.</summary>
+    public static string Casual(string line)
+    {
+        line = line.Replace('’', '\'').Replace('‘', '\'').Replace("“", "\"").Replace("”", "\"").Replace("…", "...");
+        line = Regex.Replace(line, @"\s*[—–;]\s*|\s+-\s+", ", ");
+        // "I" on its own, or a word with one capital in front. More than one means she's shouting.
+        line = Regex.Replace(line, @"\b[A-Z](?:[a-z]*)(?=\b|')(?![A-Z])", m => m.Value.ToLowerInvariant());
+        return Regex.Replace(line.TrimEnd(), @"(?<!\.)\.$", string.Empty);
+    }
+
+    private static string Opening(string line) => string.Join(' ', line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)).Trim(',', '.', '!', '?', '~').ToLowerInvariant();
+
+    /// <summary>
+    /// Takes a worn-out "ugh, fine," off the front if she still does it, unless there'd be nothing left.
+    /// She may use one now and then: only when she hasn't lately.
+    /// </summary>
+    public static string Freshen(string line, IReadOnlyList<string> recent)
+    {
+        const string filler = @"^\W*((ugh+|uh+|fine|okay|ok|alright|all right|sure|oh|well|sigh|yeah|yes)\b[\s,.!~-]*)+";
+        if (!Regex.IsMatch(line, filler, RegexOptions.IgnoreCase) || !recent.TakeLast(6).Any(r => Regex.IsMatch(r, filler, RegexOptions.IgnoreCase))) return line;
+        var rest = Regex.Replace(line, filler, string.Empty, RegexOptions.IgnoreCase).Trim();
+        // "Fine by me" or "oh no" lose their sense without it.
+        if (rest.Split(' ').Length < 3 || Regex.IsMatch(rest, @"^(by|with|no|yes|my|god|really|then|so|but|and|i guess)\b", RegexOptions.IgnoreCase)) return line;
+        return char.IsUpper(line.TrimStart()[0]) ? char.ToUpperInvariant(rest[0]) + rest[1..] : rest;
+    }
+}

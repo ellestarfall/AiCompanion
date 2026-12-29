@@ -1,0 +1,1691 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading.Tasks;
+
+namespace AiCompanion;
+
+public enum Gait { Idle, Walk, Run, Jump, Fall, Land, TurnLeft, TurnRight, SitDown, Sit, GetUp }
+
+/// <summary>Where to stand, seen from the player.</summary>
+public enum Spot { Beside, Left, Right, Front, Behind, Closer, Back }
+
+/// <summary>What the companion can sense about the level around her.</summary>
+public interface IWorld
+{
+    /// <summary>Is there a wall, fence or similar between two spots on the ground? Lift checks higher up.</summary>
+    bool Blocked(Vector3 from, Vector3 to, float lift = 0f);
+
+    /// <summary>Finds the ground under a point, looking a little above it and then down.</summary>
+    bool Ground(Vector3 at, out float y);
+
+    /// <summary>Distance to the nearest solid surface in a direction, if there is one within reach.</summary>
+    bool Hit(Vector3 from, Vector3 direction, float reach, out float distance);
+
+    /// <summary>Asks for a walking route around obstacles, or null if that isn't available.</summary>
+    Task<List<Vector3>>? Route(Vector3 from, Vector3 to);
+}
+
+/// <summary>
+/// Movement brain. She walks beside the player when there is room, falls in behind along the
+/// player's own path when there isn't, and asks for a route when she's cut off.
+/// </summary>
+public sealed class Follower(IWorld world, int seed = 0)
+{
+    private const float TurnSpeed = 2.8f, RunSpeed = 6f, Gravity = 18f, StepHeight = 0.55f, CrumbSpacing = 0.4f;
+
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private readonly List<Vector3> trail = [];
+    private Task<List<Vector3>>? route;
+
+    private Vector3 lastPlayer, playerGround, playerVelocity, heading;
+    private Leap? leap;
+    private float landing;
+    private float speed, reaction, stillTime, faceDelay, side = 1f, restJitter;
+    private float stuckTime, blockedTime, routeCooldown, sideCooldown;
+    private Vector3 stuckFrom;
+    private float recheck, levelTime, slotSide;
+    private bool direct;
+
+    // Standing next to the player.
+    private const float Shoulder = 0.75f;
+    private bool parking, parked;
+    private bool beckoned;
+    private float beckonAge, steady, steadyLook;
+    private Vector3 steadySpot;
+    private Vector3? sideAnchor;
+    private Spot spot;
+    private bool waitForTurn, wantCloser;
+    private int tries;
+    private string beckonNote = "none";
+    private float usualDistance = 2f;
+
+    // Off on her own: strolls from one place to another, stopping now and then.
+    private sealed class Outing(bool jog, float left)
+    {
+        public readonly bool Jog = jog;
+        public readonly bool Timed = left > 0;
+        public float Left = left, Pause;
+        public Task<List<Vector3>>? Route;
+    }
+    private Outing? outing;
+    private bool toldToStay;
+
+    /// <summary>Past this the game may not have the ground loaded around her any more, so she can only reappear next to you.</summary>
+    private const float TooFar = 150f;
+    private bool wantRoute;
+
+    // What a player can manage: this steep, and this high a jump. The jump is raised if you're seen jumping higher.
+    private const float SteepRise = 1.43f; // 55 degrees
+    private float hop = 1.2f;
+    private float? jumpFrom;
+    private bool offPath;
+
+    /// <summary>A slope a player would slide off. Steps don't count, only a rise that keeps going.</summary>
+    private bool TooSteep(Vector3 from, Vector3 dir)
+    {
+        var at = from;
+        for (var i = 1; i <= 3; i++)
+        {
+            var next = from + dir * (0.3f * i);
+            next.Y = at.Y;
+            if (!world.Ground(next, out var y) || y - at.Y < 0.3f * SteepRise * 0.8f) return false;
+            next.Y = y;
+            at = next;
+        }
+        return at.Y - from.Y > 0.9f * SteepRise;
+    }
+
+    /// <summary>Flat enough to land on, and nothing in the way at that height.</summary>
+    private bool CanLand(Vector3 to)
+    {
+        if (!world.Ground(to, out var y) || MathF.Abs(y - to.Y) > 0.35f) return false;
+        for (var i = 0; i < 4; i++)
+        {
+            var a = i * MathF.PI / 2f;
+            if (world.Ground(to + new Vector3(MathF.Sin(a), 0, MathF.Cos(a)) * 0.2f, out var side) && side - y > 0.2f * SteepRise) return false;
+        }
+        return !world.Blocked(Position with { Y = MathF.Max(Position.Y, to.Y) + 0.1f }, to with { Y = MathF.Max(Position.Y, to.Y) + 0.1f });
+    }
+    private float noProgress;
+
+    /// <summary>
+    /// Called from further off: finds her own way rather than retracing every step you took since she stopped.
+    /// </summary>
+    private void PlanWayBack()
+    {
+        if (!wantRoute || toldToStay || !Standing || falling) return;
+        wantRoute = false;
+        if (Flat(playerGround - Position).Length() < 8f) return;
+        route = world.Route(Feet(Position), playerGround);
+        routeCooldown = 3f;
+    }
+
+    /// <summary>Wandering about by herself instead of keeping you company.</summary>
+    public bool Wandering => outing != null;
+
+    /// <summary>Goes off to walk around near you.</summary>
+    /// <param name="seconds">How long before she comes back by herself, or zero to stay out until she's called.</param>
+    public void Wander(bool jog, float seconds)
+    {
+        Relax();
+        LeaveSeat();
+        wantSit = wantJump = false;
+        spinLeft = 0;
+        outing = new Outing(jog, seconds);
+    }
+
+    private void EndOuting()
+    {
+        if (outing == null) return;
+        outing = null;
+        StopParking();
+        // Your path from while she was away is old news.
+        trail.Clear();
+        reaction = 0.3f;
+    }
+
+    private void Roam(float dt)
+    {
+        var o = outing!;
+        // Time's up, or you're leaving: back to you.
+        if (o.Timed && (o.Left -= dt) <= 0 || Flat(playerGround - Position).Length() > 26f) { EndOuting(); return; }
+        if (parking || !Standing || falling) return;
+        moving = false;
+        if ((o.Pause -= dt) > 0 || Busy || turning) return;
+        if (o.Route != null)
+        {
+            if (!o.Route.IsCompleted) return;
+            var found = o.Route.IsCompletedSuccessfully ? o.Route.Result : null;
+            o.Route = null;
+            if (found is { Count: > 0 }) { SetOff(found[^1], found); return; }
+            o.Pause = 1f;
+            return;
+        }
+
+        var from = Feet(Position);
+        var searches = 0;
+        Vector3? wish = null;
+        for (var i = 0; i < 18; i++)
+        {
+            // Shorter trips if nothing further away works, like in a small room.
+            var cramped = i >= 9;
+            var angle = random.NextSingle() * MathF.Tau;
+            var spot = playerGround + new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle)) * (cramped ? 0.8f + random.NextSingle() * 3f : 3.5f + random.NextSingle() * 9f);
+            if (Flat(spot - Position).Length() < (cramped ? 1f : 3.5f) || Taken(spot, 1f) || Flat(spot - playerGround).Length() < 0.7f || !world.Ground(spot with { Y = from.Y }, out var y) || MathF.Abs(y - from.Y) > 3f) continue;
+            spot.Y = y;
+            wish ??= spot;
+            if (Open(from, spot)) { SetOff(spot, []); return; }
+            if (searches++ < 2 && FindWayRound(from, spot, out var way, 300)) { SetOff(spot, way); return; }
+        }
+        if (wish is { } far) o.Route = world.Route(from, far);
+        o.Pause = 1.5f;
+    }
+
+    private void SetOff(Vector3 to, List<Vector3> way)
+    {
+        parkSlot = to;
+        parkVia.Clear();
+        parkVia.AddRange(way);
+        parking = moving = true;
+        facing = turning = askedToFace = parked = false;
+    }
+
+    // Someone she's been sent over to, to do an emote at them.
+    private sealed class Visit(Func<Vector3?> who, float gap)
+    {
+        public readonly Func<Vector3?> Who = who;
+        public readonly float Gap = gap;
+        // For standing somewhere in particular: which side of them, which way they face, and where you were.
+        public Spot? Where, From;
+        public Func<float> Facing = () => 0f;
+        public Vector3 Anchor;
+        public Vector3 PlannedFor;
+        public bool Arrived, Ready, SteppingIn;
+
+        /// <summary>How near she ends up, for things like a hug. The last bit is a step straight at them.</summary>
+        public float Close = gap;
+        public int Chases;
+        public float Age, Stay = 1.5f;
+    }
+    private Visit? visit;
+    private Task<List<Vector3>>? visitRoute;
+
+    /// <summary>Her attention is on the person she was sent to, not on you. At their side or back, she looks where they look.</summary>
+    public bool MindsThem => visit is { Where: null or Spot.Front };
+
+    /// <summary>Set once she's in front of them and facing them.</summary>
+    public bool VisitReady;
+
+    /// <summary>
+    /// Walks up to someone and faces them, then sets VisitReady. Goes back to following you after a moment.
+    /// </summary>
+    /// <param name="who">Where they are right now, or null if they've gone.</param>
+    /// <param name="gap">How close to stand.</param>
+    /// <param name="from">Which side of them to come up to, or null for whichever is closest.</param>
+    /// <param name="facing">Which way they're facing.</param>
+    public void GoUpTo(Func<Vector3?> who, float gap, Spot? from = null, Func<float>? facing = null, float? close = null)
+    {
+        Relax();
+        LeaveSeat();
+        wantSit = wantJump = VisitReady = false;
+        spinLeft = 0;
+        visit = new Visit(who, gap) { From = from, Close = close ?? gap };
+        if (facing != null) visit.Facing = facing;
+        visitRoute = null;
+    }
+
+    /// <summary>Comes right up to you, face to face and nearly touching.</summary>
+    public void ComeClose()
+    {
+        var away = Flat(playerGround - Position).Length();
+        if (away > 12f) { ComeHere(Spot.Closer, false); return; }
+        if (away < 0.45f && Standing) { Relax(); FacePlayer(); return; }
+        GoUpTo(() => playerGround, 0.75f, close: 0.35f);
+    }
+
+    /// <summary>Goes to stand by someone else and stays there until told otherwise, or you walk off.</summary>
+    public void StandBy(Func<Vector3?> who, Func<float> facing, Spot where)
+    {
+        GoUpTo(who, where == Spot.Front ? 1.2f : where == Spot.Behind ? 0.95f : Shoulder);
+        visit!.Where = where;
+        visit.Facing = facing;
+        visit.Anchor = playerGround;
+    }
+
+    /// <summary>Sits down right where she is, without changing her mind about being there.</summary>
+    public void SitHere() { wantSit = true; sitDelay = 0.3f; }
+
+    /// <summary>How long to stay with them, for the emote to finish.</summary>
+    public void StayAWhile(float seconds) { if (visit != null) visit.Stay = seconds; }
+
+    private void EndVisit()
+    {
+        visit = null;
+        visitRoute = null;
+        VisitReady = false;
+    }
+
+    private void GoVisit(float dt)
+    {
+        var v = visit!;
+        v.Age += dt;
+        // They left, you left, or it's just taking too long.
+        if (v.Who() is not { } them || !toldToStay && Flat(playerGround - Position).Length() > 30f || !v.Arrived && v.Age > 25f)
+        {
+            EndVisit();
+            StopParking();
+            return;
+        }
+        if (!toldToStay && v is { Where: not null, Ready: true } && Flat(playerGround - v.Anchor).Length() > 6f && Flat(playerGround - Position).Length() > 5f)
+        {
+            EndVisit();
+            wantSit = false;
+            return;
+        }
+        if (!Standing || falling) return;
+        if (!v.Arrived)
+        {
+            if (parking && Flat(them - v.PlannedFor).Length() < 0.6f) return;
+            if (visitRoute is { IsCompleted: false }) return;
+            StopParking();
+            if (PlanVisit(v, them)) return;
+            // No way to get to them, so it'll have to be from here.
+            v.Arrived = true;
+        }
+        moving = false;
+        if (speed > 0.1f) return;
+        var to = Flat(them - Position);
+        // They wandered off while she was walking over.
+        if (!v.Ready && (v.Where == null ? to.Length() > v.Gap + 0.5f : Flat(them - v.PlannedFor).Length() > 0.6f) && v.Chases < 3)
+        {
+            v.Chases++;
+            v.Arrived = false;
+            return;
+        }
+        // At someone's side or back she looks where they look.
+        var look = v.Where is null or Spot.Front ? MathF.Atan2(to.X, to.Z) : v.Facing();
+        var off = to.Length() < 0.1f ? 0f : WrapAngle(look - Rotation);
+        if (!v.Ready || MathF.Abs(off) > 0.5f)
+        {
+            turnRate = Math.Clamp(off * 6f, -TurnSpeed * 1.3f, TurnSpeed * 1.3f);
+            turning = MathF.Abs(off) > 0.06f;
+            Rotation = WrapAngle(Rotation + turnRate * dt);
+            if (turning || v.Ready) return;
+            if (to.Length() > v.Close + 0.05f && v.Where == null && v.Close < v.Gap && !world.Blocked(Feet(Position), them)) { v.SteppingIn = true; return; }
+            v.Ready = VisitReady = true;
+            return;
+        }
+        turning = false;
+        if (v.Where != null) return;
+        // Long emotes get to finish before she comes back to you.
+        if ((v.Stay -= dt) <= 0 && !Busy) EndVisit();
+    }
+
+    /// <summary>The last step, right up against them.</summary>
+    private void StepIn(float dt)
+    {
+        var v = visit!;
+        moving = turning = false;
+        var to = v.Who() is { } them ? Flat(them - Position) : Vector3.Zero;
+        var left = to.Length() - v.Close;
+        if (left > 0.02f && left < 1.2f)
+        {
+            speed = 1f;
+            Position += to / to.Length() * MathF.Min(left, 1.1f * dt);
+            FollowGround(dt);
+            return;
+        }
+        speed = 0;
+        v.SteppingIn = false;
+        v.Ready = VisitReady = true;
+    }
+
+    private bool PlanVisit(Visit v, Vector3 them)
+    {
+        var from = Feet(Position);
+        var toHer = Flat(from - them);
+        toHer = toHer.Length() < 0.05f ? new Vector3(0, 0, 1) : Vector3.Normalize(toHer);
+        // Already right there.
+        var away = Flat(from - them).Length();
+        if (v.Where == null && v.From == null && away < v.Gap + 0.15f && away > 0.45f && MathF.Abs(from.Y - them.Y) < 0.6f) { v.Arrived = true; return true; }
+        List<Vector3>? walked = null;
+        if (visitRoute != null)
+        {
+            if (visitRoute.IsCompletedSuccessfully && visitRoute.Result is { Count: > 0 } points) walked = [.. points];
+            visitRoute = null;
+            if (walked == null) return false;
+        }
+        var searches = 0;
+        // Her own side of them, unless a particular one was asked for. Then the nearest gap to it.
+        IEnumerable<Vector3> tries = new[] { 0f, 0.6f, -0.6f, 1.2f, -1.2f, 1.9f, -1.9f, 2.6f, -2.6f, MathF.PI }.Select(turn => Turned(toHer, turn) * v.Gap);
+        if ((v.Where ?? v.From) is { } where)
+        {
+            var ahead = new Vector3(MathF.Sin(v.Facing()), 0, MathF.Cos(v.Facing()));
+            var right = new Vector3(-ahead.Z, 0, ahead.X);
+            var near = Vector3.Dot(toHer, right) >= 0 ? 1f : -1f;
+            Vector3[] sides = where switch
+            {
+                Spot.Left => [-right], Spot.Right => [right], Spot.Front => [ahead], Spot.Behind => [-ahead], _ => [right * near, -right * near],
+            };
+            tries = sides.SelectMany((s, i) => Nearby.Select(n => (At: Turned(s, n.Turn) * v.Gap * n.Out, Dislike: n.Dislike + i * 0.4f))).OrderBy(o => o.Dislike).Select(o => o.At);
+        }
+        foreach (var offset in tries)
+        {
+            var spot = them + offset;
+            if (!world.Ground(spot, out var y) || MathF.Abs(y - them.Y) > 0.6f) continue;
+            spot.Y = y;
+            if (Others.Any(o => Flat(o - them).Length() > 0.3f && Flat(o - spot).Length() < 0.45f) || Flat(playerGround - spot).Length() < 0.45f || !Clear(them, spot)) continue;
+            if ((v.Where ?? v.From) != null && Flat(spot - Position).Length() < 0.3f) { v.PlannedFor = them; v.Arrived = true; return true; }
+            List<Vector3> way = [];
+            if (walked != null) way = walked;
+            else if (!Open(from, spot))
+            {
+                if (searches++ >= 2) continue;
+                if (!FindWayRound(from, spot, out way, 500)) continue;
+            }
+            parkSlot = spot;
+            parkVia.Clear();
+            parkVia.AddRange(way);
+            parking = moving = true;
+            facing = turning = askedToFace = parked = false;
+            v.PlannedFor = them;
+            return true;
+        }
+        if (walked != null || v.Age > 3f) return false;
+        visitRoute = world.Route(from, them);
+        return visitRoute != null;
+    }
+
+    // A real chair or bench: where she sits, which way she faces, and where she stands to sit down.
+    private sealed record Seat(Vector3 At, float Facing, Vector3 Stand, Vector3 Anchor)
+    {
+        public enum Step { Walking, Turning, Down, On, Up }
+        public Step Now;
+        public float Time;
+        public bool Leave;
+    }
+    private Seat? seat;
+
+    /// <summary>
+    /// Where her feet go compared to the seat, forward and up, so that it's her hips that end up on it.
+    /// </summary>
+    public (float Forward, float Up) SeatFit = (0.3f, -0.45f);
+    private Vector3 OnSeat(Seat s) => s.At + new Vector3(MathF.Sin(s.Facing) * SeatFit.Forward, SeatFit.Up, MathF.Cos(s.Facing) * SeatFit.Forward);
+    private Task<List<Vector3>>? seatRoute;
+
+    /// <summary>She's sitting on furniture, not on the ground.</summary>
+    public bool InChair => seat is { Now: Seat.Step.Down or Seat.Step.On or Seat.Step.Up };
+
+    /// <summary>On her way to a seat, or using one.</summary>
+    public bool UsingSeat => seat != null;
+
+    /// <summary>Where she's sitting or about to, so she can pick a different one.</summary>
+    public Vector3? SeatAt => seat?.At;
+
+    /// <summary>Finished with whatever she was last told to do, so the next thing can start.</summary>
+    public bool Settled => visit is (null or { Where: not null, Ready: true }) && outing is not { Timed: true } && leap == null && !parking && !turning && !askedToFace && !wantJump && spinLeft <= 0
+                           && landing <= 0 && seat is (null or { Now: Seat.Step.On, Leave: false }) && !(beckoned && sideAnchor == null)
+                           && (InChair ? Seated : posture == (wantSit ? Posture.Sitting : Posture.Standing));
+
+    /// <summary>Set when she couldn't walk to a seat after all.</summary>
+    public bool CantReach;
+
+    private enum Posture { Standing, SittingDown, Sitting, GettingUp }
+    private Posture posture;
+    private float postureTime, sitDelay;
+    private bool wantSit, wantJump;
+    private float spinLeft;
+
+    public bool Seated => posture == Posture.Sitting;
+    public bool Standing => posture == Posture.Standing;
+
+    /// <summary>Set when she was asked to stand somewhere that doesn't have room.</summary>
+    public bool NoRoom;
+    private Vector3 parkSlot;
+    private readonly List<Vector3> parkVia = [];
+    private float parkCooldown, parkFacing, refaceDelay;
+
+    /// <summary>Which way the player faces, or null to never stand beside them.</summary>
+    public float? PlayerFacing;
+    /// <summary>Everyone else nearby, so she doesn't stand on top of them.</summary>
+    public IReadOnlyList<Vector3> Others = [];
+    public bool Parked => parked;
+
+    /// <summary>
+    /// Comes to a spot near you and stays there until you walk off. After a beckon, which turns you towards her,
+    /// she waits until you've turned the way you want and settled.
+    /// </summary>
+    public void ComeHere(Spot where = Spot.Beside, bool waitForTurn = true)
+    {
+        spot = where;
+        this.waitForTurn = waitForTurn;
+        LeaveSeat();
+        EndVisit();
+        EndOuting();
+        beckoned = true;
+        wantCloser = NoRoom = false;
+        beckonAge = steady = parkCooldown = 0;
+        tries = 0;
+        wantRoute = true;
+        sideAnchor = null;
+        parked = false;
+        StopParking();
+    }
+
+    /// <summary>
+    /// Walks to a seat, turns around and sits down on it. She stays there until told otherwise, or you walk off.
+    /// </summary>
+    public bool SitOn(Vector3 at, float facing)
+    {
+        var ahead = new Vector3(MathF.Sin(facing), 0, MathF.Cos(facing));
+        Vector3? stand = null;
+        foreach (var d in new[] { 0.55f, 0.75f, 0.4f, 1f })
+        {
+            // Looks down from just above the seat, so a table or the seat itself isn't mistaken for the floor.
+            var p = at + ahead * d;
+            if (!world.Ground(p, out var y) || y > at.Y + 0.25f || y < at.Y - 1.6f || Taken(p with { Y = y }, 0.4f)) continue;
+            stand = p with { Y = y };
+            break;
+        }
+        if (stand is not { } spot) return false;
+
+        Relax();
+        var next = new Seat(at, facing, spot, playerGround);
+        wantJump = false;
+        spinLeft = 0;
+        CantReach = false;
+        if (InChair)
+        {
+            // Off this one first.
+            seat!.Leave = true;
+            afterSeat = next;
+            return true;
+        }
+        seat = next;
+        seatRoute = null;
+        wantSit = false;
+        return true;
+    }
+    private Seat? afterSeat;
+
+    private void LeaveSeat()
+    {
+        afterSeat = null;
+        if (seat == null) return;
+        if (InChair) { seat.Leave = true; return; }
+        seat = null;
+        seatRoute = null;
+        StopParking();
+    }
+
+    /// <summary>Finds the way there once she's on her feet. False if there isn't one.</summary>
+    private bool WalkToSeat()
+    {
+        if (parking || seat is not { } s) return true;
+        if (Flat(s.Stand - Position).Length() < 0.12f) { s.Now = Seat.Step.Turning; return true; }
+        var from = Feet(Position);
+        List<Vector3> way;
+        if (seatRoute != null)
+        {
+            if (!seatRoute.IsCompleted) return true;
+            if (!seatRoute.IsCompletedSuccessfully || seatRoute.Result is not { Count: > 0 } points) return false;
+            seatRoute = null;
+            way = [.. points];
+        }
+        else if (Open(from, s.Stand)) way = [];
+        else if (!FindWayRound(from, s.Stand, out way, 700))
+        {
+            seatRoute = world.Route(from, s.Stand);
+            return seatRoute != null;
+        }
+        parkSlot = s.Stand;
+        parkVia.Clear();
+        parkVia.AddRange(way);
+        parking = moving = true;
+        facing = turning = askedToFace = parked = false;
+        return true;
+    }
+
+    /// <summary>Turning round, sitting down, staying put and getting up again. Nothing else moves her meanwhile.</summary>
+    private void UseSeat(float dt)
+    {
+        var s = seat!;
+        moving = parking = facing = askedToFace = false;
+        speed = 0;
+        s.Time += dt;
+        var toYou = Flat(playerGround - Position).Length();
+        if (!toldToStay && Flat(playerGround - s.Anchor).Length() > 6f && toYou > 5f) s.Leave = true;
+        switch (s.Now)
+        {
+            case Seat.Step.Turning:
+                if (s.Leave) { seat = afterSeat; afterSeat = null; turning = false; return; }
+                Position = Vector3.Lerp(Position, s.Stand, 1f - MathF.Exp(-10f * dt));
+                var off = WrapAngle(s.Facing - Rotation);
+                turnRate = Math.Clamp(off * 5f, -TurnSpeed, TurnSpeed);
+                turning = MathF.Abs(off) > 0.05f;
+                Rotation = WrapAngle(Rotation + turnRate * dt);
+                if (turning) return;
+                Next(Seat.Step.Down, Posture.SittingDown);
+                break;
+            case Seat.Step.Down:
+                Rotation = s.Facing;
+                Position = Vector3.Lerp(s.Stand, OnSeat(s), Smooth(s.Time / 0.45f));
+                if (s.Time > 1.4f) Next(Seat.Step.On, Posture.Sitting);
+                break;
+            case Seat.Step.On:
+                Position = OnSeat(s);
+                if (s.Leave) Next(Seat.Step.Up, Posture.GettingUp);
+                break;
+            case Seat.Step.Up:
+                Position = Vector3.Lerp(OnSeat(s), s.Stand, Smooth((s.Time - 0.35f) / 0.6f));
+                if (s.Time < 1.2f) break;
+                Position = s.Stand;
+                posture = Posture.Standing;
+                seat = afterSeat;
+                afterSeat = null;
+                trail.Clear();
+                stuckFrom = Position;
+                stuckTime = blockedTime = 0;
+                break;
+        }
+
+        void Next(Seat.Step step, Posture looks)
+        {
+            s.Now = step;
+            s.Time = 0;
+            turning = false;
+            posture = looks;
+        }
+        static float Smooth(float t) { t = Math.Clamp(t, 0f, 1f); return t * t * (3f - 2f * t); }
+    }
+
+    public void Sit() { if (seat != null) LeaveSeat(); if (visit != null) { EndVisit(); StopParking(); } EndOuting(); wantSit = true; sitDelay = 0.4f + random.NextSingle() * 0.5f; }
+    public void GetUp() { wantSit = false; LeaveSeat(); }
+
+    /// <summary>Hops on the spot, or mid-stride, getting up first if she's sitting.</summary>
+    public void Jump() { LeaveSeat(); wantJump = true; wantSit = false; }
+
+    /// <summary>One full turn on the spot.</summary>
+    public void Spin() { LeaveSeat(); wantSit = false; spinLeft = MathF.Tau; }
+
+    private void DoTricks(float dt)
+    {
+        if (!Standing || falling) return;
+        if (wantJump && !turning)
+        {
+            wantJump = false;
+            var ahead = new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation));
+            var stride = Position + ahead * speed * 0.7f;
+            // Mid-stride she carries on forward, as long as that's safe. Otherwise straight up and down.
+            if (speed > 1f && world.Ground(stride, out var y) && MathF.Abs(y - Position.Y) < 0.3f && Clear(Feet(Position), stride with { Y = y }))
+                TakeOff(stride with { Y = y }, 1.1f);
+            else TakeOff(Position, 1.1f);
+        }
+        if (moving) spinLeft = 0;
+        if (spinLeft <= 0) return;
+        var step = MathF.Min(spinLeft, 5.5f * dt);
+        spinLeft -= step;
+        Rotation = WrapAngle(Rotation + step);
+    }
+
+    /// <summary>Comes back to following you, from wherever she is.</summary>
+    public void Follow()
+    {
+        GetUp();
+        Relax();
+        wantRoute = true;
+    }
+
+    /// <summary>Forgets about standing anywhere special.</summary>
+    public void Relax()
+    {
+        beckoned = parked = wantCloser = false;
+        EndVisit();
+        EndOuting();
+        if (seat is { Now: Seat.Step.Walking }) LeaveSeat();
+        StopParking();
+    }
+
+    /// <summary>Turns to a direction and stays that way until she moves.</summary>
+    public void Face(float direction)
+    {
+        Relax();
+        LeaveSeat();
+        if (Seated && !InChair) StartPosture(Posture.GettingUp);
+        parked = true;
+        parkFacing = direction;
+        facing = askedToFace = false;
+    }
+
+    private void StartPosture(Posture next)
+    {
+        posture = next;
+        postureTime = next == Posture.SittingDown ? 1.6f : 1.3f;
+    }
+
+    private void UpdatePosture(float dt)
+    {
+        if (falling) { posture = Posture.Standing; wantSit = false; return; }
+        switch (posture)
+        {
+            case Posture.SittingDown or Posture.GettingUp:
+                if ((postureTime -= dt) <= 0) posture = posture == Posture.SittingDown ? Posture.Sitting : Posture.Standing;
+                break;
+            case Posture.Sitting:
+                if (!wantSit) StartPosture(Posture.GettingUp);
+                break;
+            default:
+                // Finishes walking and turning first.
+                var ready = wantSit && Still && !parking && !turning && !facing && !askedToFace && !Busy && !(beckoned && sideAnchor == null);
+                if (!ready) sitDelay = MathF.Max(sitDelay, 0.3f);
+                else if ((sitDelay -= dt) <= 0) StartPosture(Posture.SittingDown);
+                break;
+        }
+    }
+
+    /// <summary>For the movement report.</summary>
+    public string Debug => $"{Mode} moving={moving} falling={falling} speed={speed:F1} trail={trail.Count} blocked={blockedTime:F2} stuck={stuckTime:F1} level={levelTime:F1} {posture} sit={wantSit} beckon={beckoned}/{(beckoned ? beckonNote : "-")} steady={steady:F1} parking={parking} parked={parked} busy={Busy} others={Others.Count}";
+    private bool moving, falling, facing, approached, turning, askedToFace;
+    private float turnRate, turnEnd;
+
+    public Vector3 Position { get; private set; }
+    public float Rotation { get; private set; }
+    public Gait Gait { get; private set; }
+
+    /// <summary>Animation speed that matches her feet to the ground.</summary>
+    public float Playback { get; private set; } = 1f;
+    /// <summary>Standing in one place (turning counts as still).</summary>
+    public bool Still => !moving && !falling && speed < 0.1f;
+    public bool Turning => turning || askedToFace;
+    /// <summary>Keeping up a pose like playing dead: she doesn't walk, turn or look around until it's over.</summary>
+    public bool Frozen;
+
+    /// <summary>The same, for something that ends by itself. Doesn't make her forget who she's doing it at.</summary>
+    public bool Committed;
+
+    /// <summary>She walks everywhere and never runs, until told otherwise.</summary>
+    public bool WalkOnly;
+    private const float WalkSpeed = 2.4f;
+
+    /// <summary>You've been standing around for a moment.</summary>
+    public bool PlayerSettled => stillTime > 1.5f;
+
+    /// <summary>Set while she's doing an emote, so she doesn't start turning in the middle of it.</summary>
+    public bool Busy;
+    public string Mode { get; private set; } = "idle";
+
+    public void Reset(Vector3 position, float rotation, Vector3 player)
+    {
+        trail.Clear();
+        route = null;
+        Position = position;
+        Rotation = rotation;
+        lastPlayer = playerGround = player;
+        playerVelocity = Vector3.Zero;
+        heading = new Vector3(MathF.Sin(rotation), 0, MathF.Cos(rotation));
+        leap = null;
+        seat = afterSeat = null;
+        seatRoute = null;
+        EndVisit();
+        outing = null;
+        landing = 0;
+        speed = stuckTime = blockedTime = 0;
+        stuckFrom = position;
+        moving = falling = facing = turning = askedToFace = false;
+        turnRate = 0;
+        parking = parked = false;
+        parkVia.Clear();
+        if (sideAnchor != null) beckoned = false;
+        posture = Posture.Standing;
+        wantSit = wantCloser = wantJump = false;
+        spinLeft = 0;
+        Gait = Gait.Idle;
+        Playback = 1f;
+    }
+
+    /// <summary>Reappears next to the player, on whichever side has room.</summary>
+    public void CatchUp(float distance)
+    {
+        var spot = playerGround;
+        foreach (var s in new[] { side, -side })
+        {
+            var p = playerGround + new Vector3(-heading.Z, 0, heading.X) * (s * distance * 0.75f);
+            if (!world.Ground(p, out var y) || MathF.Abs(y - playerGround.Y) > 1f || world.Blocked(playerGround, p with { Y = y })) continue;
+            spot = p with { Y = y };
+            break;
+        }
+        Reset(spot, Rotation, lastPlayer);
+    }
+
+    /// <summary>The spot under a point, ignoring the smoothing applied to her height.</summary>
+    private Vector3 Feet(Vector3 p) => !falling && world.Ground(p, out var y) && MathF.Abs(y - p.Y) < 1f ? p with { Y = y } : p;
+
+    public void FacePlayer() { facing = askedToFace = true; faceDelay = 0.2f; }
+
+    /// <summary>Turns to you and keeps looking at you, getting up for it if she has to.</summary>
+    public void LookAtMe()
+    {
+        // From a chair she can't turn without getting up, and she's comfortable.
+        if (InChair) return;
+        Relax();
+        if (Seated) StartPosture(Posture.GettingUp);
+        FacePlayer();
+    }
+
+    public void Update(Vector3 player, bool airborne, float distance, float dt, bool stay = false)
+    {
+        if (dt <= 0) return;
+        dt = MathF.Min(dt, 0.1f);
+        ObservePlayer(player, airborne, dt);
+
+        if (Vector3.Distance(player, Position) > TooFar && !stay || Position.Y < player.Y - 60f && !stay)
+        {
+            CatchUp(distance);
+            return;
+        }
+
+        usualDistance = distance;
+        toldToStay = stay;
+        if (leap != null)
+        {
+            // Once she's off the ground, nothing else gets to push, stop or turn her until she lands.
+            Fly(dt);
+            PickAnimation(dt);
+            return;
+        }
+        if (seat is { Now: not Seat.Step.Walking })
+        {
+            UseSeat(dt);
+            PickAnimation(dt);
+            return;
+        }
+        if (visit is { SteppingIn: true } && Standing)
+        {
+            StepIn(dt);
+            PickAnimation(dt);
+            return;
+        }
+        if ((Frozen || Committed) && Standing)
+        {
+            // Stops first if she was still on her way somewhere.
+            moving = turning = facing = askedToFace = false;
+            speed = turnRate = 0;
+            stuckTime = 0;
+            stuckFrom = Position;
+            direct = false;
+            if (Frozen && visit != null) EndVisit();
+            StopParking();
+            PickAnimation(dt);
+            return;
+        }
+        UpdatePosture(dt);
+        PlanWayBack();
+        if (seat != null && Standing && !WalkToSeat())
+        {
+            LeaveSeat();
+            CantReach = true;
+        }
+        if (visit != null && seat == null) GoVisit(dt);
+        if (outing != null && stay) EndOuting();
+        if (outing != null && visit == null && seat == null) Roam(dt);
+        var visiting = visit != null || outing != null;
+        if (visiting) stay = false;
+        if (seat == null && !visiting) ConsiderParking(stay, dt);
+        // Whether she can see you is out of date by the time she sets off again.
+        if (stay || seat != null || visiting) { direct = false; recheck = 0; }
+        var goal = stay || (seat != null || visiting) && !parking ? Position : parking ? ParkGoal() : ChooseGoal(distance, dt);
+        var toGoal = Flat(goal - Position);
+        var remaining = toGoal.Length() + (Mode == "trail" ? TrailLength() : parkVia.Count > 0 ? ViaLength() : 0f);
+
+        DecideToMove(remaining, distance, stay, dt);
+        if (moving && !parking) parked = false;
+        if (moving && !Standing)
+        {
+            // Up first, then off she goes. Following you ends the sitting; moving to another spot to sit doesn't.
+            if (!parking) wantSit = false;
+            if (posture is Posture.Sitting or Posture.SittingDown) StartPosture(Posture.GettingUp);
+            moving = false;
+        }
+        Steer(toGoal, remaining, dt);
+        DoTricks(dt);
+        FollowGround(dt);
+        if (falling) { PickAnimation(dt); return; }
+        if (Standing) KeepClear();
+        if (!moving && speed < 0.1f && !falling && landing <= 0 && Standing && spinLeft <= 0 && (!visiting || visit == null && askedToFace)) LookAtPlayer(dt);
+        else if (visit == null) { turning = false; turnRate = 0; }
+        CheckStuck(distance, dt);
+        PickAnimation(dt);
+    }
+
+    private void ObservePlayer(Vector3 player, bool airborne, float dt)
+    {
+        var delta = Flat(player - lastPlayer);
+        if (delta.Length() > 10f) { trail.Clear(); delta = Vector3.Zero; }
+        lastPlayer = player;
+        playerVelocity += (delta / dt - playerVelocity) * MathF.Min(1f, dt * 8f);
+
+        if (!airborne) playerGround = player;
+        else playerGround = player with { Y = world.Ground(player, out var y) && player.Y - y < 3f ? y : playerGround.Y };
+
+        if (playerVelocity.Length() > 0.6f)
+        {
+            // Smoothed, so a quick wiggle doesn't send her running around you.
+            var h = heading + Vector3.Normalize(playerVelocity) * MathF.Min(1f, dt * 4f);
+            if (h.Length() > 0.05f) heading = Vector3.Normalize(h);
+            stillTime = 0;
+        }
+        else stillTime += dt;
+
+        // How high you can jump, as seen.
+        if (!airborne) jumpFrom = null;
+        else
+        {
+            jumpFrom ??= player.Y;
+            hop = Math.Clamp(player.Y - jumpFrom.Value, hop, 1.6f);
+        }
+
+        if (airborne) return;
+        // Flying, swimming and the like leave no path anyone could walk.
+        if (!world.Ground(player, out var under) || player.Y - under > 0.7f) { offPath = true; return; }
+        var last = trail.Count > 0 ? trail[^1] : Position;
+        if (offPath || trail.Count > 0 && player.Y - last.Y > hop + 0.3f)
+        {
+            offPath = false;
+            if (Vector3.Distance(player, last) > 2.5f)
+            {
+                // Your path has a hole in it she can't cross, so she has to find another way.
+                trail.Clear();
+                wantRoute = true;
+            }
+        }
+        if (Vector3.Distance(player, trail.Count > 0 ? trail[^1] : Position) > CrumbSpacing)
+            trail.Add(player);
+        if (trail.Count > 400) trail.RemoveAt(0);
+    }
+
+    /// <summary>Beside the player if she can get there in a straight line, otherwise along the trail.</summary>
+    private Vector3 ChooseGoal(float distance, float dt)
+    {
+        sideCooldown -= dt;
+        if (!moving) side = Vector3.Dot(Flat(Position - playerGround), Right) >= 0 ? 1f : -1f;
+
+        // Checking the way is the costly part, so it runs about 12 times a second.
+        if ((recheck -= dt) <= 0 || falling)
+        {
+            recheck = 0.08f;
+            direct = !falling && Clear(Feet(Position), playerGround) && FindSlot(distance);
+        }
+        if (direct)
+        {
+            var slot = Slot(slotSide, distance);
+            if (world.Ground(slot, out var y)) slot.Y = y;
+            // Only the newest crumb matters now: it's in plain sight from here.
+            if (trail.Count > 1) trail.RemoveRange(0, trail.Count - 1);
+            route = null;
+            Mode = "beside";
+            return slot;
+        }
+
+        Mode = "trail";
+        if (route is { IsCompleted: true })
+        {
+            if (route.IsCompletedSuccessfully && route.Result is { Count: > 0 } points)
+            {
+                trail.Clear();
+                trail.AddRange(points);
+            }
+            route = null;
+        }
+
+        while (trail.Count > 0 && Flat(trail[0] - Position).Length() < 0.3f && MathF.Abs(trail[0].Y - Position.Y) < 0.4f)
+            trail.RemoveAt(0);
+        // Cut ahead to the next crumb when it's safely in view, which rounds off the path.
+        while (trail.Count > 1 && !falling && Flat(trail[1] - Position).Length() < 3f
+               && Clear(Feet(Position), trail[1]))
+            trail.RemoveAt(0);
+        return trail.Count > 0 ? trail[0] : playerGround;
+    }
+
+    private Vector3 Right => new(-heading.Z, 0, heading.X);
+
+    private Vector3 Slot(float s, float distance)
+        => playerGround + Right * (s * distance * 0.75f) - heading * (distance * (s == 0 ? 0.9f : 0.35f));
+
+    private bool FindSlot(float distance)
+    {
+        foreach (var s in sideCooldown > 0 ? new[] { side, 0f } : new[] { side, -side, 0f })
+        {
+            var slot = Slot(s, distance);
+            if (!world.Ground(slot, out var y) || MathF.Abs(y - playerGround.Y) > 1f) continue;
+            slot.Y = y;
+            if (!Clear(playerGround, slot) || !Clear(Feet(Position), slot)) continue;
+            if (s != 0 && s != side) { side = s; sideCooldown = 1.5f; }
+            slotSide = s;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// When beckoned, she comes to stand at your shoulder, facing the same way, on whichever side is free.
+    /// The beckon itself turns you towards her, so she waits for you to turn away again and hold still.
+    /// </summary>
+    private void ConsiderParking(bool stay, float dt)
+    {
+        parkCooldown -= dt;
+        if (PlayerFacing is not { } look) return;
+
+        // How long you've held the same spot and direction.
+        if (MathF.Abs(WrapAngle(look - steadyLook)) > 0.12f || Flat(playerGround - steadySpot).Length() > 0.15f)
+        {
+            steadyLook = look;
+            steadySpot = playerGround;
+            steady = 0;
+        }
+        else steady += dt;
+
+        if (!beckoned) return;
+        // Running over from far away takes as long as it takes.
+        if (Flat(playerGround - Position).Length() < 12f) beckonAge += dt;
+        var walkedOff = sideAnchor is { } anchor ? Flat(playerGround - anchor).Length() > 3.5f : beckonAge > (waitForTurn ? 45f : 20f);
+        if (stay || walkedOff)
+        {
+            // Told to wait: she stops where she is, still facing the way she was.
+            var kept = parked && stay;
+            Relax();
+            parked = kept;
+            return;
+        }
+
+        // You changed your mind while she was on her way: wait for you to settle again.
+        beckonNote = parking ? "walking" : falling ? "falling" : Busy ? "busy" : parkCooldown > 0 ? "retrying" : wantCloser ? "path blocked" : "waiting for you to settle";
+        if (steady == 0 && parking) StopParking();
+        if (parking) return;
+        // Once she's sitting she doesn't shuffle around with every turn you make.
+        if (sideAnchor != null && !Standing) return;
+
+        var toHer = Flat(Position - playerGround);
+        var away = toHer.Length();
+        var lookingAtHer = away > 0.3f && MathF.Abs(WrapAngle(MathF.Atan2(toHer.X, toHer.Z) - look)) < 0.6f;
+        if (lookingAtHer && (waitForTurn || sideAnchor != null))
+        {
+            // Turn to look at her while she's beside you and she looks back.
+            if (parked) { parked = false; facing = true; faceDelay = 0.4f + random.NextSingle() * 0.7f; }
+            // Still facing her after a moment? Then she comes anyway, and shifts over if you turn later.
+            if (sideAnchor != null || steady < 3f) return;
+        }
+        if (steady < (waitForTurn || sideAnchor != null ? 1f : 0.35f) || falling || Busy || !Standing && !wantSit || parkCooldown > 0) return;
+
+        var ahead = new Vector3(MathF.Sin(look), 0, MathF.Cos(look));
+        var right = new Vector3(-ahead.Z, 0, ahead.X);
+        var near = Vector3.Dot(toHer, right) >= 0 ? 1f : -1f;
+        var outward = away > 0.3f ? toHer / away : -ahead;
+        // Already standing somewhere good, and you haven't moved or turned since.
+        if (parked && MathF.Abs(WrapAngle(look - parkFacing)) < 0.12f && sideAnchor is { } was && Flat(playerGround - was).Length() < 0.3f && !Taken(Position, 0.5f)) return;
+
+        (Vector3 At, float Dislike)[] wanted = spot switch
+        {
+            Spot.Left => [(-right * Shoulder, 0)],
+            Spot.Right => [(right * Shoulder, 0)],
+            // Right in front, and closer still if somebody's standing there.
+            Spot.Front => wantSit ? [(ahead * 0.7f, 0), (ahead * 0.5f, 0.15f)] : [(ahead * 0.95f, 0), (ahead * 0.6f, 0.15f)],
+            Spot.Behind => [(-ahead, 0)],
+            Spot.Closer => [(outward * 0.85f, 0)],
+            Spot.Back => [(outward * (usualDistance + 0.4f), 0)],
+            _ => [(right * near * Shoulder, 0), (-right * near * Shoulder, 0.4f)],
+        };
+        // Told to be right in front, she fits herself in between.
+        var room = spot == Spot.Front ? 0.4f : 0.65f;
+        var near1 = spot == Spot.Front ? 0.2f : 0.35f;
+        if (Flat(playerGround + wanted[0].At - Position).Length() < near1 && !Taken(Position, room))
+        {
+            // Already in the right place, so at most she turns.
+            parkFacing = look;
+            Arrive();
+            return;
+        }
+
+        var fits = false;
+        var far = away > 12f || MathF.Abs(playerGround.Y - Position.Y) > 0.6f;
+        var from = Feet(Position);
+        // If friends or furniture fill the exact spot, the nearest gap to it will do.
+        foreach (var option in wanted.SelectMany(w => Nearby.Select(n => (At: Turned(w.At, n.Turn) * n.Out, Dislike: w.Dislike + n.Dislike))).OrderBy(o => o.Dislike))
+        {
+            var slot = playerGround + option.At;
+            if (Taken(slot, room) || !world.Ground(slot, out var y) || MathF.Abs(y - playerGround.Y) > 0.5f) continue;
+            slot.Y = y;
+            if (!Clear(playerGround, slot)) continue;
+            fits = true;
+            if (far) break;
+            if (Flat(slot - Position).Length() < near1 && !Taken(Position, room))
+            {
+                parkFacing = look;
+                Arrive();
+                return;
+            }
+            // Working out a way round is slow, so only for the best spot, and not every frame.
+            if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way)) break;
+
+            parkSlot = slot;
+            parkVia.Clear();
+            parkVia.AddRange(way);
+            parkFacing = look;
+            parked = wantCloser = false;
+            parking = moving = true;
+            sideAnchor = playerGround;
+            facing = turning = false;
+            return;
+        }
+
+        if (fits)
+        {
+            // Told to sit or kneel and still no way there after a while: then right here, rather than just standing around.
+            if (wantSit && !far && away < 3f && beckonAge > 4f)
+            {
+                Relax();
+                FacePlayer();
+                return;
+            }
+            // There's room, she just can't get to it from here: come closer first.
+            wantCloser = true;
+            parkCooldown = far ? 0.3f : 1f;
+            return;
+        }
+        parkCooldown = 1.5f;
+        // Keeps trying for a bit, in case someone's just passing, then says so.
+        if (sideAnchor != null || ++tries < (waitForTurn ? 3 : 2)) return;
+        NoRoom = true;
+        Relax();
+    }
+
+    // Small shifts from the ideal spot: turned around you, further out, and how much worse that is.
+    private static readonly (float Turn, float Out, float Dislike)[] Nearby =
+        (from turn in new[] { 0f, 0.45f, -0.45f, 0.9f, -0.9f, 1.35f, -1.35f }
+         from away in new[] { 1f, 1.4f, 1.9f }
+         select (turn, away, MathF.Abs(turn) * 1.2f + (away - 1f) * 1.6f)).ToArray();
+
+    private static Vector3 Turned(Vector3 v, float angle)
+    {
+        var (sin, cos) = MathF.SinCos(angle);
+        return new Vector3(v.X * cos + v.Z * sin, 0, v.Z * cos - v.X * sin);
+    }
+
+    /// <summary>Straight there, or round you rather than through you.</summary>
+    private bool FindWay(Vector3 from, Vector3 slot, Vector3 ahead, Vector3 right, out List<Vector3> way)
+    {
+        way = [];
+        if (!PassesThroughPlayer(from, slot) && !PassesThroughOthers(from, slot)) return Clear(from, slot);
+        Vector3? via = null;
+        var best = float.MaxValue;
+        foreach (var side in new[] { -ahead, right, -right, ahead })
+        {
+            var p = playerGround + side * 0.95f;
+            if (!world.Ground(p, out var y)) continue;
+            p.Y = y;
+            var length = Flat(p - from).Length() + Flat(slot - p).Length();
+            if (length >= best || Taken(p) || PassesThroughPlayer(from, p) || PassesThroughPlayer(p, slot)
+                || PassesThroughOthers(from, p) || PassesThroughOthers(p, slot) || !Clear(from, p) || !Clear(p, slot)) continue;
+            best = length;
+            via = p;
+        }
+        if (via is not { } found) return false;
+        way.Add(found);
+        return true;
+    }
+
+    /// <summary>Feels out a way round furniture, walls and people, in half-metre steps.</summary>
+    private bool FindWayRound(Vector3 from, Vector3 slot, out List<Vector3> way, int most = 260)
+    {
+        way = [];
+        const float size = 0.5f;
+        Vector3 At((int X, int Z) c) => from + new Vector3(c.X * size, 0, c.Z * size);
+        var ground = new Dictionary<(int, int), Vector3> { [(0, 0)] = from };
+        var cost = new Dictionary<(int, int), float> { [(0, 0)] = 0 };
+        var before = new Dictionary<(int, int), (int, int)>();
+        var done = new HashSet<(int, int)>();
+        var open = new PriorityQueue<(int X, int Z), float>();
+        open.Enqueue((0, 0), 0);
+        while (open.TryDequeue(out var c, out _) && done.Count < most)
+        {
+            if (!done.Add(c)) continue;
+            var here = ground[c];
+            if (Flat(slot - here).Length() < 0.8f && Open(here, slot))
+            {
+                var points = new List<Vector3> { slot };
+                for (var at = c; at != (0, 0); at = before[at]) points.Add(ground[at]);
+                points.Reverse();
+                // Keep only the corners.
+                var on = from;
+                for (var i = 0; i < points.Count - 1;)
+                {
+                    var next = points.Count - 1;
+                    while (next > i && !Open(on, points[next])) next--;
+                    if (next == points.Count - 1) break;
+                    way.Add(on = points[next]);
+                    i = next + 1;
+                }
+                return true;
+            }
+            for (var x = -1; x <= 1; x++)
+            for (var z = -1; z <= 1; z++)
+            {
+                var n = (X: c.X + x, Z: c.Z + z);
+                if (x == 0 && z == 0 || done.Contains(n) || Flat(At(n) - playerGround).Length() > 14f && Flat(At(n) - from).Length() > 14f) continue;
+                var total = cost[c] + size * (x != 0 && z != 0 ? 1.414f : 1f);
+                if (cost.TryGetValue(n, out var old) && old <= total) continue;
+                var p = At(n) with { Y = here.Y };
+                if (!world.Ground(p, out var y)) continue;
+                p.Y = y;
+                if (!Open(here, p)) continue;
+                ground[n] = p;
+                cost[n] = total;
+                before[n] = c;
+                open.Enqueue(n, total + Flat(slot - p).Length());
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Nothing solid and nobody in between.</summary>
+    private bool Open(Vector3 a, Vector3 b) => !PassesThroughPlayer(a, b) && !PassesThroughOthers(a, b) && Clear(a, b);
+
+    /// <summary>At your side she faces the way you do. Anywhere else she faces you, and that's that.</summary>
+    private void Arrive()
+    {
+        wantCloser = false;
+        if (seat != null) { seat.Now = Seat.Step.Turning; seat.Time = 0; return; }
+        if (visit != null) { visit.Arrived = true; return; }
+        if (outing != null) { outing.Pause = random.NextSingle() < 0.25f ? 0.1f : (outing.Jog ? 1f : 2.5f) + random.NextSingle() * (outing.Jog ? 3f : 7f); return; }
+        if (spot is Spot.Beside or Spot.Left or Spot.Right or Spot.Behind)
+        {
+            parked = true;
+            sideAnchor ??= playerGround;
+            return;
+        }
+        beckoned = parked = false;
+        sideAnchor = null;
+        FacePlayer();
+    }
+
+    private void StopParking()
+    {
+        if (parking) moving = false;
+        parking = false;
+        parkVia.Clear();
+    }
+
+    private Vector3 ParkGoal()
+    {
+        Mode = "park";
+        while (parkVia.Count > 0)
+        {
+            if (Flat(parkVia[0] - Position).Length() > 0.3f) return parkVia[0];
+            parkVia.RemoveAt(0);
+        }
+        return parkSlot;
+    }
+
+    private bool Taken(Vector3 spot, float room = 0.65f)
+    {
+        foreach (var o in Others)
+            if (Flat(o - spot).Length() < room && MathF.Abs(o.Y - spot.Y) < 1.5f) return true;
+        return false;
+    }
+
+    /// <summary>When she's right up against you, or meant to be, she may squeeze past closer than usual. Never straight through.</summary>
+    private bool PassesThroughPlayer(Vector3 from, Vector3 to)
+        => Passes(from, to, playerGround, MathF.Max(0.2f, MathF.Min(0.55f, MathF.Min(Flat(from - playerGround).Length(), Flat(to - playerGround).Length()) - 0.06f)));
+
+    private bool PassesThroughOthers(Vector3 from, Vector3 to)
+    {
+        foreach (var o in Others)
+            // If she's already squeezed in next to someone, she's allowed to step away.
+            if (Flat(o - from).Length() > 0.45f && MathF.Abs(o.Y - from.Y) < 1.5f && Passes(from, to, o, 0.45f)) return true;
+        return false;
+    }
+
+    private static bool Passes(Vector3 from, Vector3 to, Vector3 who, float room)
+    {
+        var line = Flat(to - from);
+        var length = line.LengthSquared();
+        if (length < 0.01f) return false;
+        var t = Math.Clamp(Vector3.Dot(Flat(who - from), line) / length, 0f, 1f);
+        return Flat(from + line * t - who).Length() < room;
+    }
+
+    private float ViaLength()
+    {
+        var total = Flat(parkSlot - parkVia[^1]).Length();
+        for (var i = 1; i < parkVia.Count; i++) total += Flat(parkVia[i] - parkVia[i - 1]).Length();
+        return total;
+    }
+
+    private float TrailLength()
+    {
+        var total = 0f;
+        for (var i = 1; i < trail.Count; i++) total += Vector3.Distance(trail[i - 1], trail[i]);
+        return total;
+    }
+
+    /// <summary>
+    /// Can she simply walk there? Follows the ground in short steps, so a ledge, drop or fence
+    /// anywhere along the way counts, not just what a straight line happens to touch.
+    /// </summary>
+    private bool Clear(Vector3 from, Vector3 to)
+    {
+        var length = Flat(to - from).Length();
+        if (length < 0.05f) return MathF.Abs(to.Y - from.Y) < StepHeight;
+        if (length > 25f) return false;
+        var steps = Math.Max(1, (int)MathF.Ceiling(length / 0.5f));
+        var limit = MathF.Max(StepHeight, length / steps * 1.1f);
+        var at = from;
+        for (var i = 1; i <= steps; i++)
+        {
+            var next = Vector3.Lerp(from, to, i / (float)steps) with { Y = at.Y };
+            if (!world.Ground(next, out var g) || MathF.Abs(g - at.Y) > limit) return false;
+            next.Y = g;
+            if (world.Blocked(at, next)) return false;
+            at = next;
+        }
+        // Ending up under or over the target means there's a ledge in between.
+        return MathF.Abs(at.Y - to.Y) < StepHeight;
+    }
+
+    /// <summary>Keeps her shoulders out of walls she's standing or walking next to.</summary>
+    private void KeepClear()
+    {
+        const float body = 0.32f;
+        var push = Vector3.Zero;
+        var from = Position + new Vector3(0, 0.7f, 0);
+        for (var i = 0; i < 8; i++)
+        {
+            var a = i * MathF.Tau / 8f;
+            var dir = new Vector3(MathF.Sin(a), 0, MathF.Cos(a));
+            if (world.Hit(from, dir, body, out var d)) push -= dir * (body - d);
+        }
+        var size = push.Length();
+        if (size < 0.01f) return;
+        push = push / size * MathF.Min(size, 0.1f);
+        if (!world.Hit(from, Vector3.Normalize(push), push.Length() + 0.1f, out _)) Position += push;
+    }
+
+    private void DecideToMove(float remaining, float distance, bool stay, float dt)
+    {
+        var toPlayer = Flat(playerGround - Position).Length();
+        var playerSpeed = playerVelocity.Length();
+        if (stay || (seat != null || visit != null || outing != null) && !parking) { moving = false; return; }
+
+        // You're standing on something higher or lower than her: that's worth following you for.
+        levelTime = MathF.Abs(playerGround.Y - Position.Y) > 0.6f && !falling && (!direct || MathF.Abs(playerGround.Y - Position.Y) > 1.5f)
+            ? levelTime + dt : 0f;
+        var otherLevel = levelTime > 0.35f;
+
+        if (parking)
+        {
+            moving = true;
+            if (parkVia.Count == 0 && remaining < 0.05f)
+            {
+                parking = moving = false;
+                speed = MathF.Min(speed, 0.3f);
+                Arrive();
+                faceDelay = 0.1f + random.NextSingle() * 0.3f;
+            }
+            return;
+        }
+
+        // You're walking up to her: stand still and let you. Being beside or behind you doesn't count.
+        var toHer = Flat(Position - playerGround);
+        approached = playerSpeed > 0.4f && toPlayer < distance + 2.5f && !otherLevel && MathF.Abs(playerGround.Y - Position.Y) < 0.8f
+                     && (toPlayer < 0.3f || Vector3.Dot(playerVelocity / playerSpeed, toHer / toPlayer) > 0.6f);
+        if (approached)
+        {
+            moving = false;
+            if (!facing) { facing = true; faceDelay = 0.2f + random.NextSingle() * 0.3f; }
+            reaction = 0.15f;
+            return;
+        }
+
+        if (moving)
+        {
+            // Settle anywhere comfortable near you instead of on an exact spot.
+            var near = playerSpeed < 0.4f && speed < 2.2f && toPlayer > 0.9f && toPlayer < distance + 0.5f + restJitter
+                       && !otherLevel && Mode == "beside";
+            near |= playerSpeed < 0.4f && Mode == "trail" && toPlayer < 1.4f && MathF.Abs(playerGround.Y - Position.Y) < 0.6f;
+            if (near || playerSpeed < 0.4f && remaining < 0.2f)
+            {
+                moving = false;
+                facing = true;
+                faceDelay = 0.6f + random.NextSingle();
+            }
+            return;
+        }
+
+        // Finishes her little fidget first, unless you're really leaving.
+        if (Committed || Busy && toPlayer < distance + 3f && !otherLevel) return;
+        // Only distance sets her off, so moving around close to her doesn't.
+        var away = otherLevel || beckoned && wantCloser && toPlayer > 1.6f || toPlayer > distance + 0.7f + restJitter * 0.5f;
+        if (!away) { reaction = 0.2f + random.NextSingle() * 0.35f; return; }
+        reaction -= dt;
+        if (reaction > 0) return;
+        moving = true;
+        facing = false;
+        restJitter = random.NextSingle() * 0.8f;
+    }
+
+    private void Steer(Vector3 toGoal, float remaining, float dt)
+    {
+        // Going somewhere of her own, your pace doesn't matter.
+        var playerSpeed = visit != null || seat != null || outing != null ? 0f : playerVelocity.Length();
+        var want = 0f;
+        var direction = toGoal;
+        if (moving && toGoal.Length() > 0.01f)
+        {
+            // Match the player's pace, plus a bit to close the gap; ease off when arriving.
+            want = playerSpeed > 0.6f
+                ? playerSpeed + Math.Clamp((remaining - 0.4f) * 1.3f, -playerSpeed * 0.6f, 4f)
+                // Hurries a bit when she's a long way off.
+                : MathF.Min(RunSpeed + Math.Clamp((remaining - 12f) * 0.2f, 0f, 2f), MathF.Sqrt(2f * 3.5f * remaining));
+            want = Math.Clamp(want, 0.8f, MathF.Max(9f, playerSpeed * 1.4f));
+            if (outing is { Jog: false }) want = MathF.Min(want, 2.3f);
+            // Told to only walk: never faster than that, however far behind she gets. If you walk too, just enough to keep up.
+            if (WalkOnly) want = MathF.Min(want, playerSpeed is > 0.6f and < 2.9f && remaining > 0.4f ? 3f : WalkSpeed);
+            // When keeping pace beside the player, look ahead rather than at her own feet.
+            if (Mode == "beside") direction += playerVelocity * 0.45f;
+        }
+
+        if (want > 0 && direction.Length() > 0.05f)
+        {
+            var off = WrapAngle(MathF.Atan2(direction.X, direction.Z) - Rotation);
+            // Quick pivots when slow, wider curves at speed.
+            var rate = speed < 1.5f ? 9f : 6.5f;
+            Rotation = WrapAngle(Rotation + Math.Clamp(off * (1f - MathF.Exp(-rate * dt)), -9f * dt, 9f * dt));
+            want *= MathF.Max(0.15f, MathF.Cos(MathF.Min(MathF.Abs(off), MathF.PI / 2f)));
+        }
+
+        var change = want > speed ? 8f : 9f;
+        speed += Math.Clamp(want - speed, -change * dt, change * dt);
+        if (speed < 0.02f) { speed = 0; blockedTime = 0; return; }
+
+        var step = MathF.Min(speed * dt, moving && playerSpeed < 0.6f ? MathF.Max(0.001f, remaining) : float.MaxValue);
+        var ahead = new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation));
+        var straight = toGoal.Length() > 0.05f ? Vector3.Normalize(toGoal) : ahead;
+        // Near a wall, give up the curve and go straight for the (visible) goal.
+        foreach (var dir in moving ? new[] { ahead, straight } : new[] { ahead })
+        {
+            var next = Position + dir * step;
+            var probe = Position + dir * (step + 0.3f);
+            var here = Feet(Position);
+            var there = Feet(probe);
+            // Stepping off an edge: look straight ahead, not down through the edge itself.
+            if (there.Y < here.Y - StepHeight) there.Y = here.Y;
+            if (world.Blocked(here, there) || moving && TooSteep(here, dir)) continue;
+            // Don't wander off an edge unless you went that way too.
+            if (!falling && Mode == "beside" && (!world.Ground(probe, out var g) || g < Position.Y - 0.8f)) continue;
+            Position = next;
+            blockedTime = 0;
+            return;
+        }
+        // Squeezes through a tight gap you went through, as long as there's nothing dead ahead.
+        if (moving && !falling && Mode == "trail" && blockedTime > 0.12f
+            && !world.Hit(Feet(Position) + new Vector3(0, 0.6f, 0), straight, step + 0.35f, out _)
+            && !world.Hit(Feet(Position) + new Vector3(0, 1.2f, 0), straight, step + 0.35f, out _))
+        {
+            Position += straight * MathF.Min(step, 2f * dt);
+            speed = MathF.Min(speed, 2f);
+            return;
+        }
+        if (falling) return;
+        speed = MathF.Min(speed, 0.8f);
+        blockedTime += dt;
+        if (!moving) speed = 0;
+    }
+
+    /// <summary>One jump or drop, worked out in full before she leaves the ground.</summary>
+    private sealed record Leap(Vector3 From, Vector3 To, float Rise, float Time, float Delay, bool Jumped)
+    {
+        public float Age;
+    }
+
+    private void TakeOff(Vector3 to, float height)
+    {
+        var rise = MathF.Sqrt(2f * Gravity * height);
+        var time = (rise + MathF.Sqrt(MathF.Max(0f, rise * rise - 2f * Gravity * (to.Y - Position.Y)))) / Gravity;
+        // Going up onto something: mostly up first, then across, so she clears the edge.
+        var delay = 1f + Math.Clamp(to.Y - Position.Y, 0f, 1.2f) * 0.6f;
+        leap = new Leap(Position, to, rise, time, delay, height > 0);
+        falling = true;
+        blockedTime = stuckTime = 0;
+        turning = false;
+    }
+
+    private void Fly(float dt)
+    {
+        var l = leap!;
+        l.Age = MathF.Min(l.Age + dt, l.Time);
+        var across = Flat(l.To - l.From);
+        var at = l.From + across * MathF.Pow(l.Age / l.Time, l.Delay);
+        at.Y = l.From.Y + l.Rise * l.Age - 0.5f * Gravity * l.Age * l.Age;
+        Position = at;
+        if (across.Length() > 0.3f)
+        {
+            var off = WrapAngle(MathF.Atan2(across.X, across.Z) - Rotation);
+            Rotation = WrapAngle(Rotation + off * (1f - MathF.Exp(-12f * dt)));
+        }
+        if (l.Age < l.Time) return;
+
+        Position = l.To;
+        leap = null;
+        falling = false;
+        speed = moving ? MathF.Min(across.Length() / l.Time, RunSpeed) : 0f;
+        // Landing on the spot gets its own animation. On the move she keeps her stride.
+        landing = l.Jumped || l.From.Y - l.To.Y > 0.8f ? 0.45f : 0f;
+        stuckFrom = Position;
+        // Forget the part of your path she just jumped past.
+        for (var i = trail.Count - 1; i > 0; i--)
+        {
+            if (Flat(trail[i] - Position).Length() > 6f || !Clear(Position, trail[i])) continue;
+            trail.RemoveRange(0, i);
+            break;
+        }
+    }
+
+    /// <summary>The same landing spot, shifted if you're standing on it.</summary>
+    private Vector3 NextToYou(Vector3 to)
+    {
+        if (Flat(to - playerGround).Length() >= 0.75f) return to;
+        var way = Flat(to - Position);
+        way = way.Length() > 0.05f ? Vector3.Normalize(way) : new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation));
+        var right = new Vector3(-way.Z, 0, way.X);
+        foreach (var shift in new[] { right, -right, -way * 0.8f, way })
+        {
+            var spot = playerGround + shift * 0.95f;
+            if (!world.Ground(spot, out var y) || MathF.Abs(y - to.Y) > 0.3f || Taken(spot)) continue;
+            spot.Y = y;
+            if (Clear(playerGround, spot)) return spot;
+        }
+        return to;
+    }
+
+    private void FollowGround(float dt)
+    {
+        if (moving && Mode == "trail" && trail.Count > 0)
+        {
+            var to = trail[0];
+            var up = to.Y - Position.Y;
+            var gap = Flat(to - Position).Length();
+            // Jump up when your path climbs onto something too tall to step on.
+            if (up > StepHeight && up < hop && gap < 3.5f && (blockedTime > 0 || gap < 0.8f) && CanLand(to))
+            {
+                TakeOff(NextToYou(to), MathF.Min(up + 0.4f, hop + 0.2f));
+                return;
+            }
+            // Hop a low fence if you did, landing just past it.
+            if (blockedTime > 0 && gap is > 0.5f and < 5f && MathF.Abs(up) < StepHeight && !world.Blocked(Feet(Position), to, 0.6f))
+            {
+                var over = Flat(to - Position) / gap;
+                for (var d = 1.5f; d < gap; d += 0.3f)
+                {
+                    var spot = Position + over * d;
+                    if (!world.Ground(spot, out var y) || MathF.Abs(y - to.Y) > 0.3f || !Clear(spot with { Y = y }, to)) continue;
+                    to = spot with { Y = y };
+                    break;
+                }
+                TakeOff(to, hop);
+                return;
+            }
+        }
+
+        if (!world.Ground(Position, out var ground))
+        {
+            // Nothing loaded under her this far from you: goes by the height of the path instead.
+            if (moving && Mode == "trail" && trail.Count > 0 && Flat(playerGround - Position).Length() > 40f) Position = Position with { Y = Position.Y + (trail[0].Y - Position.Y) * (1f - MathF.Exp(-4f * dt)) };
+            return;
+        }
+        if (ground < Position.Y - StepHeight) { StepOff(ground); return; }
+        // Glide over single steps so stairs don't jolt her.
+        Position = Position with { Y = Position.Y + (ground - Position.Y) * (1f - MathF.Exp(-16f * dt)) };
+    }
+
+    /// <summary>She's walked over an edge: carry on forward and down to a spot that's free, and not on top of you.</summary>
+    private void StepOff(float below)
+    {
+        var ahead = new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation));
+        var usual = MathF.Max(0.5f, speed * MathF.Sqrt(2f * MathF.Max(0.1f, Position.Y - below) / Gravity));
+        var land = Position with { Y = below };
+        foreach (var scale in new[] { 1f, 1.35f, 0.65f, 1.7f, 0.4f })
+        {
+            var spot = Position + ahead * usual * scale;
+            if (!world.Ground(spot, out var y) || y > Position.Y - StepHeight || world.Blocked(Position, spot)) continue;
+            spot.Y = y;
+            if (world.Blocked(spot - ahead * 0.35f, spot + ahead * 0.35f)) continue;
+            var onYou = Flat(spot - playerGround).Length() < 0.8f && MathF.Abs(y - playerGround.Y) < 1f;
+            if (onYou && scale != 0.4f) continue;
+            land = spot;
+            break;
+        }
+        TakeOff(land, 0f);
+    }
+
+    /// <summary>
+    /// Turns on the spot the way a player does with A and D: steady speed, feet stepping.
+    /// Small angles are left alone, since people don't square up to each other perfectly.
+    /// </summary>
+    private void LookAtPlayer(float dt)
+    {
+        var to = Flat(playerGround - Position);
+        if (to.Length() < (askedToFace ? 0.15f : 0.4f) && !parked) { facing = turning = askedToFace = false; turnRate = 0; return; }
+        // At your shoulder she looks where you look, except while she's reacting to you.
+        if (askedToFace || Busy) refaceDelay = 1f;
+        else refaceDelay -= dt;
+        var sameWay = parked && !askedToFace && refaceDelay <= 0;
+        var off = WrapAngle((sameWay ? parkFacing : MathF.Atan2(to.X, to.Z)) - Rotation);
+        if (sameWay && !turning && !facing && MathF.Abs(off) > 0.12f) { facing = true; faceDelay = MathF.Max(faceDelay, 0.15f); }
+        if (parked && !sameWay && !askedToFace && !turning) return;
+
+        if (!turning)
+        {
+            turnRate = 0;
+            if (Busy && !askedToFace) return;
+            // If you settle somewhere off to her side, she turns to you after a moment.
+            if (!parked && !facing && stillTime > 0.8f && MathF.Abs(off) > 1f) { facing = true; faceDelay = 0.4f + random.NextSingle() * 0.8f; }
+            if (!facing || !approached && !askedToFace && stillTime < 0.3f || (faceDelay -= dt) > 0) return;
+            if (MathF.Abs(off) < (sameWay ? 0.1f : askedToFace ? 0.15f : 0.75f)) { facing = askedToFace = false; return; }
+            turning = true;
+            turnEnd = sameWay ? 0.04f : 0.04f + random.NextSingle() * 0.15f;
+        }
+
+        var want = MathF.CopySign(MathF.Min(TurnSpeed, MathF.Sqrt(2f * 10f * MathF.Abs(off))), off);
+        turnRate += Math.Clamp(want - turnRate, -16f * dt, 16f * dt);
+        Rotation = WrapAngle(Rotation + turnRate * dt);
+        if (MathF.Abs(off) < turnEnd) { turning = facing = askedToFace = false; turnRate = 0; }
+    }
+
+    private void CheckStuck(float distance, float dt)
+    {
+        routeCooldown -= dt;
+        if (!moving) { stuckTime = 0; stuckFrom = Position; return; }
+        stuckTime += dt;
+        if (parking && stuckTime > 1.2f)
+        {
+            // Something's in the way after all. Leave it for a while.
+            parking = moving = false;
+            parkVia.Clear();
+            parkCooldown = 2f;
+            if (seat != null) { LeaveSeat(); CantReach = true; }
+            if (visit != null) visit.Arrived = true;
+            if (outing != null) outing.Pause = 0.8f;
+            return;
+        }
+        if (Vector3.Distance(Position, stuckFrom) > 0.5f) { stuckTime = 0; stuckFrom = Position; return; }
+
+        if ((blockedTime > 0.25f || stuckTime > 0.8f) && routeCooldown <= 0 && route == null)
+        {
+            routeCooldown = 1.5f;
+            route = world.Route(Position, playerGround);
+        }
+        // No help from there? She feels her own way round, to the next bit of your path or straight to you.
+        if (stuckTime > 2.5f && route == null && (noProgress += dt) > 0.5f && Mode == "trail" && !falling)
+        {
+            noProgress = -1.5f;
+            // Never aims for your exact spot, since you're standing on it.
+            var at = trail.FindIndex(c => Flat(c - Position).Length() is > 1.5f and < 12f && Flat(c - playerGround).Length() > 0.8f);
+            var next = at >= 0 ? trail[at] : playerGround + Vector3.Normalize(Flat(Position - playerGround) + new Vector3(0.001f, 0, 0)) * 1f;
+            if (Flat(next - Position).Length() < 20f && world.Ground(next, out var y) && FindWayRound(Feet(Position), next with { Y = y }, out var way, 800))
+            {
+                if (at >= 0) trail.RemoveRange(0, at + 1); else trail.Clear();
+                trail.InsertRange(0, [.. way, next with { Y = y }]);
+                stuckFrom = Position;
+                stuckTime = blockedTime = 0;
+                return;
+            }
+        }
+        // The very last resort, after trying everything for a good while.
+        if (stuckTime > 15f && Vector3.Distance(Position, playerGround) > distance)
+            CatchUp(distance);
+    }
+
+    private void PickAnimation(float dt)
+    {
+        if (falling)
+        {
+            // A jump is one motion all the way down. Small drops don't interrupt her walk.
+            if (leap is { Jumped: true }) Gait = Gait.Jump;
+            else if (leap is { Age: > 0.2f }) Gait = Gait.Fall;
+            if (Gait is Gait.Jump or Gait.Fall) Playback = 1f;
+            return;
+        }
+        landing -= dt;
+        if (landing > 0 && Standing && !turning && spinLeft <= 0 && !moving && speed < 1.2f) { Gait = Gait.Land; Playback = 1f; return; }
+        landing = 0;
+        if (!Standing)
+        {
+            Gait = posture switch { Posture.SittingDown => Gait.SitDown, Posture.Sitting => Gait.Sit, _ => Gait.GetUp };
+            Playback = 1f;
+            return;
+        }
+        if (spinLeft > 0) { Gait = Gait.TurnLeft; Playback = 1.4f; return; }
+        if (turning)
+        {
+            Gait = turnRate >= 0 ? Gait.TurnLeft : Gait.TurnRight;
+            Playback = Math.Clamp(MathF.Abs(turnRate) / TurnSpeed, 0.7f, 1f);
+            return;
+        }
+        Gait = speed < 0.25f ? Gait.Idle : speed > (Gait == Gait.Run ? 3f : 3.6f) ? Gait.Run : Gait.Walk;
+        Playback = Gait switch
+        {
+            Gait.Walk => Math.Clamp(speed / 2.4f, 0.65f, 1.4f),
+            Gait.Run => Math.Clamp(speed / RunSpeed, 0.75f, 1.35f),
+            _ => 1f,
+        };
+    }
+
+    private static Vector3 Flat(Vector3 v) => v with { Y = 0 };
+
+    public static float WrapAngle(float a)
+    {
+        a = (a + MathF.PI) % MathF.Tau;
+        return a < 0 ? a + MathF.PI : a - MathF.PI;
+    }
+}

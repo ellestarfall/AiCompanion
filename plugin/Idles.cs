@@ -1,0 +1,97 @@
+using System;
+using System.Linq;
+
+namespace AiCompanion;
+
+/// <summary>Keeps her from standing like a statue: shifts pose now and then, with little fidgets in between.</summary>
+public sealed class Idles(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+
+    // Lead-in and loop of the game's own idle poses (the ones players cycle with /cpose).
+    private static readonly (ushort Intro, ushort Loop)[] Standing = [(3123, 3124), (3125, 3126), (3181, 3182), (3183, 3184), (7404, 7405), (7406, 7407)];
+    private static readonly (ushort Intro, ushort Loop)[] Seated = [(3135, 3136), (3137, 3138), (3770, 3771)];
+    private static readonly (ushort Intro, ushort Loop)[] InChair = [(3131, 3132), (3133, 3134), (8001, 8002), (8003, 8004)];
+
+    /// <summary>She's on furniture, which has its own set of seated poses.</summary>
+    public bool Chair;
+    private (ushort Intro, ushort Loop)[] Poses(bool seated) => seated ? Chair ? InChair : Seated : Standing;
+
+    // Stretching, looking around, checking her outfit and thinking. The game's own idle fidgets (4 to 6) get cut off at once, so not those.
+    private static readonly ushort[] Fidgets = [734, 713, 714, 736];
+
+    /// <summary>
+    /// A pose to keep instead of shifting around, or null. Numbered like /cpose and /dpose: 0 is the plain one.
+    /// Only applies while she's sitting or standing, whichever it was meant for.
+    /// </summary>
+    public (bool Seated, int Number)? Hold;
+
+    /// <summary>Which pose an animation belongs to, numbered the same way.</summary>
+    public static (bool Seated, bool Chair, int Number)? PoseWith(ushort id)
+    {
+        foreach (var (poses, seated, chair) in new[] { (Standing, false, false), (Seated, true, false), (InChair, true, true) })
+            if (Array.FindIndex(poses, p => p.Loop == id || p.Intro == id) is var at and >= 0) return (seated, chair, at + 1);
+        return null;
+    }
+
+    private (ushort Intro, ushort Loop) Numbered(bool seated, int number)
+    {
+        var poses = Poses(seated);
+        number %= poses.Length + 1;
+        return number == 0 ? default : poses[number - 1];
+    }
+
+    /// <summary>Changes pose right now.</summary>
+    public void Next(bool seated)
+    {
+        var poses = Poses(seated);
+        var at = Array.FindIndex(poses, p => p.Loop == Pose);
+        (Intro, Pose) = poses[(at + 1) % poses.Length];
+        // If she was asked to keep a pose, she keeps the new one.
+        if (Hold is { } hold && hold.Seated == seated) Hold = (seated, (at + 1) % poses.Length + 1);
+        until = 25f + random.NextSingle() * 20f;
+    }
+
+    private float until;
+    private bool wasSeated;
+    private ushort lastFidget;
+
+    public ushort Pose { get; private set; }
+    public ushort Intro { get; private set; }
+
+    /// <summary>Returns a fidget to play now, or zero.</summary>
+    public ushort Update(bool free, bool seated, float dt, bool busy = false)
+    {
+        // In the middle of an emote: leave her pose alone, or it would be cut off.
+        if (busy && seated == wasSeated) return 0;
+        if (!free || seated != wasSeated)
+        {
+            wasSeated = seated;
+            Pose = Intro = 0;
+            until = 5f + random.NextSingle() * 7f;
+            return 0;
+        }
+        if (Hold is { } keep && keep.Seated == seated)
+        {
+            (Intro, Pose) = Numbered(seated, keep.Number);
+            return 0;
+        }
+        if ((until -= dt) > 0) return 0;
+        until = 10f + random.NextSingle() * 18f;
+
+        var roll = random.NextSingle();
+        if (!seated && roll < 0.35f)
+        {
+            var options = Fidgets.Where(f => f != lastFidget).ToArray();
+            return lastFidget = options[random.Next(options.Length)];
+        }
+        if (Pose != 0 && roll < 0.65f)
+        {
+            Pose = Intro = 0;
+            return 0;
+        }
+        var poses = Poses(seated).Where(p => p.Loop != Pose).ToArray();
+        (Intro, Pose) = poses[random.Next(poses.Length)];
+        return 0;
+    }
+}
