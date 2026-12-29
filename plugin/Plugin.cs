@@ -40,6 +40,8 @@ public sealed class Doing
     public bool Holds, HoldsSeated;
     public int HoldsNumber;
     public ulong Aim;
+    /// <summary>What she'd found out people go through there, like the water in a bath.</summary>
+    public float[][]? Through;
 
     [Newtonsoft.Json.JsonIgnore] public List<Answer> Todo = [];
     [Newtonsoft.Json.JsonIgnore] public Vector3 At => new(X, Y, Z);
@@ -104,7 +106,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.6";
+    private const string Version = "0.24.7";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -307,7 +309,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         When = DateTime.UtcNow, Zone = ClientState.TerritoryType, X = follower.Position.X, Y = follower.Position.Y, Z = follower.Position.Z, Facing = follower.Rotation, Stay = stay,
         Sitting = follower.Seated && !follower.InChair, Turned = follower.Parked, Seat = follower.OnSeatNow is { } seat ? [seat.At.X, seat.At.Y, seat.At.Z, seat.Facing] : null,
-        Emote = reactions.Held?.Name ?? string.Empty, Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Aim = aim,
+        Emote = reactions.Held?.Name ?? string.Empty, Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Aim = aim, Through = GameWorld.Learned,
     };
 
     private void Tick(float dt)
@@ -370,6 +372,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Told to wait before a loading screen or the like? Back to that spot. In another area, she's come along.
             if (back is { } same && same.Zone == ClientState.TerritoryType && Vector3.Distance(same.At, player.Position) < 25f)
             {
+                // Before anything looks for the ground under her, or she'd end up on top of the water she was sitting in.
+                if (watchedZone != ClientState.TerritoryType)
+                {
+                    watchedZone = ClientState.TerritoryType;
+                    world.NewPlace();
+                    foreach (var line in world.Remind(same.Through, same.Seat == null ? same.At : player.Position)) ChatLog($"   {line}\n");
+                }
                 follower.Reset(same.At, same.Facing, player.Position);
                 stay = same.Stay;
                 follower.Resume(same.Seat is { Length: 4 } seat ? (new Vector3(seat[0], seat[1], seat[2]), seat[3]) : null, same.Sitting, same.Turned);

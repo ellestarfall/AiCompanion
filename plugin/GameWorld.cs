@@ -62,7 +62,34 @@ internal sealed unsafe class GameWorld(IDalamudPluginInterface pi) : IWorld
     {
         var still = watched.TryGetValue(who, out var was) && Vector3.Distance(was.At, feet) < 0.05f ? was.Still + dt : 0f;
         watched[who] = (feet, still);
-        if (still < 0.75f || through.Count >= 40) return null;
+        return still < 0.75f ? null : Below(feet);
+    }
+
+    /// <summary>What she's learned to go through here, to have it again after the plugin was off.</summary>
+    public static float[][] Learned => [.. through.Select(t => new[] { t.At.X, t.At.Y, t.At.Z })];
+
+    /// <summary>Back where she was: what she knew counts again, as long as it's all still there. And so does where she was herself.</summary>
+    /// <returns>What was found, for the log.</returns>
+    public List<string> Remind(IEnumerable<float[]>? learned, Vector3 feet)
+    {
+        var found = new List<string>();
+        foreach (var p in learned ?? [])
+        {
+            if (p is not { Length: 3 } || through.Count >= 40) continue;
+            var at = new Vector3(p[0], p[1], p[2]);
+            if (!Cast(at + new Vector3(0, 0.1f, 0), -Vector3.UnitY, 0.2f, out var lid) || MathF.Abs(lid.Point.Y - at.Y) > 0.04f) continue;
+            // Something to stand on has to be underneath, or she'd drop through a floor.
+            if (!Cast(lid.Point - new Vector3(0, 0.02f, 0), -Vector3.UnitY, 2f, out _)) continue;
+            through.Add(((nint)lid.Object, lid.Material, lid.Point));
+            found.Add($"passable, from before: at {lid.Point:F2}, material {lid.Material:X}");
+        }
+        for (var i = 0; i < 3 && Below(feet) is { } more; i++) found.Add(more);
+        return found;
+    }
+
+    private static string? Below(Vector3 feet)
+    {
+        if (through.Count >= 40) return null;
         if (!Cast(feet + new Vector3(0, 0.75f, 0), -Vector3.UnitY, 3f, out var lid) || lid.Point.Y < feet.Y + 0.15f) return null;
         // Only if there's real ground right where they stand, below it.
         var below = lid.Point - new Vector3(0, 0.02f, 0);
