@@ -203,6 +203,8 @@ public sealed class Follower(IWorld world, int seed = 0)
         public Vector3 Anchor;
         public Vector3 PlannedFor;
         public bool Arrived, Ready, SteppingIn;
+        // A place rather than a person. Inside means right on that spot.
+        public bool Place, Inside;
 
         /// <summary>How near she ends up, for things like a hug. The last bit is a step straight at them.</summary>
         public float Close = gap;
@@ -254,6 +256,91 @@ public sealed class Follower(IWorld world, int seed = 0)
         visit.Anchor = playerGround;
     }
 
+    /// <summary>Set once she's at the place she was sent to, or had to give up on it.</summary>
+    public bool AtPlace, NoWayThere;
+
+    /// <summary>Goes to a piece of furniture or a spot in the area. Once there, she's on her own feet again, so it's up to the caller to have her stay.</summary>
+    /// <param name="inside">Right on it, rather than next to it.</param>
+    /// <param name="side">On your side of it, on the far side, or null for whichever is closest.</param>
+    public void GoToPlace(Vector3 place, bool inside, Spot? side = null)
+    {
+        if (world.Ground(place with { Y = place.Y - 0.1f }, out var y) && MathF.Abs(y - place.Y) < 1f) place.Y = y;
+        // Somebody's in there already: next to them, then.
+        if (inside && (Others.Any(o => Vector3.Distance(o, place) < 0.45f) || Vector3.Distance(playerGround, place) < 0.45f))
+        {
+            var there = place;
+            var free = Around(there, [0.5f, 0.8f]).Where(p => !Others.Any(o => Flat(o - p).Length() < 0.45f) && Flat(playerGround - p).Length() >= 0.45f).Cast<Vector3?>().FirstOrDefault();
+            if (free is { } room) place = room;
+        }
+        GoUpTo(() => place, 0.02f, side, close: 0.02f);
+        visit!.Place = true;
+        visit.Inside = inside;
+        AtPlace = NoWayThere = false;
+    }
+
+    /// <summary>Points around a place where there's floor, near ones first and then the ones nearest to her.</summary>
+    private IEnumerable<Vector3> Around(Vector3 place, float[] rings, Vector3? towards = null)
+    {
+        var to = Flat((towards ?? Position) - place);
+        to = to.Length() < 0.05f ? new Vector3(0, 0, 1) : Vector3.Normalize(to);
+        var found = new List<(float Dislike, Vector3 At)>();
+        foreach (var ring in rings)
+            for (var i = 0; i < 12; i++)
+            {
+                var turn = WrapAngle(i * MathF.PI / 6f);
+                var at = place + Turned(to, turn) * ring;
+                if (!world.Ground(at with { Y = place.Y }, out var y) || MathF.Abs(y - place.Y) > 0.6f) continue;
+                found.Add((ring + MathF.Abs(turn) * (towards == null ? 0.25f : 1f) + MathF.Abs(y - place.Y) * 2f, at with { Y = y }));
+            }
+        return found.OrderBy(f => f.Dislike).Select(f => f.At);
+    }
+
+    private bool PlanPlace(Visit v, Vector3 place)
+    {
+        var from = Feet(Position);
+        if (v.Inside && Flat(from - place).Length() < 0.15f) { v.Arrived = true; return true; }
+        List<Vector3>? walked = null;
+        if (visitRoute != null)
+        {
+            if (visitRoute.IsCompletedSuccessfully && visitRoute.Result is { Count: > 0 } points) walked = [.. points];
+            visitRoute = null;
+            if (walked == null) return false;
+        }
+        Vector3? towards = v.From switch { Spot.Front => playerGround, Spot.Behind => place + (place - playerGround), _ => null };
+        IEnumerable<Vector3> tries = v.Inside ? Around(place, [0.6f, 1f, 1.5f, 2f, 2.6f]).Prepend(place) : Around(place, [0.7f, 1f, 1.4f, 1.9f, 2.5f], towards);
+        var free = tries.Where(p => !Others.Any(o => Flat(o - p).Length() < 0.45f) && Flat(playerGround - p).Length() >= 0.45f).ToList();
+        var searches = 0;
+        foreach (var spot in free)
+        {
+            if (Flat(spot - from).Length() < 0.2f) { v.Arrived = true; return true; }
+            List<Vector3> way = [];
+            if (walked != null) way = walked;
+            else if (!Open(from, spot))
+            {
+                if (searches++ >= 4) continue;
+                if (!FindWayRound(from, spot, out way, 500)) continue;
+            }
+            parkSlot = spot;
+            parkVia.Clear();
+            parkVia.AddRange(way);
+            parking = moving = true;
+            facing = turning = askedToFace = parked = false;
+            v.PlannedFor = place;
+            return true;
+        }
+        if (walked != null || v.Age > 3f || free.Count == 0) return false;
+        visitRoute = world.Route(from, free[0]);
+        return visitRoute != null;
+    }
+
+    private void FinishPlace(bool there)
+    {
+        EndVisit();
+        turning = false;
+        placedFor = playerGround;
+        (AtPlace, NoWayThere) = (there, !there);
+    }
+
     /// <summary>Sits down right where she is, without changing her mind about being there.</summary>
     public void SitHere() { wantSit = true; sitDelay = 0.3f; }
 
@@ -274,7 +361,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         // They left, you left, or it's just taking too long.
         if (v.Who() is not { } them || !toldToStay && Flat(playerGround - Position).Length() > 30f || !v.Arrived && v.Age > 25f)
         {
-            EndVisit();
+            if (v.Place) FinishPlace(false); else EndVisit();
             StopParking();
             return;
         }
@@ -290,13 +377,27 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (parking && Flat(them - v.PlannedFor).Length() < 0.6f) return;
             if (visitRoute is { IsCompleted: false }) return;
             StopParking();
-            if (PlanVisit(v, them)) return;
+            if (v.Place ? PlanPlace(v, them) : PlanVisit(v, them)) return;
             // No way to get to them, so it'll have to be from here.
             v.Arrived = true;
         }
         moving = false;
         if (speed > 0.1f) return;
         var to = Flat(them - Position);
+        if (v.Place)
+        {
+            // Into something with bars or sides around it: the last bit is straight through.
+            if (v.Inside && to.Length() is > 0.08f and < 3.5f && MathF.Abs(them.Y - Position.Y) < 1.2f) { v.SteppingIn = true; return; }
+            if (to.Length() > 3.5f || MathF.Abs(them.Y - Position.Y) > 1.5f) { FinishPlace(false); return; }
+            // In it she looks at you, next to it at the thing itself.
+            var see = v.Inside ? Flat(playerGround - Position) : to;
+            var turn = see.Length() < 0.1f ? 0f : WrapAngle(MathF.Atan2(see.X, see.Z) - Rotation);
+            turnRate = Math.Clamp(turn * 6f, -TurnSpeed * 1.3f, TurnSpeed * 1.3f);
+            turning = MathF.Abs(turn) > 0.06f;
+            Rotation = WrapAngle(Rotation + turnRate * dt);
+            if (!turning) FinishPlace(true);
+            return;
+        }
         // They wandered off while she was walking over.
         if (!v.Ready && (v.Where == null ? to.Length() > v.Gap + 0.5f : Flat(them - v.PlannedFor).Length() > 0.6f) && v.Chases < 3)
         {
@@ -330,15 +431,19 @@ public sealed class Follower(IWorld world, int seed = 0)
         moving = turning = false;
         var to = v.Who() is { } them ? Flat(them - Position) : Vector3.Zero;
         var left = to.Length() - v.Close;
-        if (left > 0.02f && left < 1.2f)
+        if (left > 0.02f && left < (v.Inside ? 3.6f : 1.2f))
         {
             speed = 1f;
-            Position += to / to.Length() * MathF.Min(left, 1.1f * dt);
-            FollowGround(dt);
+            var step = MathF.Min(left, 1.1f * dt);
+            Position += to / to.Length() * step;
+            // Whatever is around it could count as ground on the way in.
+            if (v.Inside) Position = Position with { Y = Position.Y + (v.Who()!.Value.Y - Position.Y) * Math.Clamp(step / MathF.Max(left, 0.01f), 0f, 1f) };
+            else FollowGround(dt);
             return;
         }
         speed = 0;
         v.SteppingIn = false;
+        if (v.Place) return;
         v.Ready = VisitReady = true;
     }
 

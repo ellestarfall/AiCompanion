@@ -80,6 +80,8 @@ public sealed class Config : IPluginConfiguration
     public bool InParty;
     /// <summary>The job she's listed with there.</summary>
     public int Job = Jobs.Usual;
+    /// <summary>Spots you've given a name.</summary>
+    public List<NamedSpot> Spots = [];
     /// <summary>What she was in the middle of when the plugin was turned off, or null if she wasn't out.</summary>
     public Doing? Last;
     /// <summary>How far behind you she keeps, or zero for the usual.</summary>
@@ -106,7 +108,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.25.0";
+    private const string Version = "0.26.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -462,6 +464,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Something she keeps up, like a dance, is still for them.
             heldForThem = reactions.Held != null;
             if (sitAfterWalk) follower.SitHere();
+        }
+        if (follower.AtPlace)
+        {
+            follower.AtPlace = false;
+            stay = true;
+            if (sitAfterWalk) follower.SitHere();
+            sitAfterWalk = false;
+        }
+        if (follower.NoWayThere)
+        {
+            follower.NoWayThere = false;
+            Trouble("i can't find a way in there", "You couldn't find a way to walk to that place.");
         }
         idles.Chair = follower.InChair;
         if (actor.Settled && !dressed)
@@ -858,6 +872,115 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private readonly Sight sight;
 
+    // What you just said, so the things you mention come first.
+    private string asking = string.Empty;
+
+    /// <summary>Everything around that she can go to, the closest first, with your own names for spots before the rest.</summary>
+    private List<(string Name, Vector3 At, bool Yours)> Things()
+    {
+        if (Objects.LocalPlayer is not { } player) return [];
+        var (area, furniture) = Around(Data, ClientState.TerritoryType, player.CurrentWorld.RowId);
+        return [.. (config.Spots ??= []).Where(s => s.Area == area).Select(s => (s.Name, At: new Vector3(s.X, s.Y, s.Z), Yours: true)).Concat(furniture.Select(f => (f.Name, f.At, Yours: false)))
+            .Where(t => Vector3.Distance(t.At, player.Position) < (t.Yours ? 80f : 25f)).OrderByDescending(t => t.Yours).ThenBy(t => Vector3.Distance(t.At, player.Position) + MathF.Abs(t.At.Y - player.Position.Y) * 3f)];
+    }
+
+    /// <summary>Which house this is, and the furniture in it or in the yard.</summary>
+    private static (string Area, List<(string Name, Vector3 At)> Furniture) Around(IDataManager data, uint zone, uint server)
+    {
+        var found = new List<(string, Vector3)>();
+        var area = $"{zone}";
+        var homes = FFXIVClientStructs.FFXIV.Client.Game.HousingManager.Instance();
+        if (homes == null || homes->CurrentTerritory == null) return (area, found);
+        FFXIVClientStructs.FFXIV.Client.Game.HousingFurnitureManager* all = null;
+        var inside = (nint)homes->CurrentTerritory == (nint)homes->IndoorTerritory;
+        if (inside)
+        {
+            all = &homes->IndoorTerritory->FurnitureManager;
+            area = $"house {homes->IndoorTerritory->HouseId.Id:X}";
+        }
+        else if ((nint)homes->CurrentTerritory == (nint)homes->OutdoorTerritory)
+        {
+            all = &homes->OutdoorTerritory->FurnitureManager;
+            area = $"{zone} ward {homes->GetCurrentWard()} on {server}";
+        }
+        if (all == null) return (area, found);
+        foreach (var one in all->FurnitureVector)
+        {
+            var piece = one.Value;
+            if (piece == null || piece->Id == 0) continue;
+            var id = piece->Id & 0xFFFF;
+            var item = inside
+                ? data.GetExcelSheet<Lumina.Excel.Sheets.HousingFurniture>().TryGetRow(0x30000 | id, out var indoors) ? indoors.Item.ValueNullable : null
+                : data.GetExcelSheet<Lumina.Excel.Sheets.HousingYardObject>().TryGetRow(0x20000 | id, out var outdoors) ? outdoors.Item.ValueNullable : null;
+            if (item?.Name.ExtractText() is { Length: > 0 } name) found.Add((name, new Vector3(piece->Position.X, piece->Position.Y, piece->Position.Z)));
+        }
+        return (area, found);
+    }
+
+    private string DescribeThings(IGameObject player)
+    {
+        // One of each is enough. There can be hundreds.
+        var all = Things().DistinctBy(t => t.Name.ToLowerInvariant()).ToList();
+        if (all.Count == 0) return string.Empty;
+        var near = all.Where(t => t.Yours).Concat(all.Where(t => !t.Yours && Places.Mentioned(t.Name, asking))).Concat(all.Where(t => !t.Yours && Vector3.Distance(t.At, player.Position) < 15f)).DistinctBy(t => t.Name).Take(32);
+        return " Places and furniture around: " + string.Join("; ", near.Select(t =>
+        {
+            var d = t.At - player.Position;
+            var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front", >= 0.6f and < 2.4f => "left", <= -0.6f and > -2.4f => "right", _ => "behind" };
+            return $"{t.Name} ({new Vector2(d.X, d.Z).Length():F0} m {side}{(d.Y > 2.5f ? ", upstairs" : d.Y < -2.5f ? ", downstairs" : "")})";
+        })) + ".";
+    }
+
+    /// <summary>"Go in the cage": what that comes down to, or null if it's not about a place.</summary>
+    /// <param name="unknown">What she was told to go to, if she has no idea what it is.</param>
+    private Answer? ToPlace(string wording, out string unknown)
+    {
+        unknown = string.Empty;
+        // The ones she has always known, like "sit on that seat", mean something else.
+        if (Brain.Actions.Contains(wording.Trim(), StringComparer.OrdinalIgnoreCase) || wording.StartsWith("do ", StringComparison.OrdinalIgnoreCase) || Places.Read(wording) is not { } wants) return null;
+        if (wants.How is Places.Name or Places.NameHers) return new Answer(string.Empty, Wish.Place, At: wants.Name, Worn: wants.How);
+        if (People().Any(p => p.Name.TextValue.Split(' ').Append(p.Name.TextValue).Contains(wants.Name, StringComparer.OrdinalIgnoreCase))) return null;
+        if (Places.Find(wants.Name, [.. Things().Select(t => t.Name)]) is { } name) return new Answer(string.Empty, Wish.Place, At: name, Worn: wants.How);
+        // "Get on all fours" and the like aren't places.
+        if (talk.Action(wording, reactions.Knows, reactions.Names, People().Select(o => o.Name.TextValue).ToList(), TargetedPlayer()) == null && Taught(wording) == null) unknown = wants.Name;
+        return null;
+    }
+
+    private void DoPlace(string how, string name)
+    {
+        if (Objects.LocalPlayer is not { } player) return;
+        if (how is Places.Name or Places.NameHers)
+        {
+            var here = how == Places.Name ? player.Position : follower.Position;
+            var area = Around(Data, ClientState.TerritoryType, player.CurrentWorld.RowId).Area;
+            (config.Spots ??= []).RemoveAll(s => s.Area == area && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            config.Spots.Add(new NamedSpot { Name = name, Area = area, X = here.X, Y = here.Y, Z = here.Z });
+            if (config.Spots.Count > 200) config.Spots.RemoveAt(0);
+            PluginInterface.SavePluginConfig(config);
+            ChatLog($"   named this spot: {name} at {here:F2} in {area}\n");
+            return;
+        }
+        if (Things().Where(t => t.Name == name).Select(t => ((string Name, Vector3 At, bool Yours)?)t).FirstOrDefault() is not { } to) return;
+        ChatLog($"   place: {how} {to.Name} at {to.At:F2}\n");
+        switch (how)
+        {
+            case Places.Forget:
+                if (to.Yours) config.Spots.RemoveAll(s => s.Name == to.Name && Vector3.Distance(new Vector3(s.X, s.Y, s.Z), to.At) < 0.01f);
+                PluginInterface.SavePluginConfig(config);
+                return;
+            case Places.Look:
+                aim = 0;
+                if (reactions.Held == null && follower.Standing) follower.Face(MathF.Atan2(to.At.X - follower.Position.X, to.At.Z - follower.Position.Z));
+                return;
+            case Places.Sit when TakeSeat(true, false, to.At): return;
+        }
+        stay = false;
+        visiting = 0;
+        emoteAfterWalk = string.Empty;
+        sitAfterWalk = how == Places.Sit;
+        follower.GoToPlace(to.At, to.Yours && how is not (Places.Front or Places.Behind) || how is Places.In or Places.Sit, how switch { Places.Front => Spot.Front, Places.Behind => Spot.Behind, _ => null });
+    }
+
     private string DescribePeople(IGameObject player)
     {
         var near = People().Where(p => Vector3.Distance(p.Position, player.Position) < 25f).Take(8).ToList();
@@ -898,6 +1021,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (again == null) room = roleplay.Room(message, onlyFelt);
         // What you do yourself between asterisks isn't an order.
         var order = Roleplay.Spoken(message);
+        asking = message;
         var turn = ++asked;
         // Where this answer belongs, even if you say something somewhere else before it's there.
         var (task, place) = (errand, answerInParty);
@@ -944,6 +1068,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     lastDone = string.Empty;
                     foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
+                        if (ToPlace(part, out var unknown) is { } there) { steps.Add(there); continue; }
+                        if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
                         // One of the phrases you taught her.
                         if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
                         else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step) lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
@@ -959,12 +1085,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait)) steps.Add(new Answer(string.Empty, Wish.Wait));
                     if (steps.Count == 0 && lastDone.Length == 0)
                     {
-                        if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
+                        if (Talk.SoundsLikeOrder(order, reactions.Names) && ToPlace(WithNames(order, false), out _) is { } spot) steps.Add(spot);
+                        else if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
                         else if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { } told) steps.Add(told);
                     }
                     // For "back up a bit" and the like, it matters how much.
-                    var little = Little.In(order, people, TargetedPlayer());
-                    steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
+                    var little = steps.Any(s => s.Wish == Wish.Place) ? null : Little.In(order, people, TargetedPlayer());
+                    if (steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
                     if (steps.Any(t => Little.Is(t.Wish))) lastDone = string.Empty;
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
@@ -1013,7 +1140,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (errand != null && config.InParty) doing += ". They want you to say something in party chat, and you can: this time \"say\" goes there instead of to them. So write exactly the line everyone there should read, to whoever it's meant for, and don't mention party chat or that you were told to";
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live) is { } mine ? $" What you look like yourself: {mine}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live) is { } mine ? $" What you look like yourself: {mine}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}";
     }
 
     /// <param name="waited">Seconds already spent thinking, which count towards the time it takes her to type.</param>
@@ -1123,6 +1250,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (!TakeSeat(answer.Near, answer.Other) && answer.Ground) follower.Sit();
                 else if (!follower.UsingSeat) Trouble(talk.NoSeat(spawnedName), "There's no free seat nearby.");
                 break;
+            case Wish.Place: DoPlace(answer.Worn, answer.At); break;
             case Wish.Go when answer.At.Length > 0:
                 if (People().FirstOrDefault(p => p.Name.TextValue == answer.At) is not { } by) break;
                 stay = false;
@@ -1493,15 +1621,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     /// <summary>Picks the free seat you most likely mean and sends her to it.</summary>
     /// <param name="near">Right by you, rather than the one you're looking at.</param>
-    private bool TakeSeat(bool near, bool other)
+    /// <param name="at">Only seats on this piece of furniture.</param>
+    private bool TakeSeat(bool near, bool other, Vector3? at = null)
     {
         if (Objects.LocalPlayer is not { } player) return false;
         var log = new StringBuilder();
         log.AppendLine($"== {DateTime.Now:HH:mm:ss} zone {ClientState.TerritoryType} you={player.Position:F2} facing={player.Rotation:F2} her={follower.Position:F2} near={near} other={other}");
         var people = Objects.Where(o => o.ObjectKind is ObjectKind.Pc or ObjectKind.EventNpc && o.Address != actor.Address).Select(o => o.Position).ToList();
         var options = new List<(float Cost, Vector3 At, float Facing)>();
-        foreach (var seat in GameWorld.Seats(player.Position, near ? 5f : 15f))
+        foreach (var seat in GameWorld.Seats(at ?? player.Position, near ? 5f : 15f))
         {
+            if (at is { } on && new Vector2(seat.At.X - on.X, seat.At.Z - on.Z).Length() > 1.6f) continue;
             var line = $"seat {seat.At:F2} facing={seat.Facing:F2} sides={seat.Sides:X} active={seat.Active}";
             if (other && follower.SeatAt is { } mine && Vector3.Distance(mine, seat.At) < 0.5f) { log.AppendLine(line + " hers already"); continue; }
             if (people.Any(p => new Vector2(p.X - seat.At.X, p.Z - seat.At.Z).Length() < 0.45f && MathF.Abs(p.Y - seat.At.Y) < 1.2f)) { log.AppendLine(line + " taken"); continue; }
