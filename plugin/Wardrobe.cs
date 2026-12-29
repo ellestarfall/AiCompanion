@@ -16,6 +16,17 @@ public sealed class TakenOff
     public List<byte> Dyes = [];
 }
 
+/// <summary>Something she put on because a mod shows on it, and what was there before.</summary>
+[Serializable]
+public sealed class Swapped
+{
+    public string Who = string.Empty, Place = string.Empty, Mod = string.Empty;
+    public ulong Item, Before;
+    public List<byte> Dyes = [];
+    /// <summary>It goes with an emote, like something to be tied to. So it's of no use once she walks off.</summary>
+    public bool Prop;
+}
+
 /// <summary>What she had on when she was last here.</summary>
 [Serializable]
 public sealed class LastLook
@@ -158,6 +169,25 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
         var result = plugins.GetIpcSubscriber<object, int, uint, ulong, int>("Glamourer.ApplyState").InvokeFunc(then, her, 0, Once | Equipment);
         return result <= 1 ? "put back on" : $"ApplyState said {result}";
     }, "failed");
+
+    /// <summary>Puts on a single item.</summary>
+    /// <returns>What was there before, or null if it didn't work.</returns>
+    public Swapped? PutOn(int her, string who, string place, ulong item, string mod = "") => Try<Swapped?>(() =>
+    {
+        if (Look(her)?["Equipment"]?[place] is not { } worn) { Problem = $"nothing listed for {place}"; return null; }
+        var before = worn["ItemId"]?.Value<ulong>() ?? 0;
+        var old = new Swapped { Who = who, Place = place, Item = item, Before = Nothing(before) ? 0 : before, Dyes = [worn["Stain"]?.Value<byte>() ?? 0, worn["Stain2"]?.Value<byte>() ?? 0], Mod = mod };
+        var result = Set(her, place, item, [0, 0]);
+        if (result > 1) { Problem = $"SetItem {place} said {result}"; return null; }
+        return old;
+    }, null);
+
+    /// <summary>Puts back what was there before a mod's item, unless she's wearing something else by now.</summary>
+    public void Undo(int her, Swapped piece) => Try(() =>
+    {
+        if (Look(her)?["Equipment"]?[piece.Place]?["ItemId"]?.Value<ulong>() == piece.Item) Set(her, piece.Place, piece.Before, piece.Dyes);
+        return true;
+    }, false);
 
     /// <returns>What really came off, or null if Glamourer didn't answer.</returns>
     public List<string>? TakeOff(int her, string who, string[] places) => Try<List<string>?>(() =>

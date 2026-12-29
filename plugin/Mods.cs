@@ -79,14 +79,41 @@ public static class Mods
     }
 
     /// <summary>An installed mod, as she gets to see it.</summary>
-    public readonly record struct Entry(string Name, string Author, bool On);
+    /// <param name="Folder">Which folder it's in, to look up more about it.</param>
+    public readonly record struct Entry(string Name, string Author, bool On, string Folder = "");
+
+    /// <summary>
+    /// What to put on so that a mod shows. One thing for each place, as long as everything it changes there looks the same without it.
+    /// A mod that changes many different things in one place, like a body, says nothing about what to wear there.
+    /// </summary>
+    /// <param name="changed">Everything the mod changes, by the game's names.</param>
+    /// <param name="find">The place and look of an item, or null if it isn't one.</param>
+    public static List<string> ToWear(IEnumerable<string> changed, Func<string, (string Place, int Model)?> find)
+        => [.. changed.Select(c => (Name: c, Is: find(c))).Where(c => c.Is != null).GroupBy(c => c.Is!.Value.Place).Where(g => g.Select(c => c.Is!.Value.Model).Distinct().Count() == 1).Select(g => g.OrderBy(c => c.Name.Length).ThenBy(c => c.Name).First().Name)];
+
+    /// <summary>What a mod changes, in a few words for the list.</summary>
+    public static string Changes(IEnumerable<string> changed, Func<string, bool> isItem)
+    {
+        var all = changed.ToList();
+        var items = all.Where(isItem).ToList();
+        var emotes = all.Where(c => c.StartsWith("Emote: ")).Select(c => c[7..]).ToList();
+        static string Some(List<string> from, int most) => string.Join(", ", from.Take(most)) + (from.Count > most ? $" and {from.Count - most} more" : string.Empty);
+        var parts = new List<string>();
+        if (items.Count > 0) parts.Add($"shows on {Some(items, 4)}");
+        if (emotes.Count > 0) parts.Add($"changes the emote {Some(emotes, 3)}");
+        return string.Join(" and ", parts);
+    }
 
     /// <summary>Is this about mods, or could it be? Then she gets to see the list.</summary>
     public static bool Concerns(string message, IEnumerable<Entry> all)
     {
         if (Regex.IsMatch(message, @"\b(mods?|modded|penumbra|enable|disable|activate|deactivate|animations?)\b|\b(turn|switch|put|take|have|get|leave|keep)\b.*\b(on|off)\b|\b(wear|change into|play|use|swap|dye)\b", RegexOptions.IgnoreCase)) return true;
         var said = Told(message);
-        return said.Count > 0 && all.Any(m => Fits(m, said) >= 2 || m.Author.Length > 3 && Told(m.Author).Overlaps(said));
+        if (said.Count == 0) return false;
+        var known = all.ToList();
+        if (known.Any(m => Fits(m, said) >= 2 || m.Author.Length > 3 && Told(m.Author).Overlaps(said))) return true;
+        // One word is enough if hardly any mod has it in its name: "get in the pillory".
+        return Regex.IsMatch(message, @"\b(get|go|be|do|into|in|on|show|try|give|let)\b", RegexOptions.IgnoreCase) && said.Any(w => w.Length > 4 && known.Count(m => Told(m.Name).Contains(w)) is > 0 and <= 4);
     }
 
     // The words that could tell one mod from another.
@@ -95,17 +122,21 @@ public static class Mods
 
     private static int Fits(Entry mod, HashSet<string> said) => Told(mod.Name).Count(w => said.Contains(w) || w.Length > 4 && said.Any(s => s.Length > 3 && (w.StartsWith(s) || s.StartsWith(w))));
 
+    /// <param name="changes">What a mod changes. Only asked for the first few that fit, and for those that are on.</param>
     /// <summary>The list for the AI: what fits the message first, then what's on, then the rest, as much as there's room for.</summary>
-    public static string List(IReadOnlyList<Entry> all, string message, int room = 14000)
+    public static string List(IReadOnlyList<Entry> all, string message, int room = 14000, Func<Entry, string>? changes = null)
     {
         if (all.Count == 0) return string.Empty;
         var said = Told(message);
         var sorted = all.OrderByDescending(m => Fits(m, said) + (m.Author.Length > 0 && Told(m.Author).Overlaps(said) ? 2 : 0)).ThenByDescending(m => m.On).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase);
         var lines = new List<string>();
         var length = 0;
+        var told = 0;
         foreach (var m in sorted)
         {
-            var line = $"\"{m.Name.Replace('"', '\'').Replace('\n', ' ')}\"{(m.Author.Length > 0 ? $" by {(m.Author.Length > 40 ? m.Author[..40] : m.Author)}" : string.Empty)}{(m.On ? " (on)" : string.Empty)}";
+            var what = changes != null && told < 15 && (Fits(m, said) > 0 || m.Author.Length > 0 && Told(m.Author).Overlaps(said)) ? changes(m) : string.Empty;
+            if (what.Length > 0) told++;
+            var line = $"\"{m.Name.Replace('"', '\'').Replace('\n', ' ')}\"{(m.Author.Length > 0 ? $" by {(m.Author.Length > 40 ? m.Author[..40] : m.Author)}" : string.Empty)}{(m.On ? " (on)" : string.Empty)}{(what.Length > 0 ? $" [{what}]" : string.Empty)}";
             if (length + line.Length > room) break;
             length += line.Length + 2;
             lines.Add(line);

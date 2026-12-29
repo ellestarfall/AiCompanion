@@ -61,6 +61,23 @@ public static class Clothes
             ? new Answer(line, Wish.Outfit, Emote: into.Groups["name"].Value, Worn: string.Join(',', pieces)) : null;
     }
 
+    /// <summary>The single item that's meant, by its name in the game, or null. "Emperor's new earrings" is "The Emperor's New Earrings".</summary>
+    public static string? Item(IEnumerable<string> names, string wanted)
+    {
+        static string Plain(string s) => Regex.Replace(Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty).Replace("’", string.Empty), @"[^\p{L}\p{N}]+", " ").Trim(), @"^(the|a|an|your|some) ", string.Empty);
+        var want = Plain(wanted);
+        if (want.Length < 3) return null;
+        string? close = null;
+        foreach (var name in names)
+        {
+            var plain = Plain(name);
+            if (plain == want) return name;
+            // Part of a name is only enough with two words or more, or "dress" would be any of hundreds.
+            if (want.Contains(' ') && Regex.IsMatch(plain, $@"\b{Regex.Escape(want)}\b") && (close == null || name.Length < close.Length)) close = name;
+        }
+        return close;
+    }
+
     /// <summary>The saved design that's meant, or null.</summary>
     public static T? Match<T>(IEnumerable<(T Id, string Name)> designs, string wanted) where T : struct
     {

@@ -69,7 +69,17 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
             if (set != null) on = [.. set.Where(s => s.Value.On).Select(s => s.Key)];
         }
         catch (Exception e) { log.Debug(e, "Penumbra didn't say which mods are on."); }
-        return [.. all.Select(m => new Mods.Entry(m.Value, authors.GetValueOrDefault(m.Key, string.Empty), on.Contains(m.Key)))];
+        return [.. all.Select(m => new Mods.Entry(m.Value, authors.GetValueOrDefault(m.Key, string.Empty), on.Contains(m.Key), m.Key))];
+    }
+
+    private readonly Dictionary<string, string[]> changed = [];
+
+    /// <summary>The items, emotes and other things a mod changes, the way Penumbra lists them.</summary>
+    public string[] Changed(string folder, string name)
+    {
+        if (changed.TryGetValue(folder, out var had)) return had;
+        try { return changed[folder] = [.. plugins.GetIpcSubscriber<string, string, Dictionary<string, object?>>("Penumbra.GetChangedItems.V5").InvokeFunc(folder, name).Keys]; }
+        catch (Exception e) { log.Warning(e, "Penumbra didn't say what the mod changes."); return []; }
     }
 
     /// <summary>Who made a mod is only in its folder. There can be hundreds, so that's done on the side, and only read.</summary>

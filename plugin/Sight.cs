@@ -27,8 +27,24 @@ internal sealed unsafe class Sight
         palette = new Lazy<byte[]?>(() => { try { return data.GetFile("chara/xls/charamake/human.cmp")?.Data; } catch (Exception) { return null; } });
     }
 
+    /// <summary>Something to wear, by its name in the game.</summary>
+    public readonly record struct Wearable(string Name, string Place, uint Id, ushort Model);
+
+    private Dictionary<string, Wearable> wearables = [];
+
+    /// <summary>Every item she could put on, or none if they're still being gone through.</summary>
+    public IReadOnlyDictionary<string, Wearable> Wearables => pieces.IsCompletedSuccessfully ? wearables : [];
+
     private Dictionary<(Part, ushort, byte), Piece> Collect()
     {
+        var named = new Dictionary<string, Wearable>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in data.GetExcelSheet<Item>())
+        {
+            if (item.ModelMain == 0 || item.EquipSlotCategory.ValueNullable is not { } slot || item.Name.ExtractText() is not { Length: > 0 } name) continue;
+            var place = slot.Head > 0 ? "Head" : slot.Body > 0 ? "Body" : slot.Gloves > 0 ? "Hands" : slot.Legs > 0 ? "Legs" : slot.Feet > 0 ? "Feet" : slot.Ears > 0 ? "Ears" : slot.Neck > 0 ? "Neck" : slot.Wrists > 0 ? "Wrists" : slot.FingerR > 0 || slot.FingerL > 0 ? "RFinger" : null;
+            if (place != null) named.TryAdd(name, new Wearable(name, place, item.RowId, (ushort)item.ModelMain));
+        }
+        wearables = named;
         var all = new Dictionary<(Part, ushort, byte), Piece>();
         foreach (var item in data.GetExcelSheet<Item>())
         {

@@ -54,6 +54,8 @@ public sealed class Config : IPluginConfiguration
     public string Name = "Companion";
     /// <summary>What you called the outfit she last changed into, and which clothes those are.</summary>
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
+    /// <summary>What she's wearing because a mod shows on it.</summary>
+    public List<Swapped> Swapped = [];
     /// <summary>Her voice, or zero to match how she looks.</summary>
     public ushort Voice;
     public string VoiceGroup = string.Empty;
@@ -112,7 +114,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.29.0";
+    private const string Version = "0.30.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1027,7 +1029,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!present) return string.Empty;
         var all = mods.Listing(actor.ObjectIndex);
         if (Mods.Concerns(message, all)) modTalk = 3;
-        return modTalk-- > 0 ? Mods.List(all, message) : string.Empty;
+        return modTalk-- > 0 ? Mods.List(all, message, changes: m => Mods.Changes(mods.Changed(m.Folder, m.Name), sight.Wearables.ContainsKey)) : string.Empty;
     }
 
     /// <summary>Asks the AI about everything you've sent since she last answered.</summary>
@@ -1133,6 +1135,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // Unless the AI picked one from the list and what you typed could be several.
                     var picked = steps.Any(s => Mods.Is(s.Wish) && mods.All().Values.Any(v => Mods.Alike(v, s.Emote)));
                     steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name) is var fit && (picked ? fit.Count == 1 : fit.Count > 0));
+                    // Turning on a mod puts on what it shows on as well, so there's no outfit by that name to look for.
+                    if (steps.FirstOrDefault(s => s.Wish is Wish.ModOn or Wish.ModPlay).Emote is { Length: > 0 } modName)
+                        steps.RemoveAll(s => s.Wish == Wish.Outfit && (Mods.Find([new(string.Empty, modName)], s.Emote).Count > 0 || Mods.Find(mods.All(), modName) is [var only] && Mods.ToWear(mods.Changed(only.Folder, only.Name), n => sight.Wearables.TryGetValue(n, out var w) ? (w.Place, w.Model) : null).Any(n => Clothes.Item([n], s.Emote) != null)));
                     // Being touched isn't an order, and something you taught her is already on its way.
                     // "Get on all fours and walk around": the first part is on its way already, and the rest comes after it.
                     var more = onlyTalk && phraseToo && steps.RemoveAll(t => t.Wish is Wish.GetUp or Wish.NextPose) >= 0 && steps.Count > 0;
@@ -1264,6 +1269,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Obey(Answer answer)
     {
         if (!present) return;
+        // She can't walk off with a pillory.
+        if (answer.Wish is Wish.GetUp or Wish.Follow or Wish.Go or Wish.Wander or Wish.Place && answer.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget)) UndoMod(s => s.Prop);
         // Kneeling lasts until she's asked for something else to do with her legs.
         if (answer.Kneel) idles.Hold = (true, KneelPose);
         else if (answer.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander && idles.Hold is not { Seated: false }) idles.Hold = null;
@@ -1415,6 +1422,40 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Everybody else's slot in the object list, yours included.</summary>
     private List<int> Others() => [.. Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.Address != actor.Address).Select(o => (int)o.ObjectIndex)];
 
+    /// <summary>Puts on what a mod shows on, like earrings that are really a pillory. What she had there goes back on afterwards.</summary>
+    private void WearMod(string folder, string name)
+    {
+        // Something else she was tied to or holding goes first.
+        UndoMod(s => s.Prop && s.Mod != folder);
+        var all = sight.Wearables;
+        var changed = mods.Changed(folder, name);
+        var wear = Mods.ToWear(changed, n => all.TryGetValue(n, out var w) ? (w.Place, w.Model) : null);
+        var worn = wardrobe.Wears(actor.ObjectIndex);
+        List<string> on = [];
+        foreach (var item in wear.Select(n => all[n]))
+        {
+            if (worn != null && worn.TryGetValue(item.Place, out var now) && now.Item == item.Id) { on.Add($"{item.Name} already"); continue; }
+            if (wardrobe.PutOn(actor.ObjectIndex, spawnedName, item.Place, item.Id, folder) is not { } piece) { on.Add($"{item.Name} FAILED {wardrobe.Problem}"); continue; }
+            // The other one of hers was from a mod too? Then what counts is what was there before that.
+            if (config.Swapped.FirstOrDefault(s => s.Who == spawnedName && s.Place == item.Place && s.Item == piece.Before) is { } earlier) (piece.Before, piece.Dyes) = (earlier.Before, earlier.Dyes);
+            config.Swapped.RemoveAll(s => s.Who == spawnedName && s.Place == item.Place);
+            config.Swapped.Add(piece);
+            on.Add(item.Name);
+        }
+        if (on.Count > 0) { checkClothes = 1f; clothesTried = clothesRedrawn = false; PluginInterface.SavePluginConfig(config); }
+        var things = changed.Where(all.ContainsKey).ToList();
+        ChatLog($"   the mod shows on: {(on.Count > 0 ? string.Join(", ", on) : things.Count == 0 ? "nothing to wear" : "too many different things to choose from")} | {string.Join(", ", things.Take(12))}{(things.Count > 12 ? $" and {things.Count - 12} more" : string.Empty)}\n");
+    }
+
+    private void UndoMod(Func<Swapped, bool> which)
+    {
+        var gone = (config.Swapped ??= []).Where(s => s.Who == spawnedName && which(s)).ToList();
+        if (gone.Count == 0 || actor.ObjectIndex < 0) return;
+        foreach (var piece in gone) { wardrobe.Undo(actor.ObjectIndex, piece); config.Swapped.Remove(piece); }
+        ChatLog($"   took off what a mod showed on: {string.Join(", ", gone.Select(g => g.Place))}\n");
+        PluginInterface.SavePluginConfig(config);
+    }
+
     private void SwitchMod(Answer answer)
     {
         if (actor.ObjectIndex is var her && her < 0) return;
@@ -1431,11 +1472,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (answer.Wish == Wish.ModPlay)
         {
             mods.Look(her, hits[0].Folder, hits[0].Name);
+            WearMod(hits[0].Folder, hits[0].Name);
             PlayMod(hits[0].Folder, hits[0].Name);
             return;
         }
         if (!on)
         {
+            UndoMod(s => s.Mod == hits[0].Folder);
             reactions.Release();
             modsLoaded.Remove(hits[0].Folder);
         }
@@ -1446,6 +1489,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             case ModSwitch.Result.Already or ModSwitch.Result.Done when on:
                 // Loads everything of hers again, or she might still have the old animation in memory.
                 var (folder, name) = hits[0];
+                WearMod(folder, name);
                 // Asked again so soon? Then it didn't work the first time, so everything's loaded afresh.
                 var twice = modPlayed.TryGetValue(folder, out var when) && (DateTime.UtcNow - when).TotalSeconds is > 2 and < 90;
                 var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder) && !twice;
@@ -1485,6 +1529,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                    && ((FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)c->GameObject.DrawObject)->GetModelType() == FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase.ModelType.Human
             ? $"c{((FFXIVClientStructs.FFXIV.Client.Graphics.Scene.Human*)c->GameObject.DrawObject)->RaceSexId:D4}" : "?";
         var did = Start();
+        // Only an emote is something she stops doing when she walks off.
+        foreach (var s in config.Swapped.Where(s => s.Mod == folder)) s.Prop = did.StartsWith("emote ") || did.StartsWith("directly");
         ChatLog($"   plays mod \"{name}\": {did} | her body {body}, mod has {string.Join(",", found.Races.Order())} | {string.Join(", ", ids.Take(30).Select(i => $"{i.Key}={i.Id}"))}{(found.AllOff ? " | its options are all off" : "")}\n");
         if (found.AllOff)
         {
@@ -1566,6 +1612,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (done is { Count: 0 } && wardrobe.Problem.Length == 0) Trouble("I haven't taken that off.", "You only know how to put back what you took off yourself.");
                 break;
             default:
+                // One item, by its name in the game.
+                if (answer.Emote.Length > 0 && Clothes.Item(sight.Wearables.Keys, answer.Emote) is { } single && Clothes.Match(wardrobe.Designs(), answer.Emote) == null)
+                {
+                    var item = sight.Wearables[single];
+                    done = wardrobe.PutOn(her, spawnedName, item.Place, item.Id) != null ? [item.Name] : null;
+                    config.Swapped.RemoveAll(s => s.Who == spawnedName && s.Place == item.Place);
+                    break;
+                }
                 // "Put on your hat" when that's what she took off.
                 if (places.Length > 0 && places.All(p => wardrobe.Off(spawnedName).Contains(p))) { done = wardrobe.PutBack(her, spawnedName, places); break; }
                 var designs = wardrobe.Designs();
