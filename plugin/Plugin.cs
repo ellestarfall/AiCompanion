@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.36.0";
+    private const string Version = "0.36.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1314,6 +1314,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var chara = (Character*)who.Address;
         if (who.IsDead) return "knocked out on the ground";
         if (who.OnlineStatus.RowId == 17) return "away from the keyboard";
+        if (who.ObjectIndex == 0 && reactions.DanceOf(chara) is not null && YourDance(chara) == null)
+            return dancedAs.Mod.Length > 0 ? $"doing the animation of the mod \"{dancedAs.Mod}\", which isn't a dance" : "doing an animation";
         if (reactions.DanceOf(chara) is { } dance) return $"dancing ({dance})";
         foreach (var id in chara->Timeline.TimelineSequencer.TimelineIds)
             if (id != 0 && reactions.Called(id).StartsWith("emote") && reactions.EmotesWith(id).FirstOrDefault(e => e is not ("change pose" or "sit" or "sit on ground" or "stand up")) is { } emote) return $"doing the {emote} emote";
@@ -1589,7 +1591,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if ((lookAtDancers -= dt) > 0) return;
         lookAtDancers = 0.25f;
-        var yours = fighting ? null : reactions.DanceOf(you);
+        var yours = fighting ? null : YourDance(you);
         var (friendsDancing, othersDancing) = (0, 0);
         if (!fighting)
             foreach (var o in Objects)
@@ -1676,6 +1678,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private string? theirDance;
 
+    // The dance emote you did last, whether it's really a dance, and the mod that says so. Asked again now and then, since mods get switched.
+    private (string Emote, bool Real, string Mod, long Until) dancedAs = (string.Empty, false, string.Empty, 0);
+
+    /// <summary>The dance you're doing. A dance emote with a mod on it that makes it something else, like a pose, isn't one.</summary>
+    private string? YourDance(Character* you)
+    {
+        if (reactions.DanceOf(you) is not { } emote) return null;
+        if (dancedAs.Emote != emote || Environment.TickCount64 > dancedAs.Until)
+        {
+            var on = mods.Listing(0).Where(m => m.On && mods.Changed(m.Folder, m.Name).Any(c => c.Equals("Emote: " + emote, StringComparison.OrdinalIgnoreCase))).Select(m => m.Name).ToList();
+            var real = Mods.StillDance(on);
+            var mod = on.FirstOrDefault(n => real || !Mods.Dances(n)) ?? string.Empty;
+            if (dancedAs.Emote != emote || dancedAs.Real != real) ChatLog($"{DateTime.Now:HH:mm:ss}   you: {emote}{(on.Count > 0 ? $" with {string.Join(" + ", on)}" : string.Empty)}, {(real ? "a dance" : "not a dance")}\n");
+            dancedAs = (emote, real, mod, Environment.TickCount64 + 10000);
+        }
+        return dancedAs.Real ? emote : null;
+    }
+
     /// <summary>Comes over and dances. With one of your dance mods if there's one that works for her.</summary>
     private void StartDancing(string? yours, float near)
     {
@@ -1688,7 +1708,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         foreach (var m in mods.Listing(0).Where(m => m.On || hers.Contains(m.Folder)))
         {
             var isHers = hers.Contains(m.Folder);
-            if (!isHers && !own) continue;
+            if (!isHers && !own || !Mods.Dances(m.Name)) continue;
             var moves = mods.Changed(m.Folder, m.Name).Where(c => c.StartsWith("Emote: ")).Select(c => c[7..].ToLowerInvariant()).Where(reactions.IsDance).ToList();
             if (moves.Count == 0) continue;
             // Made for other bodies: she'd just do the plain dance, or look odd.

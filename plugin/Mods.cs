@@ -160,6 +160,14 @@ public static class Mods
         return exact(name) ? new Answer(string.Empty, m.Groups["what"].Value.ToLowerInvariant() switch { "turn on" => Wish.ModOn, "turn off" => Wish.ModOff, _ => Wish.ModPlay }, Emote: name) : null;
     }
 
+    /// <summary>Is a mod a dance, going by its name? Many that sit on a dance emote aren't: poses, sounds, props.</summary>
+    public static bool Dances(string name)
+        => Regex.IsMatch(name, @"danc|choreo|twerk|shuffle|ballet|waltz|tango|salsa|samba|macarena|hip ?-?hop|k-?pop|j-?pop|tik ?-?tok|\brave|\bgroov|\bsway|\bjig\b|fortnite|\bmmd\b|go-?go\b|pole ?(work|routine)|\bbop\b|\btwist\b", RegexOptions.IgnoreCase)
+           && !Regex.IsMatch(name, @"\b(sfx|sounds?|music only|vfx only|poses?)\b(?!.*danc)", RegexOptions.IgnoreCase);
+
+    /// <summary>With these mods on the emote somebody's doing, is it still a dance? Without any it's the game's own.</summary>
+    public static bool StillDance(IReadOnlyCollection<string> on) => on.All(Dances);
+
     public static bool Alike(string a, string b) => Plain(a) == Plain(b);
 
     private static string Plain(string s) => Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty), @"[\W_]+", " ").Trim();
