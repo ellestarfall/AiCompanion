@@ -32,14 +32,20 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
     public bool IsOn(string who, string said) => choices.Any(c => c.Who == who && c.On && Mods.Names(c.Name, said));
 
     /// <summary>What a mod animates, read from its folder.</summary>
-    public ModFiles.Found? Animations(string folder)
+    public ModFiles.Found? Animations(string folder) => Animations(folder, Chosen);
+
+    /// <summary>The mods she was told to turn on. Never the ones you turned on for her in Penumbra yourself.</summary>
+    public List<ModChoice> TurnedOn(string who) => [.. choices.Where(c => c.Who == who && c.On)];
+
+    /// <summary>The options picked for a mod, or null for its defaults.</summary>
+    public ModFiles.Found? Animations(string folder, Dictionary<string, List<string>>? chosen)
     {
         try
         {
             var root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc();
             var home = new System.IO.DirectoryInfo(System.IO.Path.Combine(root, folder));
             if (!home.Exists) return null;
-            return ModFiles.Animations(home.EnumerateFiles("*.json").Where(f => f.Name is "meta.json" or "default_mod.json" || f.Name.StartsWith("group_")).OrderBy(f => f.Name).Select(f => System.IO.File.ReadAllText(f.FullName)), Chosen);
+            return ModFiles.Animations(home.EnumerateFiles("*.json").Where(f => f.Name is "meta.json" or "default_mod.json" || f.Name.StartsWith("group_")).OrderBy(f => f.Name).Select(f => System.IO.File.ReadAllText(f.FullName)), chosen);
         }
         catch (Exception e) { log.Warning(e, "Couldn't read what the mod changes."); return null; }
     }

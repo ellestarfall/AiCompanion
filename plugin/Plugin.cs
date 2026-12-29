@@ -114,7 +114,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.30.0";
+    private const string Version = "0.30.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1422,6 +1422,31 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Everybody else's slot in the object list, yours included.</summary>
     private List<int> Others() => [.. Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.Address != actor.Address).Select(o => (int)o.ObjectIndex)];
 
+    /// <summary>
+    /// Turns off what she had on before if it's of no use next to the new one: it's for the same item or the same animation, or it's something
+    /// she was tied to. Only mods she was told to turn on. The ones you turned on yourself are left alone.
+    /// </summary>
+    /// <returns>Whether anything was turned off.</returns>
+    private bool MakeRoom(int her, string folder, string name)
+    {
+        var any = false;
+        var shows = mods.Changed(folder, name) is var changed ? Mods.ToWear(changed, n => sight.Wearables.TryGetValue(n, out var w) ? (w.Place, w.Model) : null) : [];
+        var moves = mods.Animations(folder, null)?.Keys ?? [];
+        foreach (var old in mods.TurnedOn(spawnedName).Where(o => o.Folder != folder))
+        {
+            var prop = config.Swapped.Any(s => s.Who == spawnedName && s.Mod == old.Folder && s.Prop);
+            if (!prop && !Mods.Clash(shows, moves, mods.Changed(old.Folder, old.Name), mods.Animations(old.Folder, null)?.Keys ?? [])) continue;
+            UndoMod(s => s.Mod == old.Folder);
+            var off = mods.Set(her, Others(), spawnedName, old.Folder, old.Name, false);
+            modsLoaded.Remove(old.Folder);
+            modPlayed.Remove(old.Folder);
+            ChatLog($"   mod: {old.Name} makes room for {name}: {off} {mods.Problem}\n");
+            any |= off == ModSwitch.Result.Done || off == ModSwitch.Result.Already;
+        }
+        if (any) reactions.Release();
+        return any;
+    }
+
     /// <summary>Puts on what a mod shows on, like earrings that are really a pillory. What she had there goes back on afterwards.</summary>
     private void WearMod(string folder, string name)
     {
@@ -1482,6 +1507,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             reactions.Release();
             modsLoaded.Remove(hits[0].Folder);
         }
+        var cleared = on && MakeRoom(her, hits[0].Folder, hits[0].Name);
         var result = mods.Set(her, Others(), spawnedName, hits[0].Folder, hits[0].Name, on);
         ChatLog($"   mod: {answer.Wish} \"{answer.Emote}\" -> {hits[0].Name}: {result} {mods.Problem}\n");
         switch (result)
@@ -1492,7 +1518,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 WearMod(folder, name);
                 // Asked again so soon? Then it didn't work the first time, so everything's loaded afresh.
                 var twice = modPlayed.TryGetValue(folder, out var when) && (DateTime.UtcNow - when).TotalSeconds is > 2 and < 90;
-                var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder) && !twice;
+                var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder) && !twice && !cleared;
                 if (twice) modPlayed.Remove(folder); else modPlayed[folder] = DateTime.UtcNow;
                 modsLoaded.Add(folder);
                 if (ready) soon.Add((0.1f, () => PlayMod(folder, name)));

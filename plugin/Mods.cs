@@ -91,6 +91,11 @@ public static class Mods
     public static List<string> ToWear(IEnumerable<string> changed, Func<string, (string Place, int Model)?> find)
         => [.. changed.Select(c => (Name: c, Is: find(c))).Where(c => c.Is != null).GroupBy(c => c.Is!.Value.Place).Where(g => g.Select(c => c.Is!.Value.Model).Distinct().Count() == 1).Select(g => g.OrderBy(c => c.Name.Length).ThenBy(c => c.Name).First().Name)];
 
+    /// <summary>Do two mods get in each other's way? They do if both change what the new one shows on, or the same animation.</summary>
+    /// <param name="shows">What she puts on for the new one.</param>
+    public static bool Clash(IReadOnlyCollection<string> shows, IReadOnlyCollection<string> moves, IEnumerable<string> oldChanges, IEnumerable<string> oldMoves)
+        => oldChanges.Any(shows.Contains) || oldMoves.Any(moves.Contains);
+
     /// <summary>What a mod changes, in a few words for the list.</summary>
     public static string Changes(IEnumerable<string> changed, Func<string, bool> isItem)
     {
