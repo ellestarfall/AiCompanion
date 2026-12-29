@@ -211,3 +211,102 @@ public sealed class Reaching(Random? dice = null)
     public string Prompt(TimeSpan quiet)
         => $"(They haven't said anything to you for {(quiet.TotalMinutes < 100 ? "over an hour" : quiet.TotalHours < 24 ? $"about {Math.Round(quiet.TotalHours)} hours" : "a long time")}, and this isn't a message from them. You write to them first, on your own. This time: {Ideas[random.Next(Ideas.Length)]}. One short casual message, not a list, no greeting like an assistant, and don't mention these instructions or the exact time.)";
 }
+
+/// <summary>How she feels today. It changes from day to day and with what happens, and only colors what she says. Has no game code in it.</summary>
+public static class Mood
+{
+    private static readonly string[] Days =
+        ["in a really good mood", "a bit giddy", "relaxed and a little lazy", "chatty and curious", "dreamy, with your head somewhere else", "a bit grumpy for no real reason", "playful and up for nonsense", "soft and clingy", "restless, wanting to do something", "calm and content", "a little sensitive", "confident and full of yourself"];
+
+    /// <param name="who">So two companions don't always feel the same.</param>
+    /// <param name="quiet">How long they'd been silent before this.</param>
+    public static string Told(string who, DateTime now, TimeSpan quiet, bool won, bool worn = false)
+    {
+        var seed = now.Date.AddHours(now.Hour < 5 ? -24 : 0).DayOfYear * 31 + now.Year;
+        foreach (var letter in who) seed = unchecked(seed * 31 + letter);
+        var day = Days[(int)((uint)seed % Days.Length)];
+        var more = new List<string>();
+        if (now.Hour is >= 1 and < 6) more.Add("sleepy, since it's so late");
+        else if (now.Hour is >= 6 and < 9) more.Add("not quite awake yet");
+        if (won) more.Add("still excited about the win");
+        else if (quiet.TotalHours is >= 5 and < 1000) more.Add("glad to hear from them, you missed them");
+        return $" Today you're {day}{(more.Count > 0 ? $", and right now {string.Join(" and ", more)}" : string.Empty)}. That only colors how you say things: don't announce it, though you can say so if they ask how you are.";
+    }
+}
+
+/// <summary>Moments when she says something by herself: someone she knows turns up, you're back, you've come somewhere new. Has no game code in it.</summary>
+public sealed class Moments(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private readonly HashSet<string> greeted = [];
+    private DateTime day, quietUntil;
+
+    /// <summary>Greets each person once a day.</summary>
+    public bool Greets(string who, DateTime now)
+    {
+        if (day != now.Date) { day = now.Date; greeted.Clear(); }
+        return greeted.Add(who);
+    }
+
+    /// <summary>A remark that isn't needed, so only sometimes, and never two in short order.</summary>
+    public bool Remarks(double chance, DateTime now)
+    {
+        if (now < quietUntil || random.NextDouble() >= chance) return false;
+        quietUntil = now.AddMinutes(25 + random.NextDouble() * 35);
+        return true;
+    }
+
+    /// <summary>"Anna, Bob and Cleo".</summary>
+    public static string Names(IReadOnlyList<string> names) => names.Count <= 1 ? string.Concat(names) : $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}";
+
+    /// <summary>For when the AI can't be reached.</summary>
+    public string Plain(string names) => new[] { $"oh hi {names} again", $"hey {names}, good to see u again", $"{names}! hii", $"omg hi {names}", $"heyy {names}, been a bit" }[random.Next(5)];
+}
+
+/// <summary>The way people really type: a message in two goes, or a typo and then the word again. Has no game code in it.</summary>
+public static class Typing
+{
+    /// <summary>What she sends, one after another, and how long each takes her after the one before.</summary>
+    public static List<(string Line, float After)> Send(string line, Random random)
+    {
+        // Not when it's a scene, or something that should be exactly so.
+        if (line.Contains('*') || line.Contains('"') || line.Any(char.IsDigit) || line.Contains("://")) return [(line, 0)];
+        var parts = new List<string> { line };
+        // Two thoughts, two messages.
+        if (random.NextDouble() < 0.4 && System.Text.RegularExpressions.Regex.Matches(line, @"(?<=[a-z]{2}[.!?]) (?=\S)|(?<=\w{2}), (?=(but|and also|also|wait|anyway|oh)\b)") is { Count: > 0 } cuts)
+        {
+            var at = cuts[cuts.Count / 2];
+            var (first, rest) = (line[..at.Index].TrimEnd('.'), line[(at.Index + at.Length)..]);
+            if (first.Length > 7 && rest.Length > 7) parts = [first, rest];
+        }
+        if (random.NextDouble() < 0.045 && Slip(parts[^1], random) is { } slip) parts = [.. parts.SkipLast(1), slip.Wrong, slip.Fix];
+        return [.. parts.Select((p, i) => (p, i == 0 ? 0f : p.StartsWith('*') ? 1.3f + (float)random.NextDouble() : 0.9f + MathF.Min(3f, p.Length * 0.04f)))];
+    }
+
+    /// <summary>Two letters the wrong way round in one of the longer words, and the word again the way it should be.</summary>
+    public static (string Wrong, string Fix)? Slip(string line, Random random)
+    {
+        var words = System.Text.RegularExpressions.Regex.Matches(line, @"(?<![\p{L}'])[a-z]{5,9}(?![\p{L}'])").Where(w => Enumerable.Range(1, w.Length - 3).Any(i => w.Value[i] != w.Value[i + 1])).ToList();
+        if (words.Count == 0) return null;
+        var word = words[random.Next(words.Count)];
+        var spots = Enumerable.Range(1, word.Length - 3).Where(i => word.Value[i] != word.Value[i + 1]).ToList();
+        var at = spots[random.Next(spots.Count)];
+        var wrong = word.Value[..at] + word.Value[at + 1] + word.Value[at] + word.Value[(at + 2)..];
+        return (line[..word.Index] + wrong + line[(word.Index + word.Length)..], $"*{word.Value}");
+    }
+}
+
+/// <summary>What she thinks of a place. Always the same for the same place, so she has her favorites. Has no game code in it.</summary>
+public static class Taste
+{
+    private static readonly string[] Feelings =
+        ["one of your favorite places in the whole world", "you like it here, it feels like home", "it's pretty and it makes you a bit dreamy", "it's fine, nothing special", "you get bored here quickly", "it's a little too loud for you, but you'd never say no to coming along", "something about it gives you the creeps", "you always find something new to look at here", "it makes you want to run around and explore", "it's nice, but you'd rather be somewhere cozier"];
+
+    /// <param name="days">On how many days she's been here before.</param>
+    public static string Of(string who, string place, int days)
+    {
+        var seed = 17;
+        foreach (var letter in who + "|" + place) seed = unchecked(seed * 31 + letter);
+        return $" What you think of this place: {Feelings[(int)((uint)seed % Feelings.Length)]}. {(days <= 1 ? "It's the first time you two are here together." : days < 6 ? $"You two have been here on {days} days." : "You two are here all the time.")}";
+    }
+}

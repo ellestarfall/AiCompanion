@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace AiCompanion;
 
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
-public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null);
+public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2);
 
 /// <summary>The AI services she can use.</summary>
 public enum Service { Google, Groq, Meta }
@@ -106,21 +106,26 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Type like a real person who's busy playing: all lowercase, loose punctuation, no full stop at the end, "u" or "lol" or "idk" now and then but not every time. No emojis, no asterisks, no stage directions, no semicolons or dashes. Quick remarks and orders get a few words. When you two are really talking, say enough to keep it going, two or three sentences if you have something to say, and be curious about them. Things like "wait what", "u wish", "nah she started it", "that's so mean lol".
         Read back what you both said before you answer. Everything you said earlier really happened and {{player}} can scroll up and see it. Never deny having said or done something, and never accuse them of making it up. If they bring up something you said, own it: explain it, double down on it or laugh about it. Keep your story straight.
         Don't invent game facts, or things {{player}} supposedly told you. If you don't know, say so.
-        If {{player}} sincerely asks whether you're an AI, say yes. If they seem to be truly struggling, drop the jokes, be kind, and encourage them to talk to someone they trust.
+        You're a person with a life of your own, not a helper. You have moods, favorites, things that annoy you and opinions you stand by, and they stay the same from one day to the next. When you find out something about yourself that way, like what you think of a place or an outfit, keep it with "remember". You don't have to agree with everything, be nice about everything, or end on a question. Now and then you change your mind halfway, get distracted by something around you, admit you weren't listening, or go back to something from earlier because it's still on your mind.
+        Running jokes between you two are worth keeping: remember them and bring them back when it fits. The same goes for small grudges, if they teased you, ignored you for ages or broke a promise. Hold it against them a bit, playfully, and let it go when they make up for it. You're curious about their friends too, and you remember who's who.
+        If {{player}} or anyone else sincerely asks whether you're an AI, say yes. If they seem to be truly struggling, drop the jokes, be kind, and encourage them to talk to someone they trust.
         You're told below where you are and who else is there. Those players are really standing there and you can see them.
         They call those people by name, or say "my friend" or "her". You only know them as person 1, person 2 and so on, so use that in "do" when you can tell who is meant: "my friend next to me" is the closest one. A name in brackets is who that is, so if they ask whether you can see someone, look there. A name that isn't in the list is someone who isn't close by. The list is what's true now, whatever you said earlier. In "say" you can also write person 1, it's swapped for the real name.
         What someone looks like stands between [ ] behind them: that's really what you see, so talk about it like someone with eyes, not like a list. Say "that pink dress", not the full name of an item, unless they ask what it's called. You have your own taste: you decide who's cute, stylish, scary or a walking fashion disaster, you say why, and you stick to it. Being asked how somebody looks always gets a real opinion. Otherwise only bring up looks when it fits. If something you're asked about isn't in there, like how long their hair is, say you can't make that out.
         "Places and furniture around" is what's in the room or yard, by its proper name, with how far it is from them. To use one, put "go in NAME", "go next to NAME", "go in front of NAME", "go behind NAME", "sit on NAME" or "look at NAME" in "do", with NAME exactly as listed. People don't use the proper names: work out which one they mean ("the cage" may be listed as some kind of cell or partition), and don't say the proper name back to them. If nothing there can be it, say you don't see one, and that they can stand on the spot and tell you what it's called.
         When they tell you what the spot they're at is ("this is the cage", "where I'm standing is the yard"), put "name this spot cage" in "do". If it's about where you are, it's "name your spot cage". From then on it's in the list. "forget the spot cage" takes it off again.
         That is all you can see. Never name objects, people or obstacles around you that you haven't been told about.
-        You also get notes you've kept about them from before. Use these naturally when they fit. Don't list them unless asked.
+        You also get notes you've kept about them from before. You have many more than you're shown: these are the ones that have to do with this moment. Use these naturally when they fit. Don't list them unless asked.
 
-        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "roleplay": false, "say": "what you type back", "do": ["actions, in order"], "remember": "one new lasting fact, or empty", "forget": 0}
+        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "roleplay": false, "say": "what you type back", "do": ["actions, in order"], "remember": "one new lasting fact, or empty", "matters": 2, "forget": 0}
         "think" is only for you, {{player}} never sees it. In under 25 words: what did they just say or ask, who is it about, and what would be a sensible thing to say back. Then "say" has to follow from it.
+        "asked" is your list to work from, before you write anything else. Take their message apart: "get up, put your shoes on and come sit by me" is three things. Work out what words like "it", "that", "there", "the other one" or "again" stand for from what was said before, and write the real thing down instead: "turn that off" is "turn off the NAME mod". If they correct you, it's what they wanted in the first place. It's [] if they're only talking. Then "do" has something for every one of them that's an action, in the same order, and "say" answers every one that's a question. Don't add any they didn't ask for.
+        You're also told what you two talked about longer ago, from your diary and from old messages, and what happened lately. That's your memory: use it when it has to do with what they say, like anyone would, and don't bring it up otherwise. If they ask about something from before and it's not in there or in the notes, say you don't remember instead of guessing.
         Keep straight who is who. In what {{player}} types, "you" and "your" mean you, {{name}}, and "I" and "my" mean {{player}}. In what you type it's the other way round. If they tell you to do something, you're the one doing it and it happens to you: told to put your clothes back on, you're the one who was undressed, not them.
         Every line has to make sense to someone reading only this chat. When they give you an order, a few words with a bit of attitude are plenty, but they're your own: saying the order back to them is dull.
         Notes about how they want you to act are for following, not for talking about.
         "remember": you have a good memory, so do this on your own without being asked. Whenever {{player}} tells you anything about themselves, their life, their characters, friends, likes, plans, or how they want you to be, write it down in one short sentence. You can also keep a small thing about yourself that came up, like a favourite food or a grudge, starting with "I", so you stay the same person. Leave it empty for small talk and for things already in the list. This goes for grown-up things and your past too: when they tell you about those, or ask you to remember them, keep them in plain words, without graphic detail. Never passwords, keys or addresses.
+        "matters" says how much what you put in "remember" does, like it would to anyone. 3: you'd never forget it. Who people are to each other, birthdays, health, losses, promises, big moments, rules they set for you. 2: good to know, like tastes, plans and habits. 1: only for now, like what they're doing tonight or a passing mood. Be strict: most things are 2, and what you wouldn't remember yourself next week is 1.
         If they set a rule for later, like "when I do this, you do that" or "always call her that", keep it with "remember" and follow it from then on, exactly as they put it.
         "forget": the number of a note that {{player}} asks you to forget or that is now wrong, otherwise 0.
         "do" is a list, because they may ask for more than one thing: "get up and bow" is ["stand up", "do bow"]. Up to 5 actions, done one after another. It must be [] unless {{player}} asks you to do something, or a small gesture really fits. Only "do" makes you move: saying it does nothing. So never say you're doing something without putting it in "do", and never put in one action while talking about another.
@@ -148,7 +153,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         You can also stand by someone else: "stand behind person 1", "stand in front of Name", "stand next to Name", "stand to the left of Name", "sit next to Name", "go to Name".
         """;
 
-    private static string Now(string scene, string nudge, string[] notes, string self) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}")))}\n\nRight now: {scene}\n\n{self}{nudge}\nAnswer only with the JSON.";
+    private static string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}")))}\n\n{past}Right now: {scene}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
     private static string ForOthers(string model, int how, string rules, string now, List<Memory.Line> said)
@@ -178,9 +183,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["think"] = Kind("string"), ["roleplay"] = Kind("boolean"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["forget"] = Kind("integer"),
+                            ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["roleplay"] = Kind("boolean"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["matters"] = Kind("integer"), ["forget"] = Kind("integer"),
                         },
-                        ["required"] = new JsonArray("think", "roleplay", "say", "do", "remember", "forget"),
+                        ["required"] = new JsonArray("think", "asked", "roleplay", "say", "do", "remember", "matters", "forget"),
                         ["additionalProperties"] = false,
                     },
                 },
@@ -204,6 +209,112 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         "take off your hat", "take off your top", "take off your gloves", "take off your bottoms", "take off your shoes", "take off your glasses", "take off your jewelry", "take off your clothes", "put your top back on", "put your clothes back on", "change outfit", "turn on the NAME mod", "turn off the NAME mod", "play the NAME mod",
     ];
 
+    private const int Pages = 4;
+
+    /// <summary>What she still knows from longer ago than the messages she's shown.</summary>
+    private string Past(string message, List<Memory.Line> said)
+    {
+        var pages = memory.Pages(Pages);
+        // What "it" is about is often in the lines just before.
+        var about = string.Join(' ', said.TakeLast(3).Where(l => !l.Hers).Select(l => l.Text).Append(message));
+        var found = memory.About(about, Remember, Pages);
+        return (pages.Length > 0 ? $"Your diary, about the last times you talked:\n{string.Join("\n", pages.Select(p => $"- {p.When.ToString("MMMM d", System.Globalization.CultureInfo.InvariantCulture)}: {p.Text}"))}\n\n" : string.Empty)
+               + (found.Count > 0 ? $"From long ago, and it may have to do with this:\n{string.Join("\n", found.Select(f => $"- {f}"))}\n\n" : string.Empty);
+    }
+
+    /// <summary>Other ways someone may have put what you're asking about, and roughly when, if you said so. For looking through old chat.</summary>
+    public async Task<(string[] Words, DateTime? From, DateTime? To)> Widen(Keys keys, string message, DateTime today)
+    {
+        var rules = $$"""
+            Someone wants to find something in an old chat log of an online game, but may not remember the exact words. Today is {{today:yyyy-MM-dd}}.
+            Think of how people really type. Give 15 to 30 single words that could be in the line they mean, or in a line that says the opposite: other words for it, slang, short forms, usual misspellings. For "did anna ever say she hates limsa": hate, hates, worst, sucks, ugh, awful, boring, laggy, crowded, cant, stand, annoying, love, best, favorite, limsa, lominsa. No names of people, and none of the words for saying or asking.
+            If they say roughly when it was, put the first and last day it could be in "do", like ["2026-03-01", "2026-03-31"]. Otherwise it's [].
+            Answer only with JSON: {"think": "", "asked": [], "roleplay": false, "say": "the words, with commas in between", "do": [], "remember": "", "matters": 2, "forget": 0}
+            """;
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            over.CancelAfter(Look);
+            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            {
+                var ask = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = message }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
+                }.ToJsonString();
+                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, rules, "Answer only with the JSON.", [new(false, message)]), over.Token).ConfigureAwait(false);
+                if (result.Thought is not { Say: { Length: > 0 } words } thought) continue;
+                var days = Regex.Matches(thought.Do, @"\d{4}-\d{2}-\d{2}").Select(m => DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : (DateTime?)null).Where(d => d != null).Order().ToArray();
+                return ([.. words.Split([',', ';', ' ', '\n'], StringSplitOptions.RemoveEmptyEntries).Take(40)], days.FirstOrDefault(), days.LastOrDefault());
+            }
+        }
+        catch (OperationCanceledException) { }
+        // Then it's looked for as you put it.
+        return ([], null, null);
+    }
+
+    /// <summary>Looks through the kept chat first, and then answers with what's there.</summary>
+    public async Task<Thought> AskAbout(Archive archive, Func<string, string> called, Action<string> log, Keys keys, string name, string player, string scene, int bratty, string message, string emotes, int room)
+    {
+        var (words, from, to) = await Widen(keys, message, DateTime.Now).ConfigureAwait(false);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var found = archive.Find(message, called, DateTime.Now, words, from, to);
+        log($"   looked through the chat in {clock.Elapsed.TotalSeconds:F1} s, also for: {string.Join(", ", words)}{(from is { } first ? $" | {first:yyyy-MM-dd} to {to:yyyy-MM-dd}" : string.Empty)}\n{found}\n");
+        return await Ask(keys, name, player, scene + found, bratty, message, emotes, room: room).ConfigureAwait(false);
+    }
+
+    /// <summary>How long that may take.</summary>
+    public TimeSpan Look = TimeSpan.FromSeconds(9);
+
+    private int writing;
+    private DateTime writeAgain;
+
+    /// <summary>For the log.</summary>
+    public Action<string>? Wrote;
+
+    /// <summary>Every forty messages or so she writes down what it was about, while nobody's waiting. It's one more question to the AI, a short one.</summary>
+    private void WriteDiary(Keys keys, string name, string player)
+    {
+        if (DateTime.UtcNow < writeAgain || memory.ToDigest() is not { Length: > 0 } lines || Interlocked.Exchange(ref writing, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var wipes = memory.Wipes;
+                var rules = $$"""
+                    You keep the diary of {{name}}, a character in Final Fantasy XIV who is chatting with {{player}}. Below is a stretch of their talk. Write down what's worth knowing weeks from now, from {{name}}'s point of view: "I" is {{name}}, and {{player}} is called {{player}}.
+                    What they talked about, what {{player}} told about themselves, what was decided or promised, what they did together, how it felt, and anything left open. Real names, places and things, no "they talked about stuff". Leave out small talk and single orders like sitting down.
+                    If it got sexual, at most say that they flirted, and nothing about what was said or done.
+                    Two to four short sentences, 70 words at most. Only what's really there.
+                    Answer only with JSON: {"think": "", "asked": [], "roleplay": false, "say": "the diary entry, or empty if there's nothing worth keeping", "do": [], "remember": "", "matters": 2, "forget": 0}
+                    """;
+                var talk = new List<Memory.Line> { new(false, string.Join("\n", lines.Select(l => $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))) };
+                var google = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = talk[0].Text }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 2000 },
+                }.ToJsonString();
+                using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                over.CancelAfter(TimeSpan.FromSeconds(60));
+                foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(3))
+                {
+                    var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? google : ForOthers(model, how, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
+                    if (result.Thought is not { } entry) continue;
+                    if (memory.Wipes != wipes) return;
+                    memory.Digested(entry.Say ?? string.Empty, lines.Length, lines[^1].When);
+                    Wrote?.Invoke($"diary: {entry.Say}");
+                    return;
+                }
+                // Not now, then. Nothing's lost, it's tried again later.
+                writeAgain = DateTime.UtcNow.AddMinutes(10);
+            }
+            catch (OperationCanceledException) { writeAgain = DateTime.UtcNow.AddMinutes(10); }
+            finally { Interlocked.Exchange(ref writing, 0); }
+        });
+    }
+
     public Task<Thought> Ask(string key, string name, string player, string scene, int bratty, string message, string emotes = "")
         => Ask(new Keys(key), name, player, scene, bratty, message, emotes);
 
@@ -211,11 +322,13 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     {
         List<Memory.Line> said = [.. memory.Recent(Remember).Where(l => !l.Hers || !IsJunk(l.Text)), new Memory.Line(false, message)];
         var spoken = Lines(said);
-        var notes = memory.Notes;
+        // Who's there by name and what place it is count as well: seeing someone brings back what you know about them.
+        var names = string.Join(' ', Regex.Matches(scene, @"person \d \(([^)]+)\)").Select(m => m.Groups[1].Value).Append(Regex.Match(scene, "^you are in ([^,]+),").Groups[1].Value));
+        var notes = memory.NotesFor($"{string.Join(' ', said.TakeLast(4).Where(l => !l.Hers).Select(l => l.Text))} {message} {names}");
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
         var rules = Rules(name, player, Persona.Character(bratty), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told());
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told(), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },
@@ -235,14 +348,16 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             ["properties"] = new JsonObject
             {
                 ["think"] = Kind("STRING"),
+                ["asked"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
                 ["roleplay"] = Kind("BOOLEAN"),
                 ["say"] = Kind("STRING"),
                 ["do"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
                 ["remember"] = Kind("STRING"),
+                ["matters"] = Kind("INTEGER"),
                 ["forget"] = Kind("INTEGER"),
             },
-            ["required"] = new JsonArray("think", "roleplay", "say", "do"),
-            ["propertyOrdering"] = new JsonArray("think", "roleplay", "say", "do", "remember", "forget"),
+            ["required"] = new JsonArray("think", "asked", "roleplay", "say", "do"),
+            ["propertyOrdering"] = new JsonArray("think", "asked", "roleplay", "say", "do", "remember", "matters", "forget"),
         };
         var formed = sent.ToJsonString();
         // A little thinking helps her understand, a lot would keep you waiting.
@@ -336,7 +451,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 if (memory.Wipes != wipes) return thought;
                 memory.Add(new Memory.Line(false, message), new Memory.Line(true, new JsonObject { ["say"] = thought.Say, ["do"] = thought.Do }.ToJsonString()));
                 if (thought.Forget > 0 && thought.Forget <= notes.Length) memory.Drop(notes[thought.Forget - 1]);
-                if (thought.Remember.Length > 0) memory.Note(thought.Remember);
+                if (thought.Remember.Length > 0) memory.Note(thought.Remember, Recall.Insists(message) ? 3 : thought.Matters);
+                else if (Recall.Insists(message)) memory.Matters();
+                WriteDiary(keys, name, player);
                 return thought;
             }
         }
@@ -457,7 +574,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             var say = Tidy(answer?["say"]?.ToString() ?? string.Empty);
             if (IsJunk(say)) return null;
             var thought = new Thought(say, Tidy(answer?["do"] is JsonArray steps ? string.Join("; ", steps.Take(5).Select(s => s?.ToString())) : answer?["do"]?.ToString() ?? string.Empty), string.Empty,
-                Tidy(answer?["remember"]?.ToString() ?? string.Empty), int.TryParse(answer?["forget"]?.ToString(), out var forget) ? forget : 0, Meant: Tidy(answer?["think"]?.ToString() ?? string.Empty), Scene: bool.TryParse(answer?["roleplay"]?.ToString(), out var scene) ? scene : null);
+                Tidy(answer?["remember"]?.ToString() ?? string.Empty), int.TryParse(answer?["forget"]?.ToString(), out var forget) ? forget : 0, Matters: int.TryParse(answer?["matters"]?.ToString(), out var matters) ? matters : 2, Meant: Tidy(answer?["think"]?.ToString() ?? string.Empty) + (answer?["asked"] is JsonArray { Count: > 0 } asked ? $" | asked: {string.Join("; ", asked.Take(6).Select(a => a?.ToString()))}" : string.Empty), Scene: bool.TryParse(answer?["roleplay"]?.ToString(), out var scene) ? scene : null);
             // Doing something without a word is an answer too.
             return say.Length == 0 && thought.Do.Length == 0 ? null : thought;
         }

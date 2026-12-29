@@ -9,14 +9,34 @@ namespace AiCompanion;
 /// <summary>What she keeps between play sessions: short notes, and the end of your last conversation. One small file on this PC.</summary>
 public sealed class Memory
 {
-    public sealed record Line(bool Hers, string Text);
-    private sealed record Saved(List<string> Notes, List<Line> Talk);
+    public sealed record Line(bool Hers, string Text, DateTime? When = null)
+    {
+        // Worked out once. There can be a hundred thousand of these to look through.
+        private HashSet<string>? words;
+        internal HashSet<string> Words => words ??= Recall.Words(Recall.Said(this));
+    }
+    /// <summary>A few sentences about a stretch of talk, so she still knows about it when the words themselves are long gone.</summary>
+    public sealed record Page(DateTime When, string Text)
+    {
+        private HashSet<string>? words;
+        internal HashSet<string> Words => words ??= Recall.Words(Text);
+    }
+    private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null);
+    /// <summary>How much a note matters, from 1 for something passing to 3 for something she'd never forget, and when she made it.</summary>
+    public sealed record Weight(int Matters, DateTime When);
 
-    private const int MostNotes = 200, MostLines = 200;
+    private const int MostNotes = 10000, MostLines = 200;
     private readonly string path;
     private readonly object gate = new();
     private readonly List<string> notes = [];
     private readonly List<Line> talk = [];
+    // Everything that's too old for the list above, from the very first day. Only looked through, never sent as a whole.
+    private readonly List<Line> old = [];
+    private readonly List<Page> diary = [];
+    private readonly Dictionary<string, Weight> weights = [];
+    private int undigested;
+    private const int MostOld = 200000, MostPages = 20000;
+    private string OldPath => path + ".old";
 
     /// <summary>Goes up when she's wiped, so a late answer doesn't bring anything back.</summary>
     public int Wipes { get; private set; }
@@ -33,6 +53,11 @@ public sealed class Memory
             if (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path)) is not { } saved) return;
             notes.AddRange((saved.Notes ?? []).Where(n => !string.IsNullOrWhiteSpace(n)));
             talk.AddRange((saved.Talk ?? []).Where(l => !string.IsNullOrWhiteSpace(l?.Text)));
+            diary.AddRange((saved.Diary ?? []).Where(p => !string.IsNullOrWhiteSpace(p?.Text)));
+            // From before she kept a diary: she catches up on what's still there.
+            undigested = saved.Diary == null ? talk.Count : saved.Undigested;
+            foreach (var (note, weight) in saved.Weights ?? []) weights[note] = weight;
+            LoadOld();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -49,20 +74,29 @@ public sealed class Memory
     {
         lock (gate)
         {
-            talk.AddRange(lines);
-            if (talk.Count > MostLines) talk.RemoveRange(0, talk.Count - MostLines);
+            talk.AddRange(lines.Select(l => l.When == null ? l with { When = DateTime.Now } : l));
+            undigested += lines.Length;
+            if (talk.Count > MostLines)
+            {
+                PutAway(talk.Take(talk.Count - MostLines).ToList());
+                talk.RemoveRange(0, talk.Count - MostLines);
+            }
             Save();
         }
     }
 
-    public void Note(string note)
+    public void Note(string note, int matters = 2)
     {
         lock (gate)
         {
             if (note.Length > 200) note = note[..200];
             if (note.Length < 3 || notes.Contains(note, StringComparer.OrdinalIgnoreCase)) return;
+            // Nearly the same as one she has: the new one takes its place, instead of keeping both.
+            notes.RemoveAll(n => Recall.Alike(n, note));
             notes.Add(note);
+            weights[note] = new Weight(Math.Clamp(matters, 1, 3), DateTime.Now);
             if (notes.Count > MostNotes) notes.RemoveAt(0);
+            foreach (var gone in weights.Keys.Except(notes).ToList()) weights.Remove(gone);
             Save();
         }
     }
@@ -76,9 +110,13 @@ public sealed class Memory
         {
             Wipes++;
             notes.Clear();
+            weights.Clear();
             talk.Clear();
+            old.Clear();
+            diary.Clear();
+            undigested = 0;
             Save();
-            try { if (path.Length > 0) File.Delete(path + ".broken"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { if (path.Length > 0) { File.Delete(path + ".broken"); File.Delete(OldPath); } } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -98,6 +136,84 @@ public sealed class Memory
         }
     }
 
+    private void LoadOld()
+    {
+        if (!File.Exists(OldPath)) return;
+        foreach (var line in File.ReadLines(OldPath))
+            try { if (JsonSerializer.Deserialize<Line>(line) is { Text.Length: > 0 } l) old.Add(l); }
+            catch (JsonException) { }
+        if (old.Count > MostOld) old.RemoveRange(0, old.Count - MostOld);
+    }
+
+    private void PutAway(List<Line> lines)
+    {
+        old.AddRange(lines);
+        if (old.Count > MostOld) old.RemoveRange(0, old.Count - MostOld);
+        if (path.Length == 0) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.AppendAllLines(OldPath, lines.Select(l => JsonSerializer.Serialize(l)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Problem = e.Message; }
+    }
+
+    /// <summary>The latest pages of her diary, oldest first.</summary>
+    public Page[] Pages(int count) { lock (gate) return [.. diary.TakeLast(count)]; }
+
+    /// <summary>What hasn't been written about in her diary yet, once there's enough of it. Leaves out the last few lines, since that talk may still be going.</summary>
+    public Line[]? ToDigest(int enough = 40, int leave = 6)
+    {
+        lock (gate)
+        {
+            if (undigested < enough + leave) return null;
+            // The oldest first, a stretch at a time, however far behind she is.
+            var missing = Math.Min(undigested, old.Count + talk.Count);
+            undigested = missing;
+            var from = old.Count + talk.Count - missing;
+            return [.. old.Skip(from).Concat(talk.Skip(Math.Max(0, from - old.Count))).Take(Math.Min(60, missing - leave))];
+        }
+    }
+
+    public void Digested(string text, int lines, DateTime? when = null)
+    {
+        lock (gate)
+        {
+            undigested = Math.Max(0, undigested - lines);
+            if (text.Length > 600) text = text[..600];
+            if (text.Length > 0) diary.Add(new Page(when ?? DateTime.Now, text));
+            if (diary.Count > MostPages) diary.RemoveAt(0);
+            Save();
+        }
+    }
+
+    /// <summary>The notes that matter right now. She keeps all of them, but nobody has everything they know on their mind at once.</summary>
+    /// <param name="about">What's being said, who's there and where they are.</param>
+    public string[] NotesFor(string about, int most = 32)
+    {
+        lock (gate)
+        {
+            // What comes up again sticks better, like with anyone: a passing thing that's talked about isn't so passing.
+            foreach (var note in notes)
+                if (weights.GetValueOrDefault(note) is { Matters: 1 } w && (DateTime.Now - w.When).TotalHours > 6 && Recall.Touches(note, about)) weights[note] = new Weight(2, DateTime.Now);
+            return Recall.Pick(notes, about, most, n => weights.GetValueOrDefault(n));
+        }
+    }
+
+    /// <summary>"That's important": the latest note goes to the top.</summary>
+    public void Matters() { lock (gate) { if (notes.Count == 0) return; weights[notes[^1]] = new Weight(3, DateTime.Now); Save(); } }
+
+    /// <summary>What was said or written down long ago that has to do with this.</summary>
+    /// <param name="recent">How many of the last lines she sees anyway.</param>
+    public List<string> About(string message, int recent, int pages)
+    {
+        lock (gate)
+        {
+            var before = old.Concat(talk.SkipLast(Math.Min(recent, talk.Count))).ToList();
+            return Recall.Find(message, before, [.. diary.SkipLast(Math.Min(pages, diary.Count))]);
+        }
+    }
+
     private void Save()
     {
         if (path.Length == 0) return;
@@ -105,7 +221,7 @@ public sealed class Memory
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // Written next to it and swapped in, so a crash can't leave half a file.
-            File.WriteAllText(path + ".new", JsonSerializer.Serialize(new Saved(notes, talk)));
+            File.WriteAllText(path + ".new", JsonSerializer.Serialize(new Saved(notes, talk, diary, undigested, weights)));
             File.Move(path + ".new", path, true);
             Problem = string.Empty;
         }
