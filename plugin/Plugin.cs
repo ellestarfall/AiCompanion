@@ -53,6 +53,8 @@ public sealed class Config : IPluginConfiguration
     public int Version { get; set; } = 2;
     public string Name = "Companion";
     /// <summary>What you called the outfit she last changed into, and which clothes those are.</summary>
+    /// <summary>She was told to talk out loud, in say chat, until told otherwise.</summary>
+    public bool Aloud;
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -114,7 +116,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.30.1";
+    private const string Version = "0.31.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -236,6 +238,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         partyRows = new PartyRows(Lifecycle, GameGui, Log, Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "party-log.txt"));
         friends.OnTouch = TouchedByFriend;
         friends.OnSay = (name, line) => Show(XivChatType.Party, name, line);
+        friends.OnAloud = Aloud;
         friends.OnParty = (name, there) => Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{name} {(there ? "joins" : "leaves")} the party." });
         sight = new Sight(Data);
         voices = new Voices(Data, Interop);
@@ -584,7 +587,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Your own line that was put in the chat from here. It isn't new when it comes by.
     private (string Text, long At) ownLine;
     // Where her next answer goes: wherever you last talked to her.
-    private bool answerInParty;
+    private Channel answerIn;
+    private enum Channel { Tell, Party, Say }
+    private bool answerInParty => answerIn == Channel.Party;
     // Something you want said in the party that she's still thinking about.
     private Errand? errand;
     private List<(string Name, uint World)> party = [];
@@ -648,15 +653,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Say(string line, float after, bool exact = false)
     {
         var inParty = answerInParty && config.InParty;
+        var loud = answerIn == Channel.Say;
         soon.Add((after, () =>
         {
             // Her ready-made lines too, but names of people keep their capitals.
             var typed = !exact && line.Length > 0 && char.IsUpper(line[0]) && !People().Any(p => line.StartsWith(p.Name.TextValue.Split(' ')[0])) ? Persona.Casual(line) : line;
-            ChatLog($"{DateTime.Now:HH:mm:ss} HER{(inParty ? " (party)" : string.Empty)}: {typed}\n");
+            ChatLog($"{DateTime.Now:HH:mm:ss} HER{(inParty ? " (party)" : loud ? " (say)" : string.Empty)}: {typed}\n");
             if (inParty)
             {
                 Show(XivChatType.Party, spawnedName, typed);
                 friends.SayInParty(typed);
+                return;
+            }
+            if (loud)
+            {
+                Aloud(spawnedName, typed, actor);
+                friends.SayAloud(typed);
                 return;
             }
             Show(XivChatType.TellIncoming, spawnedName, typed);
@@ -664,11 +676,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }));
     }
 
+    private bool bubbleBroken;
+
+    /// <summary>A line in say chat and a bubble over her head, both only on this screen. The game never sends it anywhere.</summary>
+    private void Aloud(string name, string line, CompanionActor who)
+    {
+        Show(XivChatType.Say, name, line);
+        if (bubbleBroken) return;
+        try { if (!who.Bubble(line)) ChatLog("   no bubble: she can't have one right now\n"); }
+        catch (Exception e) { bubbleBroken = true; Log.Warning(e, "Bubbles don't work."); }
+    }
+
     /// <summary>You sent her a tell. She reads it, types something back, and then does what you asked.</summary>
     /// <param name="show">Whether your line still needs to be put in the chat log.</param>
     private void Hear(string message, bool show, bool inParty = false)
     {
-        answerInParty = inParty;
+        answerIn = inParty ? Channel.Party : config.Aloud ? Channel.Say : Channel.Tell;
         errand = null;
         if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
         if (!wanted)
@@ -692,11 +715,23 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Respond(new Answer(learned), 0);
             return;
         }
+        if (!inParty && Errand.Voice(message) is { } aloud)
+        {
+            config.Aloud = aloud;
+            PluginInterface.SavePluginConfig(config);
+            answerIn = aloud ? Channel.Say : Channel.Tell;
+            var reply = aloud ? "can u hear me now" : "back to whispering then";
+            memory.Add(new Memory.Line(false, message));
+            brain.Said(reply, aloud ? "They told you to talk out loud in say chat from now on, so you do." : "They told you to go back to private messages, so you do.");
+            ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   talks {(aloud ? "out loud" : "in tells")} from now on\n");
+            Respond(new Answer(reply), 0);
+            return;
+        }
         if (Errand.In(message) is { } wants)
         {
             var before = memory.Recent(6).LastOrDefault(l => !l.Hers)?.Text;
             var exact = wants.Again ? (before != null ? Errand.Quoted(before) : null) ?? brain.LastSaid : wants.Line;
-            if (!config.InParty)
+            if (!config.InParty && !wants.Loud)
             {
                 Keep(message, "i'm not in the party, invite me first");
                 Respond(new Answer("i'm not in the party, invite me first"), 0);
@@ -705,11 +740,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (wants.Only && exact != null)
             {
                 memory.Add(new Memory.Line(false, message));
-                brain.Said(exact, "They told you to say exactly this in party chat, so you did.");
-                ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   passed on to the party\n");
-                answerInParty = true;
+                brain.Said(exact, wants.Loud ? "They told you to say exactly this out loud, so you did." : "They told you to say exactly this in party chat, so you did.");
+                ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   {(wants.Loud ? "said out loud" : "passed on to the party")}\n");
+                var usual = answerIn;
+                answerIn = wants.Loud ? Channel.Say : Channel.Party;
                 Say(exact, 1f + MathF.Min(2.2f, exact.Length * 0.035f), true);
-                answerInParty = inParty;
+                answerIn = usual;
                 return;
             }
             errand = wants with { Line = exact };
@@ -1048,7 +1084,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         asking = message;
         var turn = ++asked;
         // Where this answer belongs, even if you say something somewhere else before it's there.
-        var (task, place) = (errand, answerInParty);
+        var (task, place) = (errand, answerIn);
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
@@ -1156,16 +1192,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     }
                 }
                 // Only what you wanted said there goes to the party.
-                var pass = task != null && thought.Say != null && config.InParty;
-                var latest = answerInParty;
-                answerInParty = pass || place;
+                var pass = task is { } job && thought.Say != null && (job.Loud || config.InParty);
+                var latest = answerIn;
+                answerIn = !pass ? place : task!.Value.Loud ? Channel.Say : Channel.Party;
                 if (pass && task!.Value.Line is { } words)
                 {
                     Say(words, 1.5f, true);
                     answer = answer with { Line = string.Empty };
                 }
                 Respond(answer, (float)(DateTime.UtcNow - started).TotalSeconds);
-                answerInParty = latest;
+                answerIn = latest;
                 if (errand == task) errand = null;
             }
             if (unread.Count > 0 && wanted) Think(); else unread.Clear();
@@ -1182,8 +1218,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var called = config.Outfit.Length > 0 && worn != null && Pieces(worn) == config.OutfitPieces ? $" That's the outfit they call \"{config.Outfit}\", so call it that. The names of its pieces may be wrong." : string.Empty;
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
         if (config.InParty) doing += ", in a party with them";
-        if (errand != null && config.InParty) doing += ". They want you to say something in party chat, and you can: this time \"say\" goes there instead of to them. So write exactly the line everyone there should read, to whoever it's meant for, and don't mention party chat or that you were told to";
+        if (errand is { Loud: true }) doing += ". They want you to say something out loud, in say chat, and you can: this time \"say\" is what everyone around hears. So write exactly that line, to whoever it's meant for, and don't mention say chat or that you were told to";
+        else if (errand != null && config.InParty) doing += ". They want you to say something in party chat, and you can: this time \"say\" goes there instead of to them. So write exactly the line everyone there should read, to whoever it's meant for, and don't mention party chat or that you were told to";
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
+        else if (answerIn == Channel.Say) doing += ", and you're talking out loud, so people around can hear you";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
         return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}";
     }

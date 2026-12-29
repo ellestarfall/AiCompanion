@@ -275,6 +275,17 @@ internal sealed unsafe class CompanionActor
         return true;
     }
 
+    /// <summary>A speech bubble over her head, only on this screen. For as long as it takes to read.</summary>
+    /// <returns>Whether she could have one.</returns>
+    public bool Bubble(string line)
+    {
+        var chara = Get();
+        // Every character looks after its own bubble. If this isn't hers, something's different from what's known here.
+        if (chara == null || !Drawn || chara->YellBalloon.Character != chara) return false;
+        chara->YellBalloon.OpenBalloon(line, Math.Clamp(2.5f + line.Length * 0.06f, 3f, 12f), false, 0f, false, false, true, 25);
+        return true;
+    }
+
     /// <summary>
     /// Where someone's hips are compared to the spot the game says they're at: how far forward, and how far up.
     /// Read from the skeleton as it's drawn, so it fits any race, height or body mod. Null if it can't be read right now.

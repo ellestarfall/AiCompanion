@@ -205,6 +205,12 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     /// <summary>One joined the party you're in, or left it.</summary>
     public Action<string, bool>? OnParty;
 
+    /// <summary>A friend's companion says something out loud: her name, the line, and who she is.</summary>
+    public Action<string, string, CompanionActor>? OnAloud;
+
+    /// <summary>For friends who are near enough to see her.</summary>
+    public void SayAloud(string line) => sync?.Send(new SyncMessage(Id: id, Aloud: line));
+
     public void SayInParty(string line) => sync?.Send(new SyncMessage(Id: id, Say: line));
 
     /// <summary>What yours is listed as.</summary>
@@ -302,6 +308,10 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         else if (m is { Say: { Length: > 0 and < 600 } line, Id: { } speaker })
         {
             if (friends.TryGetValue(speaker, out var f) && f.InParty) OnSay?.Invoke(f.State.Name, System.Text.RegularExpressions.Regex.Replace(line, @"[\p{C}\uE000-\uF8FF]+", " ").Trim());
+        }
+        else if (m is { Aloud: { Length: > 0 and < 600 } loud, Id: { } who2 })
+        {
+            if (friends.TryGetValue(who2, out var f) && f.Placed) OnAloud?.Invoke(f.State.Name, System.Text.RegularExpressions.Regex.Replace(loud, @"[\p{C}\uE000-\uF8FF]+", " ").Trim(), f.Actor);
         }
         else if (m.Touch is { } touch)
         {
