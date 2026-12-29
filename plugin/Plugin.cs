@@ -127,7 +127,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.33.0";
+    private const string Version = "0.33.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -2629,37 +2629,41 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (ImGui.Button("Wipe Memory", new Vector2(width, 0))) ImGui.OpenPopup("Wipe her memory?");
             DrawWipe();
 
-            ImGui.SetNextItemWidth(width);
-            ImGui.InputText("Name", ref nameInput, 21);
-            if (ImGui.IsItemDeactivatedAfterEdit() && nameInput != config.Name)
+            // Closed by default, so the window stays small.
+            if (ImGui.CollapsingHeader("Character"))
             {
-                config.Name = nameInput;
-                PluginInterface.SavePluginConfig(config);
-                later.Enqueue(() => { if (present) Remove("Changing name..."); cooldown = 0.5f; });
+                ImGui.SetNextItemWidth(width);
+                ImGui.InputText("Name", ref nameInput, 21);
+                if (ImGui.IsItemDeactivatedAfterEdit() && nameInput != config.Name)
+                {
+                    config.Name = nameInput;
+                    PluginInterface.SavePluginConfig(config);
+                    later.Enqueue(() => { if (present) Remove("Changing name..."); cooldown = 0.5f; });
+                }
+                if (present && ImGui.IsItemHovered()) ImGui.SetTooltip($"Listed as {spawnedName} in Glamourer and Penumbra");
+
+                ImGui.SetNextItemWidth(width);
+                DrawVoices();
+
+                ImGui.SetNextItemWidth(width);
+                DrawJobs();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("What she's listed as in the party");
+
+                ImGui.SetNextItemWidth(width);
+                ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
+                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
+
+                ImGui.SetNextItemWidth(width);
+                ImGui.SliderInt("Maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
+                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
+
+                if (ImGui.Checkbox("Does her own thing", ref config.Lively)) PluginInterface.SavePluginConfig(config);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Looks at you and at people, and takes a little walk now and then");
+                if (ImGui.Checkbox("Writes to you first", ref config.WritesFirst)) PluginInterface.SavePluginConfig(config);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("After one to three hours without hearing from you");
             }
-            if (present && ImGui.IsItemHovered()) ImGui.SetTooltip($"Listed as {spawnedName} in Glamourer and Penumbra");
-
-            ImGui.SetNextItemWidth(width);
-            DrawVoices();
-
-            ImGui.SetNextItemWidth(width);
-            DrawJobs();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("What she's listed as in the party");
-
-            ImGui.SetNextItemWidth(width);
-            ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
-            if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
-
-            ImGui.SetNextItemWidth(width);
-            ImGui.SliderInt("Talk", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
-            if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
-
-            if (ImGui.Checkbox("Does her own thing", ref config.Lively)) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Looks at you and at people, and takes a little walk now and then");
-            if (ImGui.Checkbox("Writes to you first", ref config.WritesFirst)) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("After one to three hours without hearing from you");
 
             // Open for someone who has no key yet, so it's easy to find.
             if (ImGui.CollapsingHeader("AI Keys", keys.Any ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
