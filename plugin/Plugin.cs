@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.36.1";
+    private const string Version = "0.36.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1591,22 +1591,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if ((lookAtDancers -= dt) > 0) return;
         lookAtDancers = 0.25f;
-        var yours = fighting ? null : YourDance(you);
-        var (friendsDancing, othersDancing) = (0, 0);
-        if (!fighting)
-            foreach (var o in Objects)
-                if (o.ObjectKind == ObjectKind.Pc && o.ObjectIndex < 200 && o.Address != player.Address && Vector3.Distance(o.Position, player.Position) < 10f && reactions.DanceOf((Character*)o.Address) is { } theirs)
-                {
-                    if (party.Any(m => m.Name == o.Name.TextValue)) friendsDancing++; else othersDancing++;
-                    if (yours == null) theirDance = theirs;
-                }
+        // Only you count. Others dancing around you is no reason: you may just be standing there.
+        var yours = fighting || player is ICharacter { OnlineStatus.RowId: 17 } ? null : YourDance(you);
         dancePending = MathF.Max(0, dancePending - 0.25f);
         if (reactions.Held != null) dancePending = 0;
-        // You standing around with them counts, walking past doesn't.
         var sits = follower.Seated || follower.UsingSeat || follower.Wandering;
-        switch (dancing.Update(yours != null, friendsDancing, othersDancing, idle && !sits && near < 25f && (yours != null || follower.PlayerSettled), reactions.Held != null || dancePending > 0 && !(todo.Count == 0 && whenBack == null && !playSoon && !respawn && dancePending < 12f), 0.25f))
+        switch (dancing.Update(yours != null, 0, 0, idle && !sits && near < 25f, reactions.Held != null || dancePending > 0 && !(todo.Count == 0 && whenBack == null && !playSoon && !respawn && dancePending < 12f), 0.25f))
         {
-            case DanceFloor.Step.Join: StartDancing(yours ?? theirDance, near); break;
+            case DanceFloor.Step.Join: StartDancing(yours, near); break;
             case DanceFloor.Step.Stop when reactions.Held is { } dance && (reactions.IsDance(dance.Name) || Mods.Alike(dance.Name, lastDance)): reactions.Release(); break;
         }
     }
@@ -1675,8 +1667,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     private void Glance(ulong at, float seconds) => (aim, glanceAt, glance) = (at, at, seconds);
-
-    private string? theirDance;
 
     // The dance emote you did last, whether it's really a dance, and the mod that says so. Asked again now and then, since mods get switched.
     private (string Emote, bool Real, string Mod, long Until) dancedAs = (string.Empty, false, string.Empty, 0);
