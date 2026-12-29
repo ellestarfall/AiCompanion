@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Text.RegularExpressions;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Textures;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Arrays;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace AiCompanion;
 
@@ -14,10 +19,10 @@ namespace AiCompanion;
 /// <param name="Job">For the icon in front of her name.</param>
 internal readonly record struct Pretend(string Name, uint Health, uint Job, nint Address);
 
-internal static unsafe class Party
+internal static class PartyPeople
 {
     /// <summary>The real people in your party, you included if there's more than you.</summary>
-    public static List<(string Name, uint World)> Members(IPartyList list)
+    public static unsafe List<(string Name, uint World)> Members(IPartyList list)
     {
         var found = new List<(string, uint)>();
         foreach (var m in list)
@@ -34,75 +39,208 @@ internal static unsafe class Party
         }
         return found;
     }
+}
 
-    /// <summary>Draws them right below the game's own party list. That list itself is only looked at.</summary>
-    /// <returns>The one that was clicked, or zero.</returns>
-    public static nint Draw(IGameGui gui, ITextureProvider textures, IReadOnlyList<Pretend> who)
+/// <summary>
+/// Gives them a row in the game's own party list, on this screen only. While the list redraws itself, it's handed one or
+/// more extra rows, and right after that everything it was given is put back. So nothing else in the game ever sees them.
+/// </summary>
+internal sealed unsafe class PartyRows : IDisposable
+{
+    private const string Addon = "_PartyList";
+    private const int Most = 8, RowInts = 43, AllInts = 746, AllStrings = 397, MemberStrings = 23, FirstString = 6;
+    // Not anyone's number, so the game never takes her for a person.
+    private const uint MadeUp = 0x0FE0_A1C0;
+
+    private readonly IAddonLifecycle lifecycle;
+    private readonly IGameGui gui;
+    private readonly IPluginLog log;
+    private readonly string notes;
+    private bool noted;
+    private readonly int[] ints = new int[AllInts];
+    private readonly nint[] texts = new nint[AllStrings];
+    // The game may hold on to these a little longer, so they're never given back. It's only a few hundred bytes.
+    private readonly byte*[] ours = new byte*[Most * 2];
+    private bool patched, broken;
+    private int first, shown;
+    private string last = string.Empty;
+
+    public IReadOnlyList<Pretend> Who = [];
+    /// <summary>Who you're targeting, so her row lights up like anyone's.</summary>
+    public nint Target;
+    /// <summary>Your own name and job, to tell what your row looks like.</summary>
+    public (string Name, uint Job) You;
+
+    public PartyRows(IAddonLifecycle lifecycle, IGameGui gui, IPluginLog log, string notes)
     {
-        var addon = (AddonPartyList*)gui.GetAddonByName("_PartyList").Address;
-        if (who.Count == 0 || addon == null || addon->RootNode == null) return 0;
-        var scale = addon->Scale;
-        var row = MathF.Max(30f, addon->RowHeight > 0 ? addon->RowHeight : 40f) * scale;
-        var at = new Vector2(addon->X + 14f * scale, addon->Y + 24f * scale);
-        var shown = addon->IsVisible && addon->RootNode->IsVisible();
-        if (shown)
+        (this.lifecycle, this.gui, this.log, this.notes) = (lifecycle, gui, log, notes);
+        lifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, Addon, Before);
+        lifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, Addon, After);
+    }
+
+    private void Before(AddonEvent type, AddonArgs args)
+    {
+        if (broken || patched) return;
+        shown = 0;
+        if (Who.Count == 0) return;
+        try
         {
-            // Below the last one that's really there, whether that's a person, a pet or a chocobo.
-            var low = 0f;
-            for (var i = 0; i < 8; i++)
-            {
-                Lower(addon->PartyMembers[i]);
-                Lower(addon->TrustMembers[i]);
-            }
-            Lower(addon->Chocobo);
-            Lower(addon->Pet);
-            if (low > 0) at.Y = low;
+            var numbers = PartyListNumberArray.Instance();
+            var strings = PartyListStringArray.Instance();
+            if (numbers == null || strings == null) return;
+            var all = (int*)numbers;
+            var allTexts = (nint*)strings;
+            var count = numbers->PartyListCount;
+            // You're always in the first row. Without that there's nothing to go by.
+            if (count is < 1 or >= Most) return;
+            for (var i = 0; i < AllInts; i++) ints[i] = all[i];
+            for (var i = 0; i < AllStrings; i++) texts[i] = allTexts[i];
+            patched = true;
 
-            void Lower(in AddonPartyList.PartyListMemberStruct m)
+            var extra = Math.Min(Who.Count, Most - count);
+            var under = numbers->PartyMembers[count - 1].DisplayRow;
+            var yours = Marshal.PtrToStringUTF8(texts[FirstString + 1]) ?? string.Empty;
+            // Trusts, chocobos and pets move down to make room.
+            for (var i = 0; i < 7; i++) if (i < numbers->TrustCount) Down(ref numbers->TrustMembers[i]);
+            for (var i = 0; i < 2; i++) if (i < numbers->ChocoboCount + numbers->PetCount) Down(ref numbers->Pets[i]);
+            for (var i = 0; i < extra; i++)
             {
-                if (m.PartyMemberComponent == null || m.PartyMemberComponent->OwnerNode == null) return;
-                var node = &m.PartyMemberComponent->OwnerNode->AtkResNode;
-                if (node->IsVisible() && node->ScreenY + row > low) (low, at.X) = (node->ScreenY + row, node->ScreenX);
+                var row = count + i;
+                var who = Who[i];
+                // Starts out like your own row, and then it's made hers.
+                for (var n = 0; n < RowInts; n++) all[8 + row * RowInts + n] = ints[8 + n];
+                ref var her = ref numbers->PartyMembers[row];
+                her.Level = 1;
+                if (You.Job > 0 && who.Job > 0) her.ClassIconId = her.ClassIconId - (int)You.Job + (int)who.Job;
+                her.CurrentHealth = her.MaxHealth = (int)who.Health;
+                her.CurrentMana = her.MaxMana = 10000;
+                her.ShieldsPercentage = her.EnmityPercent = her.EnmityLevel = her.StatusCount = 0;
+                her.CastTime = -1;
+                her.CastId = 0;
+                her.EntityId = MadeUp + (uint)i;
+                her.Targetable = true;
+                her.DisplayRow = under + 1 + i;
+                if (Target != 0 && Target == who.Address) numbers->TargetedEntityId = her.EntityId;
+
+                var text = FirstString + row * MemberStrings;
+                for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = 0;
+                var empty = Text(i * 2, string.Empty);
+                for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = empty;
+                allTexts[text] = Text(i * 2, PartyNames.Slot(row + 1));
+                allTexts[text + 1] = Text(i * 2 + 1, PartyNames.Row(yours, who.Name));
             }
+            numbers->PartyListCount = count + extra;
+            numbers->PartyHasMembers = true;
+            numbers->HideWhenInSoloParty = false;
+            (first, shown) = (count, extra);
+            if (!noted)
+            {
+                // Once, for working out why it looks wrong if it does. Only your own row, and only on this PC.
+                noted = true;
+                var row = string.Join(' ', Enumerable.Range(0, RowInts).Select(n => ints[8 + n]));
+                var mark = Marshal.PtrToStringUTF8(texts[FirstString]) ?? string.Empty;
+                static string Codes(string t) => string.Concat(t.Select(c => c is >= ' ' and < (char)127 ? c.ToString() : $"<{(int)c:X}>"));
+                System.IO.File.WriteAllText(notes, $"rows {count}, extra {extra}, trusts {ints[352]}, chocobo {ints[740]}, pet {ints[741]}, shown at {string.Join(',', Enumerable.Range(0, count).Select(n => ints[8 + n * RowInts + 42]))}\nyour row: {row}\nmark {Codes(mark)}, name {Codes(yours)}\nhers: {Codes(PartyNames.Row(yours, Who[0].Name))}, job {You.Job} -> {Who[0].Job}\n");
+            }
+
+            void Down(ref PartyListNumberArray.PartyListMemberNumberArray m) { if (m.DisplayRow > under) m.DisplayRow += extra; }
         }
+        catch (Exception e) { Fail(e); }
+    }
 
-        nint clicked = 0;
-        ImGui.SetNextWindowPos(ImGui.GetMainViewport().Pos + at);
-        ImGui.SetNextWindowSize(new Vector2(260f * scale, row * who.Count + 4f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, Vector2.One);
-        if (ImGui.Begin("##aiCompanionParty", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoBringToFrontOnFocus))
+    private nint Text(int slot, string text)
+    {
+        const int size = 200;
+        if (ours[slot] == null) ours[slot] = (byte*)NativeMemory.AllocZeroed(size);
+        var into = new Span<byte>(ours[slot], size);
+        into.Clear();
+        Encoding.UTF8.GetBytes(text.Length > 60 ? text[..60] : text, into[..(size - 1)]);
+        return (nint)ours[slot];
+    }
+
+    private void After(AddonEvent type, AddonArgs args) => PutBack();
+
+    private void PutBack()
+    {
+        if (!patched) return;
+        patched = false;
+        var numbers = (int*)PartyListNumberArray.Instance();
+        var strings = (nint*)PartyListStringArray.Instance();
+        if (numbers == null || strings == null) return;
+        for (var i = 0; i < AllInts; i++) numbers[i] = ints[i];
+        for (var i = 0; i < AllStrings; i++) strings[i] = texts[i];
+    }
+
+    private void Fail(Exception e)
+    {
+        broken = true;
+        shown = 0;
+        PutBack();
+        log.Error(e, "Couldn't show her in the party list.");
+    }
+
+    /// <summary>Has the list redraw itself when something about her row changed. The game does that itself for everyone else.</summary>
+    public void Refresh()
+    {
+        if (broken) return;
+        var now = string.Join('|', Who.Select(w => $"{w.Name} {w.Health} {w.Job} {w.Address == Target && Target != 0}"));
+        if (now == last) return;
+        var addon = (AddonPartyList*)gui.GetAddonByName(Addon).Address;
+        if (addon == null || !addon->IsReady) return;
+        last = now;
+        Redraw(addon);
+    }
+
+    private static void Redraw(AddonPartyList* addon)
+    {
+        var stage = AtkStage.Instance();
+        if (stage == null) return;
+        addon->OnRequestedUpdate(stage->GetNumberArrayData(), stage->GetStringArrayData());
+    }
+
+    /// <summary>
+    /// The game would look for a real person behind the row that's clicked, and there isn't one. So clicks on hers are caught here.
+    /// </summary>
+    /// <returns>Whose row was clicked, and whether with the right button.</returns>
+    public (nint Who, bool Menu)? Clicks()
+    {
+        if (broken || shown == 0) return null;
+        var addon = (AddonPartyList*)gui.GetAddonByName(Addon).Address;
+        if (addon == null || !addon->IsVisible || addon->RootNode == null) return null;
+        (nint, bool)? found = null;
+        for (var i = 0; i < shown && i < Who.Count; i++)
         {
-            var draw = ImGui.GetWindowDrawList();
-            var origin = ImGui.GetWindowPos();
-            var size = ImGui.GetFontSize() * Math.Clamp(scale, 0.7f, 1.6f);
-            for (var i = 0; i < who.Count; i++)
+            var part = addon->PartyMembers[first + i].PartyMemberComponent;
+            if (part == null || part->OwnerNode == null) continue;
+            var node = &part->OwnerNode->AtkResNode;
+            if (!node->IsVisible()) continue;
+            ImGui.SetNextWindowPos(ImGui.GetMainViewport().Pos + new Vector2(node->ScreenX, node->ScreenY));
+            ImGui.SetNextWindowSize(new Vector2(node->Width, node->Height) * addon->Scale);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, Vector2.One);
+            if (ImGui.Begin($"##aiCompanionRow{i}", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoBringToFrontOnFocus))
             {
-                var p = origin + new Vector2(0, i * row);
-                ImGui.SetCursorPos(new Vector2(0, i * row));
-                if (ImGui.InvisibleButton($"##{i}", new Vector2(250f * scale, row - 2f))) clicked = who[i].Address;
-                if (ImGui.IsItemHovered()) draw.AddRectFilled(p, p + new Vector2(250f * scale, row - 2f), 0x22FFFFFF, 4f);
-                var icon = 30f * scale;
-                if (who[i].Job is > 0 and < 50 && textures.GetFromGameIcon(new GameIconLookup(62100 + who[i].Job)).GetWrapOrDefault() is { } picture)
-                    draw.AddImage(picture.Handle, p + new Vector2(2f, (row - icon) / 2f), p + new Vector2(2f + icon, (row + icon) / 2f));
-                var x = icon + 10f * scale;
-                Write($"Lv1  {who[i].Name}", p + new Vector2(x, 0), size);
-                // The bar's always full: nothing can hurt her.
-                var bar = p + new Vector2(x, size + 5f * scale);
-                draw.AddRectFilled(bar - Vector2.One, bar + new Vector2(120f * scale, 6f * scale) + Vector2.One, 0xC0000000, 3f);
-                draw.AddRectFilled(bar, bar + new Vector2(120f * scale, 6f * scale), 0xFFB9F0C8, 3f);
-                Write($"{who[i].Health}", bar + new Vector2(126f * scale, -size * 0.4f), size * 0.9f);
+                ImGui.InvisibleButton("##row", new Vector2(MathF.Max(1, node->Width * addon->Scale), MathF.Max(1, node->Height * addon->Scale)));
+                if (ImGui.IsItemHovered() && ImGui.IsMouseReleased(ImGuiMouseButton.Left)) found = (Who[i].Address, false);
+                if (ImGui.IsItemHovered() && ImGui.IsMouseReleased(ImGuiMouseButton.Right)) found = (Who[i].Address, true);
             }
-
-            void Write(string text, Vector2 where, float big)
-            {
-                var font = ImGui.GetFont();
-                foreach (var off in new[] { new Vector2(1, 0), new(-1, 0), new(0, 1), new(0, -1) }) draw.AddText(font, big, where + off, 0xFF5A3A10, text);
-                draw.AddText(font, big, where, 0xFFFFFFFF, text);
-            }
+            ImGui.End();
+            ImGui.PopStyleVar(2);
         }
-        ImGui.End();
-        ImGui.PopStyleVar(2);
-        return clicked;
+        return found;
+    }
+
+    public void Dispose()
+    {
+        Who = [];
+        try
+        {
+            var addon = (AddonPartyList*)gui.GetAddonByName(Addon).Address;
+            // One last time without her, so no row is left behind.
+            if (!broken && addon != null && addon->IsReady) Redraw(addon);
+        }
+        catch (Exception e) { log.Warning(e, "Couldn't clear her row."); }
+        lifecycle.UnregisterListener(Before, After);
+        PutBack();
     }
 }

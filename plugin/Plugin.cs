@@ -102,7 +102,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.1";
+    private const string Version = "0.24.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -117,7 +117,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] private static IDataManager Data { get; set; } = null!;
     [PluginService] private static IChatGui Chat { get; set; } = null!;
     [PluginService] private static IPartyList PartyMembers { get; set; } = null!;
-    [PluginService] private static ITextureProvider Textures { get; set; } = null!;
+    [PluginService] private static IAddonLifecycle Lifecycle { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
 
     // Situations where the companion steps out, then comes back by itself.
@@ -215,6 +215,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (DateTime.UtcNow - last.When < TimeSpan.FromMinutes(30)) back = last;
             config.Last = null;
         }
+        partyRows = new PartyRows(Lifecycle, GameGui, Log, Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "party-log.txt"));
         friends.OnTouch = TouchedByFriend;
         friends.OnSay = (name, line) => Show(XivChatType.Party, name, line);
         friends.OnParty = (name, there) => Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{name} {(there ? "joins" : "leaves")} the party." });
@@ -531,13 +532,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Lines this plugin puts there have a plain name in front, hers or a friend's companion's.
         var from = message.Sender.TextValue;
         if (from == spawnedName) return;
-        if (!from.Contains(you.Name.TextValue)) { partyTalk.OthersSpoke(); return; }
+        if (!from.Contains(you.Name.TextValue)) return;
         var text = message.Message.TextValue;
         if (text == ownLine.Text && Environment.TickCount64 - ownLine.At < 3000) { ownLine = default; return; }
-        later.Enqueue(() => PartyLine(text, false));
+        later.Enqueue(() => PartyLine(text));
     }
 
-    private readonly PartyTalk partyTalk = new();
+    private readonly PartyRows partyRows;
     // Your own line that was put in the chat from here. It isn't new when it comes by.
     private (string Text, long At) ownLine;
     // Where her next answer goes: wherever you last talked to her.
@@ -546,10 +547,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private List<Pretend> pretends = [];
     private float lookParty;
 
-    /// <summary>You said something in the party. She only answers if it's for her.</summary>
-    private void PartyLine(string text, bool alone)
+    /// <summary>You said something in the party. She only answers when you say her name.</summary>
+    private void PartyLine(string text)
     {
-        if (partyTalk.ForHer(text, spawnedName, actor.Address != 0 && Targets.Target?.Address == actor.Address, alone || party.Count < 2, DateTime.Now) is not { } hers) return;
+        if (PartyTalk.ForHer(text, spawnedName) is not { } hers) return;
         Hear(hers, false, true);
     }
 
@@ -571,7 +572,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             ownLine = (said, Environment.TickCount64);
             Show(XivChatType.Party, name, said);
-            PartyLine(said, true);
+            PartyLine(said);
         });
         return true;
     }
@@ -589,10 +590,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void LookAtParty(float dt)
     {
         if ((lookParty -= dt) > 0) return;
-        lookParty = 0.5f;
-        party = Party.Members(PartyMembers);
+        lookParty = 0.2f;
+        party = PartyPeople.Members(PartyMembers);
         pretends = friends.InParty(party);
         if (present && config.InParty) pretends.Insert(0, new Pretend(spawnedName, CompanionActor.HealthOf(spawnedName), actor.Job, actor.Address));
+        partyRows.Who = pretends;
+        partyRows.Target = Targets.Target?.Address ?? 0;
+        if (Objects.LocalPlayer is { } you) partyRows.You = (you.Name.TextValue, you.ClassJob.RowId);
+        partyRows.Refresh();
     }
 
     private void Say(string line, float after)
@@ -606,7 +611,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (inParty)
             {
                 Show(XivChatType.Party, spawnedName, typed);
-                partyTalk.SheSpoke(DateTime.Now);
                 friends.SayInParty(typed);
                 return;
             }
@@ -1680,21 +1684,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (windowOpen) DrawWindow();
     }
 
-    private bool partyBroken;
-
     private void DrawParty()
     {
-        if (pretends.Count == 0 || partyBroken || Objects.LocalPlayer == null || GameGui.GameUiHidden || ClientState.IsGPosing || Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78)) return;
-        try
-        {
-            if (Party.Draw(GameGui, Textures, pretends) is var clicked and not 0)
-                later.Enqueue(() => { if (Objects.FirstOrDefault(o => o.Address == clicked) is { } one) Targets.Target = one; });
-        }
-        catch (Exception e)
-        {
-            partyBroken = true;
-            Log.Error(e, "Couldn't draw her in the party list.");
-        }
+        if (pretends.Count == 0 || Objects.LocalPlayer == null || GameGui.GameUiHidden) return;
+        if (partyRows.Clicks() is not { Who: not 0 } click) return;
+        later.Enqueue(() => { if (Objects.FirstOrDefault(o => o.Address == click.Who) is { } one) Targets.Target = one; });
+        if (click.Menu && click.Who == actor.Address) clicker.OpenMenu = true;
     }
 
     private void DrawMenu()
@@ -1947,6 +1942,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 // Turned off for an update, most likely. She picks up from here when it's back.
                 config.Last = !wanted ? null : present ? Now() : post is { } waits ? new Doing { When = DateTime.UtcNow, Zone = waits.Zone, X = waits.At.X, Y = waits.At.Y, Z = waits.At.Z, Facing = waits.Facing, Stay = stay } : new Doing();
                 PluginInterface.SavePluginConfig(config);
+                partyRows.Dispose();
                 Remove("Unloaded"); friends.Stop();
                 share.Dispose();
             }
