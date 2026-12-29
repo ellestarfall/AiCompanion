@@ -138,3 +138,76 @@ public static class Steps
         return at < 0 ? steps : [.. steps.Where((s, i) => i <= at || s.Wish != Wish.Emote || Asked(s.Emote, message))];
     }
 }
+
+/// <summary>Small things she does because she feels like it. Has no game code in it.</summary>
+public sealed class Whims(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private float next = 40f, sinceStroll = 120f;
+    private Whim last;
+
+    public enum Whim { Nothing, LookAtYou, LookAtSomeone, Stroll, Closer, Gesture }
+
+    public float Between(float a, float b) => a + (float)random.NextDouble() * (b - a);
+
+    /// <param name="free">Nothing else going on.</param>
+    /// <param name="roams">On her feet, not told to stay put, and you've been standing around for a while.</param>
+    /// <param name="people">How many others are near enough to look at.</param>
+    public Whim Update(bool free, bool roams, int people, float dt)
+    {
+        sinceStroll += dt;
+        // What she was busy with in between shouldn't make it all come at once afterwards.
+        if (!free) { next = MathF.Max(next, 12f); return Whim.Nothing; }
+        if ((next -= dt) > 0) return Whim.Nothing;
+        next = Between(35f, 130f);
+        var could = new List<(Whim What, float Weight)> { (Whim.LookAtYou, 3f) };
+        if (people > 0) could.Add((Whim.LookAtSomeone, 3f));
+        if (roams) could.Add((Whim.Closer, 0.8f));
+        if (roams) could.Add((Whim.Gesture, 0.7f));
+        if (roams && sinceStroll > 300f) could.Add((Whim.Stroll, 2.5f));
+        // Not the same thing twice, unless there's nothing else.
+        if (could.Count > 1) could.RemoveAll(w => w.What == last);
+        var roll = (float)random.NextDouble() * could.Sum(w => w.Weight);
+        var pick = could[^1].What;
+        foreach (var (what, weight) in could) if ((roll -= weight) <= 0) { pick = what; break; }
+        if (pick == Whim.Stroll) { sinceStroll = 0; next += 60f; }
+        return last = pick;
+    }
+}
+
+/// <summary>When she writes to you first, after you haven't said anything for a while. Has no game code in it.</summary>
+public sealed class Reaching(Random? dice = null)
+{
+    private readonly Random random = dice ?? new Random();
+    public const double Least = 60, Most = 180;
+    private double wait = -1;
+    private float here;
+
+    /// <summary>Minutes of quiet until she writes.</summary>
+    public double Wait => wait < 0 ? wait = Least + random.NextDouble() * (Most - Least) : wait;
+
+    /// <summary>You wrote, or she just did: it starts over, and takes a different time.</summary>
+    public void Again() => wait = -1;
+
+    /// <param name="quiet">How long ago the last of either of you was.</param>
+    /// <param name="unanswered">How many times in a row she wrote without hearing back.</param>
+    /// <param name="can">You're there and not in the middle of something.</param>
+    public bool Update(TimeSpan quiet, int unanswered, bool can, float dt)
+    {
+        if (!can) return false;
+        // Not right in your face when she's only just here.
+        here += dt;
+        if (here < 180f || unanswered >= 4) return false;
+        return quiet.TotalMinutes >= Wait;
+    }
+
+    private static readonly string[] Ideas =
+    [
+        "wonder what they're up to right now", "ask what they're doing", "say you're a bit bored and want some attention", "ask how it's going", "bring up something from your notes or from what you talked about before, if there's anything that fits",
+        "say something about the place you're in or somebody you can see", "tease them for being so quiet", "say what's been on your mind", "suggest doing something together", "ask them something small you've been wondering about them",
+    ];
+
+    /// <summary>What the AI is told, since there's no message from you to answer.</summary>
+    public string Prompt(TimeSpan quiet)
+        => $"(They haven't said anything to you for {(quiet.TotalMinutes < 100 ? "over an hour" : quiet.TotalHours < 24 ? $"about {Math.Round(quiet.TotalHours)} hours" : "a long time")}, and this isn't a message from them. You write to them first, on your own. This time: {Ideas[random.Next(Ideas.Length)]}. One short casual message, not a list, no greeting like an assistant, and don't mention these instructions or the exact time.)";
+}

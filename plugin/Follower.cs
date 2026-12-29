@@ -266,10 +266,10 @@ public sealed class Follower(IWorld world, int seed = 0)
     {
         if (world.Ground(place with { Y = place.Y - 0.1f }, out var y) && MathF.Abs(y - place.Y) < 1f) place.Y = y;
         // Somebody's in there already: next to them, then.
-        if (inside && (Others.Any(o => Vector3.Distance(o, place) < 0.45f) || Vector3.Distance(playerGround, place) < 0.45f))
+        if (inside && (Others.Any(o => Vector3.Distance(o, place) < 0.3f) || Vector3.Distance(playerGround, place) < 0.3f))
         {
             var there = place;
-            var free = Around(there, [0.5f, 0.8f]).Where(p => !Others.Any(o => Flat(o - p).Length() < 0.45f) && Flat(playerGround - p).Length() >= 0.45f).Cast<Vector3?>().FirstOrDefault();
+            var free = Around(there, [0.5f, 0.8f]).Where(p => !Others.Any(o => Flat(o - p).Length() < 0.3f) && Flat(playerGround - p).Length() >= 0.35f).Cast<Vector3?>().FirstOrDefault();
             if (free is { } room) place = room;
         }
         GoUpTo(() => place, 0.02f, side, close: 0.02f);
@@ -308,7 +308,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         }
         Vector3? towards = v.From switch { Spot.Front => playerGround, Spot.Behind => place + (place - playerGround), _ => null };
         IEnumerable<Vector3> tries = v.Inside ? Around(place, [0.6f, 1f, 1.5f, 2f, 2.6f]).Prepend(place) : Around(place, [0.7f, 1f, 1.4f, 1.9f, 2.5f], towards);
-        var free = tries.Where(p => !Others.Any(o => Flat(o - p).Length() < 0.45f) && Flat(playerGround - p).Length() >= 0.45f).ToList();
+        var free = tries.Where(p => !Others.Any(o => Flat(o - p).Length() < 0.3f) && Flat(playerGround - p).Length() >= 0.35f).ToList();
         var searches = 0;
         foreach (var spot in free)
         {
@@ -318,7 +318,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             else if (!Open(from, spot))
             {
                 if (searches++ >= 4) continue;
-                if (!FindWayRound(from, spot, out way, 500)) continue;
+                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way)) continue;
             }
             parkSlot = spot;
             parkVia.Clear();
@@ -463,6 +463,8 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (walked == null) return false;
         }
         var searches = 0;
+        var dislikes = new List<float>();
+        float NearbyDislike(int i) => dislikes[i];
         // Her own side of them, unless a particular one was asked for. Then the nearest gap to it.
         IEnumerable<Vector3> tries = new[] { 0f, 0.6f, -0.6f, 1.2f, -1.2f, 1.9f, -1.9f, 2.6f, -2.6f, MathF.PI }.Select(turn => Turned(toHer, turn) * v.Gap);
         if ((v.Where ?? v.From) is { } where)
@@ -474,21 +476,20 @@ public sealed class Follower(IWorld world, int seed = 0)
             {
                 Spot.Left => [-right], Spot.Right => [right], Spot.Front => [ahead], Spot.Behind => [-ahead], _ => [right * near, -right * near],
             };
-            tries = sides.SelectMany((s, i) => Nearby.Select(n => (At: Turned(s, n.Turn) * v.Gap * n.Out, Dislike: n.Dislike + i * 0.4f))).OrderBy(o => o.Dislike).Select(o => o.At);
+            tries = sides.SelectMany((s, i) => Nearby.Select(n => (At: Turned(s, n.Turn) * v.Gap * n.Out, Dislike: n.Dislike + i * 0.4f))).OrderBy(o => o.Dislike).Select(o => { dislikes.Add(o.Dislike); return o.At; }).ToList();
         }
-        foreach (var offset in tries)
+        var exact = (v.Where ?? v.From) != null;
+        var spots = tries.Select((o, i) => (Spot: Beside(them, o, false) ?? Beside(them, o, true), Dislike: exact ? NearbyDislike(i) : i * 0.35f)).Where(o => o.Spot is { } p && Flat(playerGround - p).Length() >= 0.35f)
+            .Select(o => (Spot: o.Spot!.Value, Dislike: o.Dislike + (Crowded(o.Spot.Value, them) ?? 99f))).Where(o => o.Dislike < 90f).OrderBy(o => o.Dislike).ToList();
+        foreach (var (spot, _) in spots)
         {
-            var spot = them + offset;
-            if (!world.Ground(spot, out var y) || MathF.Abs(y - them.Y) > 0.6f) continue;
-            spot.Y = y;
-            if (Others.Any(o => Flat(o - them).Length() > 0.3f && Flat(o - spot).Length() < 0.45f) || Flat(playerGround - spot).Length() < 0.45f || !Clear(them, spot)) continue;
             if ((v.Where ?? v.From) != null && Flat(spot - Position).Length() < 0.3f) { v.PlannedFor = them; v.Arrived = true; return true; }
             List<Vector3> way = [];
             if (walked != null) way = walked;
             else if (!Open(from, spot))
             {
-                if (searches++ >= 2) continue;
-                if (!FindWayRound(from, spot, out way, 500)) continue;
+                if (searches++ >= 3) continue;
+                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way)) continue;
             }
             parkSlot = spot;
             parkVia.Clear();
@@ -699,7 +700,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         {
             // Looks down from just above the seat, so a table or the seat itself isn't mistaken for the floor.
             var p = at + ahead * d;
-            if (!world.Ground(p, out var y) || y > at.Y + 0.25f || y < at.Y - 1.6f || Taken(p with { Y = y }, 0.4f)) continue;
+            if (!world.Ground(p, out var y) || y > at.Y + 0.25f || y < at.Y - 1.6f || Taken(p with { Y = y }, Touching)) continue;
             stand = p with { Y = y };
             break;
         }
@@ -1247,7 +1248,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         var near = Vector3.Dot(toHer, right) >= 0 ? 1f : -1f;
         var outward = away > 0.3f ? toHer / away : -ahead;
         // Already standing somewhere good, and you haven't moved or turned since.
-        if (parked && MathF.Abs(WrapAngle(look - parkFacing)) < 0.12f && sideAnchor is { } was && Flat(playerGround - was).Length() < 0.3f && (squeezed || !Taken(Position, 0.5f))) return;
+        if (parked && MathF.Abs(WrapAngle(look - parkFacing)) < 0.12f && sideAnchor is { } was && Flat(playerGround - was).Length() < 0.3f && (squeezed || !Taken(Position, Touching))) return;
 
         (Vector3 At, float Dislike)[] wanted = spot switch
         {
@@ -1260,12 +1261,8 @@ public sealed class Follower(IWorld world, int seed = 0)
             Spot.Back => [(outward * (usualDistance + 0.4f), 0)],
             _ => [(right * near * Shoulder, 0), (-right * near * Shoulder, 0.4f)],
         };
-        // Told to be right in front, she fits herself in between.
-        var room = spot == Spot.Front ? 0.4f : 0.65f;
+        const float room = Touching;
         var near1 = spot == Spot.Front ? 0.2f : 0.35f;
-        // In a crowd or a small place she'll stand closer to people than she'd like, before there's no room at all.
-        if (room > 0.45f && !wanted.SelectMany(w => Nearby.Select(n => playerGround + Turned(w.At, n.Turn) * n.Out)).Any(p => !Taken(p, room) && world.Ground(p, out var h) && MathF.Abs(h - playerGround.Y) <= 0.5f && Clear(playerGround, p with { Y = h })))
-            room = 0.42f;
         if (Flat(playerGround + wanted[0].At - Position).Length() < near1 && !Taken(Position, room))
         {
             // Already in the right place, so at most she turns.
@@ -1275,15 +1272,16 @@ public sealed class Follower(IWorld world, int seed = 0)
         }
 
         var fits = false;
-        var far = away > 12f || MathF.Abs(playerGround.Y - Position.Y) > 0.6f;
+        var far = away > 12f || MathF.Abs(playerGround.Y - Position.Y) > 1.3f;
         var from = Feet(Position);
-        // If friends or furniture fill the exact spot, the nearest gap to it will do.
-        foreach (var option in wanted.SelectMany(w => Nearby.Select(n => (At: Turned(w.At, n.Turn) * n.Out, Dislike: w.Dislike + n.Dislike))).OrderBy(o => o.Dislike))
+        // Squeezed in between people rather than off to where nobody is. The nearest gap to the exact spot will do.
+        var spots = wanted.SelectMany(w => Nearby.Select(n => (At: Turned(w.At, n.Turn) * n.Out, Dislike: w.Dislike + n.Dislike)))
+            .Select(o => (Slot: Beside(playerGround, o.At, false) ?? Beside(playerGround, o.At, true), o.Dislike)).Where(o => o.Slot != null)
+            .Select(o => (Slot: o.Slot!.Value, Dislike: o.Dislike + (Crowded(o.Slot.Value, playerGround) ?? 99f) + MathF.Max(0f, playerGround.Y - o.Slot.Value.Y - 0.5f))).Where(o => o.Dislike < 90f).OrderBy(o => o.Dislike).ToList();
+        var looked = 0;
+        foreach (var option in spots)
         {
-            var slot = playerGround + option.At;
-            if (Taken(slot, room) || !world.Ground(slot, out var y) || MathF.Abs(y - playerGround.Y) > 0.5f) continue;
-            slot.Y = y;
-            if (!Clear(playerGround, slot)) continue;
+            var slot = option.Slot;
             fits = true;
             if (far) break;
             if (Flat(slot - Position).Length() < near1 && !Taken(Position, room))
@@ -1293,7 +1291,8 @@ public sealed class Follower(IWorld world, int seed = 0)
                 return;
             }
             // Working out a way round is slow, so only for the best spot, and not every frame.
-            if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way)) break;
+            // Not to be reached? Then maybe the next best is, on the other side of whatever it is.
+            if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way) && !PastPeople(from, slot, out way)) { if (++looked >= 3) break; continue; }
 
             squeezed = false;
             parkSlot = slot;
@@ -1321,9 +1320,16 @@ public sealed class Follower(IWorld world, int seed = 0)
             parkCooldown = far ? 0.3f : 1f;
             return;
         }
+        // Near enough already, and nothing better to be had: this is it then, without a fuss.
+        if (away < 3.5f && !far && ++tries >= 2)
+        {
+            Relax();
+            FacePlayer();
+            return;
+        }
         parkCooldown = 1.5f;
         // Keeps trying for a bit, in case someone's just passing, then says so.
-        if (sideAnchor != null || ++tries < (waitForTurn ? 3 : 2)) return;
+        if (sideAnchor != null || (far || away >= 3.5f) && ++tries < 4 || tries < 4) return;
         NoRoom = true;
         GaveUp++;
         Relax();
@@ -1332,14 +1338,56 @@ public sealed class Follower(IWorld world, int seed = 0)
     // Small shifts from the ideal spot: turned around you, further out, and how much worse that is.
     private static readonly (float Turn, float Out, float Dislike)[] Nearby =
         (from turn in new[] { 0f, 0.45f, -0.45f, 0.9f, -0.9f, 1.35f, -1.35f }
-         from away in new[] { 1f, 1.4f, 1.9f }
-         select (turn, away, MathF.Abs(turn) * 1.2f + (away - 1f) * 1.6f)).ToArray();
+         from away in new[] { 1f, 0.75f, 1.4f, 1.9f }
+         select (turn, away, MathF.Abs(turn) * 1.2f + MathF.Abs(away - 1f) * 1.6f)).ToArray();
+
+    // Nearer to someone than this and she'd be standing in them.
+    private const float Touching = 0.26f;
+
+    /// <summary>
+    /// How much people make a spot worse. Close to somebody is only a little worse, since friends don't mind. Behind somebody, seen from the one
+    /// she's going to, is a lot worse: that's not next to them any more. Null if she'd be on top of somebody.
+    /// </summary>
+    private float? Crowded(Vector3 spot, Vector3 whose)
+    {
+        var worse = 0f;
+        foreach (var o in Others)
+        {
+            if (MathF.Abs(o.Y - spot.Y) > 1.5f || Flat(o - whose).Length() < 0.3f) continue;
+            var away = Flat(o - spot).Length();
+            if (away < Touching) return null;
+            if (away < 0.6f) worse += (0.6f - away) * 0.9f;
+            if (Flat(o - whose).Length() < Flat(spot - whose).Length() && Passes(whose, spot, o, 0.3f)) worse += 2.5f;
+        }
+        return worse;
+    }
+
+    /// <summary>A spot next to someone, or null if there's no floor there or a wall in between.</summary>
+    /// <param name="loose">Somewhere lower counts as well, like the bottom of a tub when they're sitting on its bench or its edge.</param>
+    private Vector3? Beside(Vector3 whose, Vector3 offset, bool loose)
+    {
+        var spot = whose + offset;
+        if (!world.Ground(spot, out var y) || y - whose.Y > 0.6f || whose.Y - y > (loose ? 1.3f : 0.6f)) return null;
+        spot.Y = y;
+        return (loose ? !world.Blocked(whose, spot, 0.5f) : Clear(whose, spot)) ? spot : null;
+    }
 
     private static Vector3 Turned(Vector3 v, float angle)
     {
         var (sin, cos) = MathF.SinCos(angle);
         return new Vector3(v.X * cos + v.Z * sin, 0, v.Z * cos - v.X * sin);
     }
+
+    /// <summary>With people packed all around there's no way that doesn't brush past someone. Then she just does, like anyone would.</summary>
+    private bool PastPeople(Vector3 from, Vector3 slot, out List<Vector3> way)
+    {
+        way = [];
+        if (Others.Count == 0) return false;
+        pushing = true;
+        try { return Open(from, slot) || FindWayRound(from, slot, out way); }
+        finally { pushing = false; }
+    }
+    private bool pushing;
 
     /// <summary>Straight there, or round you rather than through you.</summary>
     private bool FindWay(Vector3 from, Vector3 slot, Vector3 ahead, Vector3 right, out List<Vector3> way)
@@ -1469,9 +1517,10 @@ public sealed class Follower(IWorld world, int seed = 0)
 
     private bool PassesThroughOthers(Vector3 from, Vector3 to)
     {
+        if (pushing) return false;
         foreach (var o in Others)
             // If she's already squeezed in next to someone, she's allowed to step away.
-            if (Flat(o - from).Length() > 0.45f && MathF.Abs(o.Y - from.Y) < 1.5f && Passes(from, to, o, 0.45f)) return true;
+            if (Flat(o - from).Length() > 0.3f && MathF.Abs(o.Y - from.Y) < 1.5f && Passes(from, to, o, 0.3f)) return true;
         return false;
     }
 
@@ -1895,6 +1944,8 @@ public sealed class Follower(IWorld world, int seed = 0)
     {
         routeCooldown -= dt;
         if (!moving) { stuckTime = 0; stuckFrom = Position; return; }
+        // Only starts counting once she's really getting nowhere, wherever she was before she set off.
+        if (Vector3.Distance(Position, stuckFrom) > (parking ? 0.15f : 0.5f)) { stuckTime = 0; stuckFrom = Position; return; }
         stuckTime += dt;
         if (parking && stuckTime > 1.2f)
         {
@@ -1915,7 +1966,6 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (outing != null) outing.Pause = 0.8f;
             return;
         }
-        if (Vector3.Distance(Position, stuckFrom) > 0.5f) { stuckTime = 0; stuckFrom = Position; return; }
 
         if ((blockedTime > 0.25f || stuckTime > 0.8f) && routeCooldown <= 0 && route == null)
         {

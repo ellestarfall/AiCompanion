@@ -59,6 +59,13 @@ public sealed class Config : IPluginConfiguration
     /// <summary>What you called the outfit she last changed into, and which clothes those are.</summary>
     /// <summary>She was told to talk out loud, in say chat, until told otherwise.</summary>
     public bool Aloud;
+    /// <summary>She looks around, takes little walks and the like by herself.</summary>
+    public bool Lively = true;
+    /// <summary>She writes to you first when you've been quiet for an hour or more.</summary>
+    public bool WritesFirst = true;
+    /// <summary>When either of you last said something, and how often she's written since without hearing back.</summary>
+    public DateTime LastWords;
+    public int Unanswered;
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -120,7 +127,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.32.2";
+    private const string Version = "0.33.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -467,6 +474,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (targeted == looksBack) noticeIn = targeted ? 1f + Chance() * 1.8f : 0.7f + Chance() * 1.3f;
         else if ((noticeIn -= dt) <= 0) looksBack = targeted;
         JoinIn(native, player, dt);
+        OnHerOwn(player, dt);
         var emote = reactions.Update(native, player.Position, targeted, Targets.Target != null && !targeted, follower, dt, out var beckoned);
         if (beckoned && reactions.Held is not { Planted: true })
         {
@@ -543,10 +551,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (follower.NoRoom)
         {
             follower.NoRoom = false;
-            follower.GetUp();
-            var line = talk.NoRoom(spawnedName);
-            brain.Said(line, "You tried to go where they asked, but people or things fill every free spot there.");
-            Say(line, 0.6f);
+            // Once is enough.
+            if (Environment.TickCount64 - complained > 120000)
+            {
+                complained = Environment.TickCount64;
+                var line = talk.NoRoom(spawnedName);
+                brain.Said(line, "You tried to go where they asked, but people or things fill every free spot there.");
+                Say(line, 0.6f);
+            }
         }
         var body = new Body(follower.Position, follower.Rotation, follower.Gait, follower.Playback, follower.InChair);
         if (!actor.Update(body, follower.MindsThem || heldForThem ? Them() : aim != 0 ? Aimed() : looksBack ? &native->GameObject : null, act))
@@ -686,6 +698,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 return;
             }
             Show(XivChatType.TellIncoming, spawnedName, typed);
+            if (herIdea)
+            {
+                herIdea = false;
+                // So you notice. Only you hear it.
+                try { FFXIVClientStructs.FFXIV.Client.UI.UIGlobals.PlayChatSoundEffect(1); } catch (Exception e) { Log.Debug(e, "No sound."); }
+            }
             if (Objects.LocalPlayer is { } player) chat.SheWrote(player.HomeWorld.Value.Name.ExtractText(), (ushort)player.HomeWorld.RowId);
         }));
     }
@@ -707,6 +725,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         answerIn = inParty ? Channel.Party : config.Aloud ? Channel.Say : Channel.Tell;
         errand = null;
+        (config.LastWords, config.Unanswered) = (DateTime.UtcNow, 0);
+        reaching.Again();
+        herIdea = false;
         if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
         if (!wanted)
         {
@@ -1230,6 +1251,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private readonly DanceFloor dancing = new();
     private readonly Support support = new();
+    private readonly Whims whims = new();
+    private readonly Reaching reaching = new();
+    private float glance;
+    private long complained = -1000000;
+    private ulong glanceAt;
+    private bool herIdea;
     private float lookAtDancers, dancePending, cheerFor, cheering;
     private string lastDance = string.Empty;
 
@@ -1296,6 +1323,67 @@ public sealed unsafe class Plugin : IDalamudPlugin
             case DanceFloor.Step.Stop when reactions.Held is { } dance && (reactions.IsDance(dance.Name) || Mods.Alike(dance.Name, lastDance)): reactions.Release(); break;
         }
     }
+
+    /// <summary>What she does just because: looks at you or at people, takes a little walk, and writes to you when you've been quiet for long.</summary>
+    private void OnHerOwn(IGameObject player, float dt)
+    {
+        var occupied = Condition[ConditionFlag.InCombat] || Condition[ConditionFlag.BoundByDuty] || dancing.Joined;
+        if (glanceAt != 0)
+        {
+            // Told to look at someone in the meantime: that counts.
+            if (aim != glanceAt) glanceAt = 0;
+            else if ((glance -= dt) <= 0 || occupied)
+            {
+                aim = glanceAt = 0;
+                if (!follower.Wandering && follower.Standing && reactions.Held == null && posedBy.Length == 0 && Chance() < 0.6f) follower.FacePlayer();
+            }
+        }
+        var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && heldByFriend <= 0 && !reactions.Busy;
+        if (config.Lively)
+        {
+            var onFeet = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0;
+            var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
+            switch (whims.Update(calm && (follower.Still || follower.Wandering), onFeet && !stay && !follower.Wandering && idles.Hold == null && !follower.Parked && follower.PlayerSettled && Vector3.Distance(player.Position, follower.Position) < 8f, near.Count, dt))
+            {
+                case Whims.Whim.LookAtYou:
+                    Glance(player.GameObjectId, whims.Between(4f, 9f));
+                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && Chance() < 0.7f) follower.FacePlayer();
+                    break;
+                case Whims.Whim.LookAtSomeone:
+                    var who = near[Random.Shared.Next(near.Count)];
+                    Glance(who.GameObjectId, whims.Between(5f, 14f));
+                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && Chance() < 0.6f) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
+                    break;
+                case Whims.Whim.Stroll: follower.Wander(false, whims.Between(18f, 45f)); break;
+                case Whims.Whim.Closer: follower.ComeHere(Spot.Beside, false); break;
+                case Whims.Whim.Gesture:
+                    var small = new[] { "happy", "smile", "wave", "chuckle", "stretch", "blow kiss", "look around", "lookout" }.Where(reactions.Knows).ToArray();
+                    if (small.Length == 0) break;
+                    follower.FacePlayer();
+                    reactions.Perform(small[Random.Shared.Next(small.Length)]);
+                    break;
+            }
+        }
+
+        if (config.LastWords == default) config.LastWords = DateTime.UtcNow;
+        var quiet = DateTime.UtcNow - config.LastWords;
+        var there = dressed && !respawn && todo.Count == 0 && !thinking && !occupied && !embraced && player is ICharacter { OnlineStatus.RowId: not 17 } && unread.Count == 0;
+        if (!config.WritesFirst || !keys.Any || !reaching.Update(quiet, config.Unanswered, there, dt)) return;
+        reaching.Again();
+        config.LastWords = DateTime.UtcNow;
+        config.Unanswered++;
+        PluginInterface.SavePluginConfig(config);
+        ChatLog($"{DateTime.Now:HH:mm:ss}   writes first, after {quiet.TotalMinutes:F0} minutes\n");
+        answerIn = Channel.Tell;
+        errand = null;
+        // Only words, no actions, just like when she's touched. If the AI can't be reached she keeps quiet.
+        felt = herIdea = true;
+        unread.Add(reaching.Prompt(quiet));
+        Glance(player.GameObjectId, 8f);
+        Think();
+    }
+
+    private void Glance(ulong at, float seconds) => (aim, glanceAt, glance) = (at, at, seconds);
 
     private string? theirDance;
 
@@ -2567,6 +2655,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.SliderInt("Talk", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
             if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
+
+            if (ImGui.Checkbox("Does her own thing", ref config.Lively)) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Looks at you and at people, and takes a little walk now and then");
+            if (ImGui.Checkbox("Writes to you first", ref config.WritesFirst)) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("After one to three hours without hearing from you");
 
             // Open for someone who has no key yet, so it's easy to find.
             if (ImGui.CollapsingHeader("AI Keys", keys.Any ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
