@@ -95,7 +95,7 @@ public sealed class Talk(int seed = 0)
         return exists(bare) ? bare : null;
     }
 
-    /// <summary>"Stand behind Paige", "go to my friend", "sit next to her": a place by somebody else.</summary>
+    /// <summary>"Stand behind Alice", "go to my friend", "sit next to her": a place by somebody else.</summary>
     private static Answer? BySomeone(string message, IReadOnlyList<string> nearby, string? pointed)
     {
         var m = Regex.Replace(message, @"[^\w\s'-]", " ");
@@ -122,7 +122,7 @@ public sealed class Talk(int seed = 0)
     }
 
     /// <summary>
-    /// "Wave at Paige": the emote, and who it's for out of the people nearby. "At them" means whoever you're targeting.
+    /// "Wave at Alice": the emote, and who it's for out of the people nearby. "At them" means whoever you're targeting.
     /// Who is null when it's clearly meant for someone, but they aren't around.
     /// </summary>
     public static (string Emote, string? Who)? EmoteAt(string message, Func<string, bool> exists, IReadOnlyList<string> nearby, string? target)
@@ -133,7 +133,7 @@ public sealed class Talk(int seed = 0)
     private static (string Emote, string? Who)? EmoteAtFrom(string message, Func<string, bool> exists, IReadOnlyList<string> nearby, string? target)
     {
         var m = Regex.Replace(message, @"[^\w\s'-]", " ");
-        // Longest first, so "Paige Saeka" counts before a different "Paige".
+        // Longest first, so "Alice Smith" counts before a different "Alice".
         foreach (var called in nearby.SelectMany(n => n.Split(' ').Append(n).Select(c => (Name: n, Called: c))).Where(c => c.Called.Length > 1).OrderByDescending(c => c.Called.Length))
         {
             var pattern = $@"(\b(at|to|with|for|on|towards?) )?\b{Regex.Escape(called.Called)}\b";
