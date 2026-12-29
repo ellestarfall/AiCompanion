@@ -74,7 +74,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.22.0";
+    private const string Version = "0.22.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1484,14 +1484,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }), closing.Token));
     }
 
-    /// <summary>Your code to give to friends, a box for theirs, and the ones you've added.</summary>
+    /// <summary>A drop-down with your code to give to friends, a box to add theirs, and the ones you've added.</summary>
     private void DrawSync(float width)
     {
+        var online = config.FriendCodes.Count(friends.Online);
+        if (!ImGui.CollapsingHeader($"Friends{(online > 0 ? $" ({online} online)" : string.Empty)}###Friends")) return;
         if (ImGui.Button($"Your Code: {me.Code}", new Vector2(width, 0))) { ImGui.SetClipboardText(me.Code); syncNote = "Copied"; }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click to copy it, and give it to friends.\nYou see each other's companions once you've both added each other.");
-        ImGui.SetNextItemWidth(width);
-        var entered = ImGui.InputText("Add Friend", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Type a friend's code and press Enter");
+        ImGui.SetNextItemWidth(width - 50 - ImGui.GetStyle().ItemSpacing.X);
+        var entered = ImGui.InputTextWithHint("##friend", "Friend's code", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.SameLine();
+        entered |= ImGui.Button("Add", new Vector2(50, 0));
         if (entered)
         {
             var code = SyncCode.Read(friendInput);
