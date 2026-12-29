@@ -76,7 +76,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.23.1";
+    private const string Version = "0.23.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1601,25 +1601,28 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
 
-            ImGui.SetNextItemWidth(width);
-            DrawKey("Muse Key", ref museInput);
-            if (keys.Muse.Length > 0)
+            // Open for someone who has no key yet, so it's easy to find.
+            if (ImGui.CollapsingHeader("AI Keys", keys.Any ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
             {
                 ImGui.SetNextItemWidth(width);
-                ImGui.SliderFloat("Monthly Limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
-                if (ImGui.IsItemDeactivatedAfterEdit())
+                DrawKey("Muse Key", ref museInput);
+                if (keys.Muse.Length > 0)
                 {
-                    config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
-                    brain.Purse.Limit = config.MuseLimit;
-                    PluginInterface.SavePluginConfig(config);
+                    ImGui.SetNextItemWidth(width);
+                    ImGui.SliderFloat("Monthly Limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
+                    if (ImGui.IsItemDeactivatedAfterEdit())
+                    {
+                        config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
+                        brain.Purse.Limit = config.MuseLimit;
+                        PluginInterface.SavePluginConfig(config);
+                    }
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip($"About ${brain.Purse.Spent:F2} used this month, over {brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
                 }
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"About ${brain.Purse.Spent:F2} used this month, over {brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
+                ImGui.SetNextItemWidth(width);
+                DrawKey("Groq Key", ref groqInput);
+                ImGui.SetNextItemWidth(width);
+                DrawKey("Gemini Key", ref geminiInput);
             }
-            ImGui.SetNextItemWidth(width);
-            DrawKey("Groq Key", ref groqInput);
-            ImGui.SetNextItemWidth(width);
-            DrawKey("Gemini Key", ref geminiInput);
-            ImGui.SetNextItemWidth(width);
             DrawSync(width);
         }
         ImGui.End();
