@@ -64,6 +64,8 @@ public sealed class Config : IPluginConfiguration
     public int Unanswered;
     /// <summary>Who she is, as you wrote it down.</summary>
     public Sheet Self = new();
+    /// <summary>How often she gives you orders on her own, see Orders.Names.</summary>
+    public int Bossy;
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -125,7 +127,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.37.0";
+    private const string Version = "0.38.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -214,7 +216,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.Version < 3) config.HipsForward = 0;
         // Whoever had her before this could be picked is used to her being open about it.
         if (saved is { Version: < 4 }) config.Open = Manners.Most;
-        config.Version = 4;
+        // Asked for by who had her before. For anyone new it's off until they turn it on.
+        if (saved is { Version: < 5 }) config.Bossy = 2;
+        config.Version = 5;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -1565,6 +1569,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private long complained = -1000000;
     private ulong glanceAt;
     private bool herIdea;
+    private readonly Orders orders = new();
     private float lookAtDancers, dancePending, cheerFor, cheering;
     private string lastDance = string.Empty;
 
@@ -1692,17 +1697,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.LastWords == default) config.LastWords = DateTime.UtcNow;
         var quiet = DateTime.UtcNow - config.LastWords;
         var there = dressed && !respawn && todo.Count == 0 && !thinking && !occupied && !embraced && player is ICharacter { OnlineStatus.RowId: not 17 } && unread.Count == 0;
-        if (!keys.Any || !reaching.Update(quiet, config.Unanswered, there, dt)) return;
+        if (!keys.Any) return;
+        var bosses = orders.Update(config.Bossy, quiet, config.Unanswered, there, dt);
+        if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt)) return;
         reaching.Again();
         config.LastWords = DateTime.UtcNow;
         config.Unanswered++;
         PluginInterface.SavePluginConfig(config);
-        ChatLog($"{DateTime.Now:HH:mm:ss}   writes first, after {quiet.TotalMinutes:F0} minutes\n");
+        ChatLog($"{DateTime.Now:HH:mm:ss}   {(bosses ? "gives an order" : "writes first")}, after {quiet.TotalMinutes:F0} minutes\n");
         answerIn = Channel.Tell;
         errand = null;
         // Only words, no actions, just like when she's touched. If the AI can't be reached she keeps quiet.
         felt = herIdea = true;
-        unread.Add(reaching.Prompt(quiet));
+        unread.Add(bosses ? orders.Prompt() : reaching.Prompt(quiet));
         Glance(player.GameObjectId, 8f);
         Think();
     }
@@ -2912,7 +2919,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (ImGui.Begin("Her Mind###AiCompanionMind", ref mindOpen))
         {
             var self = config.Self ??= new();
-            var tall = MathF.Max(50f, (ImGui.GetContentRegionAvail().Y - 5 * ImGui.GetTextLineHeightWithSpacing() - 40f) / 5f);
+            var tall = MathF.Max(50f, (ImGui.GetContentRegionAvail().Y - 5 * ImGui.GetTextLineHeightWithSpacing() - ImGui.GetFrameHeightWithSpacing() - 40f) / 5f);
+            ImGui.SetNextItemWidth(160f);
+            config.Bossy = Math.Clamp(config.Bossy, 0, Orders.Names.Length - 1);
+            if (ImGui.Combo("Gives You Orders", ref config.Bossy, Orders.Names, Orders.Names.Length)) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("How often she messages you on her own to tell you what to do");
             void Part(string label, ref string text, string tip)
             {
                 ImGui.TextUnformatted(label);

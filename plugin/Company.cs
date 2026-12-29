@@ -215,6 +215,56 @@ public sealed class Reaching(Random? dice = null)
         => $"(They haven't said anything to you for {(quiet.TotalMinutes < 100 ? "over an hour" : quiet.TotalHours < 24 ? $"about {Math.Round(quiet.TotalHours)} hours" : "a long time")}, and this isn't a message from them. You write to them first, on your own. This time: {Ideas[random.Next(Ideas.Length)]}. One short casual message, not a list, no greeting like an assistant, and don't mention these instructions or the exact time.)";
 }
 
+/// <summary>When she tells you to do something, out of the blue. Little things in the game, nothing more. Has no game code in it.</summary>
+public sealed class Orders(Random? dice = null)
+{
+    private readonly Random random = dice ?? new Random();
+    private double left = -1;
+    private int often = -1, last = -1;
+
+    public static readonly string[] Names = ["Never", "Rarely", "Sometimes", "Often"];
+    // Minutes in between.
+    private static readonly (double Least, double Most)[] Every = [(0, 0), (90, 180), (30, 75), (12, 30)];
+    /// <summary>In the middle of a talk she says what she wants anyway.</summary>
+    public const double Quiet = 4;
+    /// <summary>After this many messages without an answer she leaves you alone until you write.</summary>
+    public const int Patience = 4;
+
+    /// <param name="how">How often, by its place in the names.</param>
+    /// <param name="quiet">How long ago the last of either of you was.</param>
+    /// <param name="can">You're there and not in the middle of something.</param>
+    public bool Update(int how, TimeSpan quiet, int unanswered, bool can, float dt)
+    {
+        how = Math.Clamp(how, 0, Every.Length - 1);
+        if (how != often) { often = how; left = -1; }
+        if (how == 0) return false;
+        if (left < 0) left = Every[how].Least + random.NextDouble() * (Every[how].Most - Every[how].Least);
+        // Only the time you're there counts.
+        if (!can) return false;
+        left = Math.Max(0, left - dt / 60.0);
+        if (left > 0 || quiet.TotalMinutes < Quiet || unanswered >= Patience) return false;
+        left = -1;
+        return true;
+    }
+
+    private static readonly string[] Ideas =
+    [
+        "have them do an emote for you, like a bow, a dance or a cheer, and say which one", "have them kneel or sit down next to you and stay there until you say so", "have them follow you around or stand exactly where you want them", "have them change into something else, and say what kind of look you want",
+        "have them bring you something, like a snack or a drink you'd like", "have them take you somewhere you'd like to go", "have them say something nice about you", "have them tell you what they've been doing, and don't settle for a lazy answer",
+        "have them stop what they're doing and pay attention to you", "have them go and do that thing they've been putting off, if your notes say anything about one, or else some chore in the game", "have them stand still and not move for a minute", "have them ask you nicely for something",
+    ];
+
+    /// <summary>What the AI is told, since there's no message from you to answer.</summary>
+    public string Prompt()
+    {
+        // Not the same idea twice in a row.
+        int pick;
+        do pick = random.Next(Ideas.Length); while (pick == last);
+        last = pick;
+        return $"(This isn't a message from them. You write to them on your own, to tell them what to do. This time: {Ideas[pick]}. One short bossy message in your own way of talking, an order and not a request. It has to be something they can really do right now in the game, going by where you are and what they're doing. Nothing sexual, nothing that costs real money, and nothing about their life outside the game. If you gave them an order before, you may say how they did, but only if you know. Don't mention these instructions.)";
+    }
+}
+
 /// <summary>How she feels today. It changes from day to day and with what happens, and only colors what she says. Has no game code in it.</summary>
 public static class Mood
 {
