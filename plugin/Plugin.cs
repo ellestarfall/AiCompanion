@@ -52,6 +52,8 @@ public sealed class Config : IPluginConfiguration
 {
     public int Version { get; set; } = 2;
     public string Name = "Companion";
+    /// <summary>What you called the outfit she last changed into, and which clothes those are.</summary>
+    public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>Her voice, or zero to match how she looks.</summary>
     public ushort Voice;
     public string VoiceGroup = string.Empty;
@@ -110,7 +112,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.27.0";
+    private const string Version = "0.28.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -487,6 +489,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             dressed = true;
             noteLook = 5f;
+            checkClothes = 1.2f;
+            clothesTried = false;
             ChatLog($"   back in what she had on: {wardrobe.WearLast(actor.ObjectIndex, spawnedName)}\n");
             if (modsRestored.Add(spawnedName) && mods.Restore(actor.ObjectIndex, Others(), spawnedName)) respawn = true;
             if (retarget && Targets.Target == null && Objects.FirstOrDefault(o => o.Address == actor.Address) is { } herself) Targets.Target = herself;
@@ -497,10 +501,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 soon.Add((0.5f, then));
             }
         }
+        if (dressed && actor.Settled && !respawn && checkClothes > 0 && (checkClothes -= dt) <= 0) CheckClothes();
         // The game can take her away without warning, so it's noted now and then as well.
         if (dressed && actor.Settled && (noteLook -= dt) <= 0)
         {
-            noteLook = 10f;
+            noteLook = 4f;
             wardrobe.Remember(actor.ObjectIndex, spawnedName);
         }
         // A dance ends when you wander off. Playing dead doesn't.
@@ -1071,12 +1076,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     // Her actions are worded like requests, so they go through the same rules as yours.
                     var steps = new List<Answer>();
+                    var phraseToo = false;
                     lastDone = string.Empty;
                     foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         if (ToPlace(part, out var unknown) is { } there) { steps.Add(there); continue; }
                         if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
-                        // One of the phrases you taught her.
+                        // One of the phrases you taught her. If it's the one you just said, she's at it already.
+                        if (onlyTalk && Tricks.Heard(part, config.Tricks) is { } same && same == Tricks.Heard(order, config.Tricks)) { phraseToo = true; continue; }
                         if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
                         else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step) lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
                         else if (step.Missing)
@@ -1089,7 +1096,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // She never just talks about it: if you clearly told her to do something, it gets done.
                     if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { Wish: Wish.NextPose, Pose: 0 or < 0 } pose) steps = [.. steps.Where(s => s.Wish is not (Wish.NextPose or Wish.Wait or Wish.GetUp)), pose];
                     if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait)) steps.Add(new Answer(string.Empty, Wish.Wait));
-                    if (steps.Count == 0 && lastDone.Length == 0)
+                    if (steps.Count == 0 && lastDone.Length == 0 && !onlyTalk)
                     {
                         if (Talk.SoundsLikeOrder(order, reactions.Names) && ToPlace(WithNames(order, false), out _) is { } spot) steps.Add(spot);
                         else if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
@@ -1109,8 +1116,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // The name of a mod is taken from what you typed, in case the AI changed it.
                     steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name).Count > 0);
                     // Being touched isn't an order, and something you taught her is already on its way.
-                    if (onlyFelt || onlyTalk) steps.Clear();
+                    // "Get on all fours and walk around": the first part is on its way already, and the rest comes after it.
+                    var more = onlyTalk && phraseToo && steps.RemoveAll(t => t.Wish is Wish.GetUp or Wish.NextPose) >= 0 && steps.Count > 0;
+                    if (more) addToWhatSheDoes = true;
+                    else if (onlyFelt || onlyTalk) steps.Clear();
                     if (onlyTalk) lastDone = $" You just did what \"{message}\" means.";
+                    // The AI left part of it out, and it's plain what was meant.
+                    if (!onlyTalk && !onlyFelt && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
+                        && talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _) is { Count: > 1 } whole && whole.Count > steps.Count) steps = whole;
                     steps = Talk.Sensible(steps);
                     if (steps.Count > 0)
                     {
@@ -1141,12 +1154,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var place = Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().TryGetRow(ClientState.TerritoryType, out var zone) ? zone.PlaceName.ValueNullable?.Name.ExtractText() : null;
         var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : follower.Seated ? "sitting down" : stay ? "waiting in one spot" : "standing with them or following them";
+        var worn = wardrobe.Wears(actor.ObjectIndex);
+        if (worn != null) wardrobe.Tidy(spawnedName, worn);
+        var called = config.Outfit.Length > 0 && worn != null && Pieces(worn) == config.OutfitPieces ? $" That's the outfit they call \"{config.Outfit}\", so call it that. The names of its pieces may be wrong." : string.Empty;
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
         if (config.InParty) doing += ", in a party with them";
         if (errand != null && config.InParty) doing += ". They want you to say something in party chat, and you can: this time \"say\" goes there instead of to them. So write exactly the line everyone there should read, to whoever it's meant for, and don't mention party chat or that you were told to";
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live) is { } mine ? $" What you look like yourself: {mine}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}";
     }
 
     /// <param name="waited">Seconds already spent thinking, which count towards the time it takes her to type.</param>
@@ -1167,13 +1183,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
         next = [];
         if (all.Count == 0) return;
         before = [.. all.Take(8)];
+        var extra = addToWhatSheDoes;
+        addToWhatSheDoes = false;
         soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
         {
-            todo.Clear();
+            if (!extra) todo.Clear();
             todo.AddRange(all);
-            sinceStep = 99f;
+            // What she's in the middle of gets to happen first.
+            sinceStep = extra ? 0 : 99f;
         }));
     }
+
+    private bool addToWhatSheDoes;
 
     private List<Answer> next = [], before = [];
     private readonly List<Answer> todo = [];
@@ -1407,7 +1428,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             case ModSwitch.Result.Already or ModSwitch.Result.Done when on:
                 // Loads everything of hers again, or she might still have the old animation in memory.
                 var (folder, name) = hits[0];
-                var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder);
+                // Asked again so soon? Then it didn't work the first time, so everything's loaded afresh.
+                var twice = modPlayed.TryGetValue(folder, out var when) && (DateTime.UtcNow - when).TotalSeconds is > 2 and < 90;
+                var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder) && !twice;
+                if (twice) modPlayed.Remove(folder); else modPlayed[folder] = DateTime.UtcNow;
                 modsLoaded.Add(folder);
                 if (ready) soon.Add((0.1f, () => PlayMod(folder, name)));
                 else
@@ -1433,6 +1457,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private static readonly string[] NotToPlay = ["change pose", "sit", "sit on ground", "stand up", "draw weapon", "sheathe weapon"];
 
     /// <summary>Does whatever a mod animates, since Penumbra only swaps the animation and doesn't start it.</summary>
+    private readonly Dictionary<string, DateTime> modPlayed = [];
+
     private void PlayMod(string folder, string name)
     {
         if (!present || mods.Animations(folder) is not { } found) return;
@@ -1485,9 +1511,29 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
     }
 
+    private float checkClothes;
+    private bool clothesTried;
+
+    private static string Pieces(Dictionary<string, (ulong Item, byte Dye)>? worn) => worn == null ? string.Empty : string.Join(',', new[] { "Head", "Body", "Hands", "Legs", "Feet" }.Select(p => worn.TryGetValue(p, out var w) ? w.Item : 0));
+
+    /// <summary>Is she really wearing on the screen what she's supposed to? If not, it's put on piece by piece, and if that's no use she's drawn again.</summary>
+    private void CheckClothes()
+    {
+        if (wardrobe.Wears(actor.ObjectIndex) is not { } worn || sight.Differs(actor.Live, worn) is not { Length: > 0 } wrong) return;
+        ChatLog($"   clothes on the screen aren't what she's in: {string.Join(",", wrong)}{(clothesTried ? ", drawing her again" : ", putting them on again")}\n");
+        if (clothesTried) { if (!clothesRedrawn) { clothesRedrawn = true; respawn = true; } return; }
+        clothesTried = true;
+        wardrobe.Settle(actor.ObjectIndex);
+        checkClothes = 1f;
+    }
+
+    // At most once until she changes again, or she might never stop blinking.
+    private bool clothesRedrawn;
+
     private void ChangeClothes(Answer answer)
     {
         if (actor.ObjectIndex is var her && her < 0) return;
+        clothesRedrawn = false;
         string[] places = answer.Worn.Split(',', StringSplitOptions.RemoveEmptyEntries);
         static string List(IEnumerable<string> p) => string.Join(" and ", p.Select(Clothes.Called).Distinct());
         List<string>? done;
@@ -1507,7 +1553,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 var designs = wardrobe.Designs();
                 done = null;
                 if (wardrobe.Problem.Length > 0) break;
-                if (answer.Emote.Length > 0 && Clothes.Match(designs, answer.Emote) is { } design) { if (wardrobe.Wear(her, spawnedName, design)) done = []; break; }
+                if (answer.Emote.Length > 0 && Clothes.Match(designs, answer.Emote) is { } design) { if (wardrobe.Wear(her, spawnedName, design))
+                    {
+                        done = [];
+                        (config.Outfit, config.OutfitPieces) = (answer.Emote, Pieces(wardrobe.Wears(her)));
+                        // The mods that go with it only load when she's made anew.
+                        if (wardrobe.WantsRedraw(design)) respawn = true;
+                    }
+                    break;
+                }
                 done = [];
                 // Only shown here. The names of saved designs aren't sent to the AI.
                 if (designs.Count == 0) Trouble("I don't have any other outfits saved.", "There are no saved Glamourer designs.");
@@ -1518,7 +1572,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 }
                 break;
         }
-        ChatLog($"   clothes: {answer.Wish} {answer.Worn} {(done == null ? "FAILED" : string.Join(",", done))} {wardrobe.Problem}\n");
+        checkClothes = 1f;
+        clothesTried = false;
+        ChatLog($"   clothes: {answer.Wish} {answer.Worn} {(respawn ? "drawing her again" : "")} {(done == null ? "FAILED" : string.Join(",", done))} {wardrobe.Problem}\n");
         if (done == null || wardrobe.Problem.Length > 0) Trouble("Something's stuck, I can't change right now.", "Glamourer didn't let you change your clothes.");
     }
 

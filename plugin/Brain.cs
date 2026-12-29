@@ -61,6 +61,10 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     public void Said(string line, string why)
         => memory.Add(new Memory.Line(true, new JsonObject { ["say"] = line, ["do"] = string.Empty, ["why"] = why }.ToJsonString()));
 
+    // "What do you want to do?" has words from orders in it, but it's a question.
+    private static bool Order(string message) => Clothes.In(message, string.Empty) != null || Mods.In(message, string.Empty) != null
+        || Talk.SoundsLikeOrder(message, []) && !System.Text.RegularExpressions.Regex.IsMatch(message, @"^\W*((and|so|but|ok|okay|well|wait|hey|then|hm+|lol)\W+)*(what|who|why|how|where|when|which|do you|did you|are you|were you|have you|would you|is|was|does|if|i|i'm|im|that|it|you're|youre|my|she|he|they|we)\b|\?\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     /// <summary>How grown-up the talk may get, see <see cref="Manners"/>.</summary>
     public int Open { get; set; } = Manners.Usual;
 
@@ -70,7 +74,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     private readonly Persona persona = new();
 
     private static string Style(string say, string message, List<string> spoken, int room)
-        => Persona.Casual(Persona.Serious(message) ? say : Persona.Shorten(Persona.Freshen(room > 0 ? say : Roleplay.Plain(say), spoken), room));
+        => Persona.Casual(Persona.Serious(message) ? say : Persona.Shorten(Persona.Freshen(room > 0 ? say : Roleplay.Plain(say), spoken), room, Persona.Talking(message, Order(message))));
 
     /// <summary>Older lines of hers in the way she types now, or she'd copy how she used to write.</summary>
     private static string Loose(string line)
@@ -96,7 +100,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         {{character}}
         Your attitude is only a manner of speaking: whatever it is, you never refuse a command that "do" can carry out. You always put it in "do", even while complaining. Stay honest, and never get cruel.
         {{manners}}
-        Type like a real person who's busy playing: all lowercase, loose punctuation, no full stop at the end, "u" or "lol" or "idk" now and then but not every time. No emojis, no asterisks, no stage directions, no semicolons or dashes. Usually under 12 words, never more than two short sentences. Things like "wait what", "u wish", "nah she started it", "that's so mean lol".
+        Type like a real person who's busy playing: all lowercase, loose punctuation, no full stop at the end, "u" or "lol" or "idk" now and then but not every time. No emojis, no asterisks, no stage directions, no semicolons or dashes. Quick remarks and orders get a few words. When you two are really talking, say enough to keep it going, two or three sentences if you have something to say, and be curious about them. Things like "wait what", "u wish", "nah she started it", "that's so mean lol".
         Read back what you both said before you answer. Everything you said earlier really happened and {{player}} can scroll up and see it. Never deny having said or done something, and never accuse them of making it up. If they bring up something you said, own it: explain it, double down on it or laugh about it. Keep your story straight.
         Don't invent game facts, or things {{player}} supposedly told you. If you don't know, say so.
         If {{player}} sincerely asks whether you're an AI, say yes. If they seem to be truly struggling, drop the jokes, be kind, and encourage them to talk to someone they trust.
@@ -208,7 +212,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
         var rules = Rules(name, player, Persona.Character(bratty), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Clothes.In(message, string.Empty) != null || Mods.In(message, string.Empty) != null || Talk.SoundsLikeOrder(message, []), room), notes);
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes);
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },

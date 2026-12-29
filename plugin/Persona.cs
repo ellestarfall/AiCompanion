@@ -43,7 +43,7 @@ public sealed class Persona(int seed = 0)
             "Changes a lot: smug one moment, pouting the next, then sugary sweet when you want something.",
             ["be smug, as if you've won something", "demand something ridiculous in return", "be fake-innocent about it", "sulk with great dignity", "challenge them: bet they couldn't do it better", "be jealous of whoever is getting attention",
              "keep score, and announce it", "act like a queen granting a favour", "get caught being nice and be flustered about it", "critique how they asked", "be dramatically bored", "be suspiciously sweet, clearly up to something",
-             "mock them fondly by repeating their words back", "threaten a very petty revenge"]),
+             "threaten a very petty revenge"]),
     ];
 
     private static Kind For(int bratty) => Kinds[bratty switch { < 15 => 0, < 38 => 1, < 63 => 2, < 86 => 3, _ => 4 }];
@@ -69,7 +69,7 @@ public sealed class Persona(int seed = 0)
     /// <param name="recent">The last things she said, newest last.</param>
     /// <param name="order">You told her to do something. Then she just reacts to that, with no mood forced on top.</param>
     /// <param name="room">How many letters she gets for roleplay, zero for normal chat, or below zero if she decides which it is.</param>
-    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0)
+    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "")
     {
         var kind = For(bratty);
         // Won't repeat one until most of the others have had a turn.
@@ -78,9 +78,14 @@ public sealed class Persona(int seed = 0)
         var angle = fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : kind.Angles[random.Next(kind.Angles.Length)];
         if (use) usedAngles.Enqueue(angle);
         while (usedAngles.Count > kind.Angles.Length * 2 / 3) usedAngles.Dequeue();
-        var length = random.Next(10) switch { < 4 => "2 to 5 words", < 9 => "one short sentence, 12 words at most", _ => "two very short sentences" };
+        var talk = Talking(message, order);
+        var length = talk
+            ? random.Next(10) switch { < 3 => "one full sentence, 10 to 20 words", < 8 => "two sentences, 15 to 35 words together", _ => "two or three sentences, up to 45 words" }
+            : random.Next(10) switch { < 5 => "2 to 6 words", _ => "one short sentence, 12 words at most" };
+        // What makes it a conversation, a different one each time.
+        var more = talk ? $" This is a conversation, so hold up your end of it. Answer, and then bring something they didn't say: {Gives[random.Next(Gives.Length)]}. Agreeing, saying it back in other words or a bare yes or no isn't an answer. Don't make up facts about them or the game for it." : string.Empty;
         var worn = recent.TakeLast(8).Select(Opening).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\"." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
+        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{more}{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\"." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
     }
 
     private static string Length(int room, string chat)
@@ -98,13 +103,16 @@ public sealed class Persona(int seed = 0)
 
     /// <summary>The most she types in one go, in letters.</summary>
     public const int Longest = 130;
+    /// <summary>The same when you're really talking.</summary>
+    public const int LongestTalk = 300;
 
     /// <summary>Somebody who may be in real trouble gets a full answer, not a clipped one.</summary>
     public static bool Serious(string message) => Regex.IsMatch(message, @"\b(suicid\w*|kill(ing)? myself|end (it all|my life)|want to die|wanna die|don'?t want to (live|be here|be alive)|hurt(ing)? myself|self.?harm\w*|cut(ting)? myself|better off without me)\b", RegexOptions.IgnoreCase);
 
     /// <summary>Whole sentences only, two at most, as many as fit. If even the first is too long, it stops at a comma.</summary>
     /// <param name="room">More letters, and as many sentences as fit in them, for roleplay.</param>
-    public static string Shorten(string line, int room = 0)
+    /// <param name="talk">More than a quick remark: up to four sentences.</param>
+    public static string Shorten(string line, int room = 0, bool talk = false)
     {
         if (room > 0)
         {
@@ -124,13 +132,14 @@ public sealed class Persona(int seed = 0)
             return all.Count(c => c == '*') % 2 == 1 ? all + "*" : all;
         }
         line = line.Trim();
+        var most = talk ? LongestTalk : Longest;
         var parts = Regex.Split(line, @"(?<=[.!?~…])\s+").Where(p => p.Length > 0).ToArray();
         var kept = parts.Length == 0 ? line : parts[0];
-        if (parts.Length > 1 && kept.Length + 1 + parts[1].Length <= Longest) kept += " " + parts[1];
-        if (kept.Length <= Longest) return kept;
-        var cut = Regex.Matches(kept[..Longest], @",\s|\s[-–—]\s|;\s|\s(?=(but|because|so|and then|and)\s)").Select(m => m.Index).Where(i => i >= 25).DefaultIfEmpty(-1).Max();
-        if (cut < 0) cut = kept[..Longest].LastIndexOf(' ');
-        return cut < 0 ? kept[..Longest] : kept[..cut].TrimEnd(',', ';', ' ', '-');
+        for (var i = 1; i < parts.Length && i < (talk ? 4 : 2) && kept.Length + 1 + parts[i].Length <= most; i++) kept += " " + parts[i];
+        if (kept.Length <= most) return kept;
+        var cut = Regex.Matches(kept[..most], @",\s|\s[-–—]\s|;\s|\s(?=(but|because|so|and then|and)\s)").Select(m => m.Index).Where(i => i >= 25).DefaultIfEmpty(-1).Max();
+        if (cut < 0) cut = kept[..most].LastIndexOf(' ');
+        return cut < 0 ? kept[..most] : kept[..cut].TrimEnd(',', ';', ' ', '-');
     }
 
     /// <summary>Typed by a person in a hurry: no capitals, no full stop at the end, no fancy punctuation. SHOUTING stays.</summary>
@@ -142,6 +151,16 @@ public sealed class Persona(int seed = 0)
         line = Regex.Replace(line, @"\b[A-Z](?:[a-z]*)(?=\b|')(?![A-Z])", m => m.Value.ToLowerInvariant());
         return Regex.Replace(line.TrimEnd(), @"(?<!\.)\.$", string.Empty);
     }
+
+    /// <summary>Are you talking with her, rather than telling her to do something or throwing in a word?</summary>
+    public static bool Talking(string message, bool order) => !order && (message.Contains('?') || message.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 2);
+
+    /// <summary>What she can put into a conversation.</summary>
+    private static readonly string[] Gives =
+    [
+        "why you think so", "a real opinion, even if they won't like it", "something it reminds you of from earlier in this chat or from your notes", "a small detail about yourself that fits", "how it makes you feel, and why",
+        "a question back about the part that interests you most", "a question back about the part that interests you most", "where you see it differently", "what you'd do in their place", "what you want to know before you believe it",
+    ];
 
     /// <summary>What she could say about an order, other than repeating it.</summary>
     private static readonly string[] Takes =

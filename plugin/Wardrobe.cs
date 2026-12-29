@@ -41,6 +41,57 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
 
     public string[] Off(string who) => [.. off.Where(o => o.Who == who).Select(o => o.Place)];
 
+    // The top numbers are Glamourer's own for an empty place and for underwear.
+    private static bool Nothing(ulong item) => item == 0 || item is >= uint.MaxValue - 400u and <= uint.MaxValue;
+
+    /// <summary>What Glamourer has her in: the item and the first dye for each place, zero for nothing. Null if it didn't answer.</summary>
+    public Dictionary<string, (ulong Item, byte Dye)>? Wears(int her)
+    {
+        try
+        {
+            if (her < 0 || Look(her)?["Equipment"] is not JObject worn) return null;
+            var all = new Dictionary<string, (ulong, byte)>();
+            foreach (var place in Places.Keys)
+                if (worn[place] is { } piece && piece["ItemId"]?.Value<ulong>() is { } item) all[place] = (Nothing(item) ? 0 : item, piece["Stain"]?.Value<byte>() ?? 0);
+            if (worn["Hat"]?["Show"]?.Value<bool>() == false) all.Remove("Head");
+            return all;
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't read what she's wearing."); return null; }
+    }
+
+    /// <summary>Forgets about pieces she took off if there's something else there by now, so she doesn't think she's still without.</summary>
+    public void Tidy(string who, Dictionary<string, (ulong Item, byte Dye)> worn)
+    {
+        if (off.RemoveAll(o => o.Who == who && worn.TryGetValue(o.Place, out var now) && now.Item != 0) > 0) save();
+    }
+
+    /// <summary>
+    /// Puts every piece on again, one by one. A design can ask for a full redraw instead of that, and that doesn't work on someone like her:
+    /// Glamourer then thinks she's wearing it, and nothing changes.
+    /// </summary>
+    public void Settle(int her)
+    {
+        try
+        {
+            if (Look(her)?["Equipment"] is not JObject worn) return;
+            foreach (var place in Places.Keys)
+                if (worn[place] is { } piece && piece["ItemId"]?.Value<ulong>() is { } item)
+                    Set(her, place, Nothing(item) ? 0 : item, [piece["Stain"]?.Value<byte>() ?? 0, piece["Stain2"]?.Value<byte>() ?? 0]);
+        }
+        catch (Exception e) { log.Warning(e, "Couldn't put her clothes on piece by piece."); }
+    }
+
+    /// <summary>Does this design come with mods, or want her drawn again? Yes if that can't be told.</summary>
+    public bool WantsRedraw(Guid design)
+    {
+        try
+        {
+            var all = plugins.GetIpcSubscriber<Guid, JObject?>("Glamourer.GetDesignJObject").InvokeFunc(design);
+            return all == null || all["ForcedRedraw"]?.Value<bool>() == true || all["Mods"] is JArray { Count: > 0 } || all["Links"] is JObject { HasValues: true };
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't look into the design."); return true; }
+    }
+
     private int Set(int her, string place, ulong item, IReadOnlyList<byte> dyes) => place == "Glasses"
         ? plugins.GetIpcSubscriber<int, byte, ulong, uint, ulong, int>("Glamourer.SetBonusItem").InvokeFunc(her, GlassesSlot, item, 0, Once)
         : plugins.GetIpcSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>("Glamourer.SetItem.V3").InvokeFunc(her, Places[place], item, dyes, 0, Once);
@@ -154,6 +205,7 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
     {
         var result = plugins.GetIpcSubscriber<Guid, int, uint, ulong, int>("Glamourer.ApplyDesign").InvokeFunc(design, her, 0, Once | Equipment);
         if (result > 1) { Problem = $"ApplyDesign said {result}"; return false; }
+        Settle(her);
         off.RemoveAll(o => o.Who == who);
         save();
         return true;

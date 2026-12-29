@@ -32,24 +32,51 @@ internal sealed unsafe class Sight
         var all = new Dictionary<(Part, ushort, byte), Piece>();
         foreach (var item in data.GetExcelSheet<Item>())
         {
-            if (item.ModelMain == 0 || item.EquipSlotCategory.ValueNullable is not { } slot) continue;
-            Part? part = slot.Head > 0 ? Part.Head : slot.Body > 0 ? Part.Body : slot.Gloves > 0 ? Part.Hands : slot.Legs > 0 ? Part.Legs : slot.Feet > 0 ? Part.Feet : slot.Ears > 0 ? Part.Ears : slot.Neck > 0 ? Part.Neck : null;
-            if (part is not { } where) continue;
-            var name = item.Name.ExtractText();
-            if (name.Length == 0) continue;
-            // These are the game's invisible clothes.
-            all.TryAdd((where, (ushort)item.ModelMain, (byte)(item.ModelMain >> 16)), new Piece(name, slot.Legs < 0, slot.Gloves < 0, slot.Feet < 0, name.Contains("Emperor's New")));
+            if (item.ModelMain == 0 || Where(item) is not { } where || Make(item) is not { } piece) continue;
+            all.TryAdd((where, (ushort)item.ModelMain, (byte)(item.ModelMain >> 16)), piece);
         }
         return all;
     }
 
-    /// <summary>What someone looks like, in one line, or null if they can't be seen right now.</summary>
-    public string? Describe(Character* chara)
+    private static Part? Where(Item item) => item.EquipSlotCategory.ValueNullable is not { } slot ? null
+        : slot.Head > 0 ? Part.Head : slot.Body > 0 ? Part.Body : slot.Gloves > 0 ? Part.Hands : slot.Legs > 0 ? Part.Legs : slot.Feet > 0 ? Part.Feet : slot.Ears > 0 ? Part.Ears : slot.Neck > 0 ? Part.Neck : null;
+
+    private static Piece? Make(Item item)
+    {
+        if (item.EquipSlotCategory.ValueNullable is not { } slot || item.Name.ExtractText() is not { Length: > 0 } name) return null;
+        // These are the game's invisible clothes.
+        return new Piece(name, slot.Legs < 0, slot.Gloves < 0, slot.Feet < 0, name.Contains("Emperor's New"));
+    }
+
+    private static Human* Seen(Character* chara)
     {
         var drawn = chara == null ? null : chara->GameObject.DrawObject;
         if (drawn == null || !drawn->IsVisible || drawn->Object.GetObjectType() != ObjectType.CharacterBase) return null;
-        if (((CharacterBase*)drawn)->GetModelType() != CharacterBase.ModelType.Human) return null;
-        var human = (Human*)drawn;
+        return ((CharacterBase*)drawn)->GetModelType() == CharacterBase.ModelType.Human ? (Human*)drawn : null;
+    }
+
+    /// <summary>The places where what's on the screen isn't what she's supposed to be wearing.</summary>
+    public string[] Differs(Character* chara, IReadOnlyDictionary<string, (ulong Item, byte Dye)> worn)
+    {
+        var human = Seen(chara);
+        if (human == null || !pieces.IsCompletedSuccessfully) return [];
+        var wrong = new List<string>();
+        foreach (var (part, name, model) in new[] { (Part.Head, "Head", human->Head), (Part.Body, "Body", human->Top), (Part.Hands, "Hands", human->Arms), (Part.Legs, "Legs", human->Legs), (Part.Feet, "Feet", human->Feet) })
+        {
+            if (!worn.TryGetValue(name, out var should)) continue;
+            // Low numbers are the bare body. Anything that isn't a real item can't be compared.
+            if (should.Item == 0) { if (Find(part, model) is { Nothing: false }) wrong.Add(name); }
+            else if (should.Item <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)should.Item, out var item) && (ushort)item.ModelMain != model.Id) wrong.Add(name);
+        }
+        return [.. wrong];
+    }
+
+    /// <summary>What someone looks like, in one line, or null if they can't be seen right now.</summary>
+    /// <param name="worn">What she's wearing for certain, if that's known. The screen can be a moment behind.</param>
+    public string? Describe(Character* chara, IReadOnlyDictionary<string, (ulong Item, byte Dye)>? worn = null)
+    {
+        var human = Seen(chara);
+        if (human == null) return null;
         ref var body = ref human->Customize;
         var man = body.Sex == 0;
         var race = data.GetExcelSheet<Race>().TryGetRow(body.Race, out var r) ? (man ? r.Masculine : r.Feminine).ExtractText() : string.Empty;
@@ -82,14 +109,14 @@ internal sealed unsafe class Sight
         var bare = new List<string>();
         if (pieces.IsCompletedSuccessfully)
         {
-            var top = Find(Part.Body, human->Top);
+            var top = Get(Part.Body, human->Top);
             See(Part.Head, human->Head, null, false);
             if (human->Glasses0.Id != 0)
                 wears.Add(data.GetExcelSheet<Glasses>().TryGetRow(chara->DrawData.GlassesIds[0], out var glasses) && glasses.Name.ExtractText() is { Length: > 0 } called ? called : "something on the face, like glasses");
             See(Part.Body, human->Top, "top", false);
             See(Part.Hands, human->Arms, null, top?.CoversHands == true);
             See(Part.Legs, human->Legs, "bottoms", top?.CoversLegs == true);
-            See(Part.Feet, human->Feet, "shoes", top?.CoversFeet == true || Find(Part.Legs, human->Legs)?.CoversFeet == true);
+            See(Part.Feet, human->Feet, "shoes", top?.CoversFeet == true || Get(Part.Legs, human->Legs)?.CoversFeet == true);
             See(Part.Neck, human->Neck, null, false);
         }
         return Shades.Line(kind, body.Height, skin, hair, streaks, eyes, wears, bare);
@@ -97,12 +124,18 @@ internal sealed unsafe class Sight
         void See(Part part, EquipmentModelId model, string? missing, bool covered)
         {
             if (covered) return;
-            var piece = Find(part, model);
-            if (model.Id == 0 || piece is { Nothing: true }) { if (missing != null) bare.Add(missing); return; }
+            var piece = Get(part, model);
+            var known = worn != null && worn.TryGetValue(part.ToString(), out var sure) ? sure : ((ulong Item, byte Dye)?)null;
+            if (part == Part.Head && worn != null && known == null) return;
+            if ((known is { } k ? k.Item == 0 : model.Id == 0) || piece is { Nothing: true }) { if (missing != null) bare.Add(missing); return; }
             if (piece == null) { if (missing != null) wears.Add($"some {missing} you can't place"); return; }
-            var dye = model.Stain0 != 0 && data.GetExcelSheet<Stain>().TryGetRow(model.Stain0, out var stain) ? stain.Name.ExtractText().ToLowerInvariant() : string.Empty;
+            var color = known?.Dye ?? model.Stain0;
+            var dye = color != 0 && data.GetExcelSheet<Stain>().TryGetRow(color, out var stain) ? stain.Name.ExtractText().ToLowerInvariant() : string.Empty;
             wears.Add(dye.Length > 0 ? $"{piece.Name} in {dye}" : piece.Name);
         }
+
+        Piece? Get(Part part, EquipmentModelId model) => worn == null || !worn.TryGetValue(part.ToString(), out var sure) ? Find(part, model)
+            : sure.Item is > 0 and <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)sure.Item, out var item) ? Make(item) : null;
     }
 
     // Four bytes a color: red, green, blue and one that doesn't matter here.
