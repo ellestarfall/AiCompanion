@@ -102,11 +102,23 @@ public sealed class Support(int seed = 0)
         if (comfort > 0 && (comfort -= dt) <= 0) { if (free) return Act.Comfort; comfort = -1f; }
         if (!fighting || down) { next = MathF.Max(next, 2.5f); return Act.Nothing; }
         if ((next -= dt) > 0 || !free) return Act.Nothing;
-        next = fighter ? Between(7f, 16f) : Between(12f, 26f);
-        // Even a fighter cheers you on now and then.
-        return fighter && random.NextDouble() < 0.85 ? Act.Ability : Act.Cheer;
+        // Counted from the start of it, so there's only a short break in between.
+        next = Between(9f, 15f);
+        // A cheerleader first of all, whatever her job is. A fighter throws in a move of her own now and then.
+        return fighter && random.NextDouble() < 0.25 ? Act.Ability : Act.Cheer;
     }
     private float late;
+    private string lastCheer = string.Empty;
+
+    /// <summary>Which way to cheer: mostly with the light sticks, and never the same twice in a row.</summary>
+    public string? Cheer(IEnumerable<string> emotes, bool sticks = false)
+    {
+        var all = emotes.ToList();
+        var lit = all.Where(e => e.StartsWith("cheer ") && e != lastCheer).ToList();
+        var plain = all.Where(e => e is "cheer" or "clap" or "joy" && e != lastCheer).ToList();
+        var from = lit.Count > 0 && (sticks || plain.Count == 0 || random.NextDouble() < 0.7) ? lit : plain;
+        return from.Count == 0 ? null : lastCheer = from[random.Next(from.Count)];
+    }
 }
 
 /// <summary>Sorts out what's worth doing when she's in the middle of something. Has no game code in it.</summary>

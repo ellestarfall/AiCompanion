@@ -120,7 +120,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.32.0";
+    private const string Version = "0.32.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -225,6 +225,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         follower.SeatFit = (config.FitForward, config.FitUp);
         follower.WalkOnly = config.WalkOnly;
         reactions = new Reactions(Data);
+        Talk.AllEmotes = () => reactions.Names;
         actor.Repeats = reactions.Repeats;
         share = new ModShare(PluginInterface, Log, config.SeenFiles ??= []);
         friends = new Friends(() => new Clicker(GameGui, Targets, Objects), Objects, Log, wardrobe, share, Path.Combine(PluginInterface.ConfigDirectory.FullName, "FriendFiles"), ChatLog, line => Chat.Print(line, "AI Companion"), reactions.Repeats, reactions.Exists);
@@ -1229,7 +1230,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private readonly DanceFloor dancing = new();
     private readonly Support support = new();
-    private float lookAtDancers, dancePending, cheerFor;
+    private float lookAtDancers, dancePending, cheerFor, cheering;
     private string lastDance = string.Empty;
 
     /// <summary>What she does without being told: joining in when you're dancing, and backing you up when you fight.</summary>
@@ -1237,7 +1238,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var fighting = Condition[ConditionFlag.InCombat];
         // Waving light sticks has no end of its own.
-        if (cheerFor > 0 && (cheerFor -= dt) <= 0) reactions.Release();
+        cheering = MathF.Max(0, cheering - dt);
+        if (cheering > 0 && cheerFor <= 0 && reactions.Held?.Name.StartsWith("cheer") == true) (cheerFor, cheering) = (5f + Chance() * 4f, 0);
+        if (cheerFor > 0 && (cheerFor -= dt) <= 0 && reactions.Held?.Name.StartsWith("cheer") == true) reactions.Release();
         var idle = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && reactions.Held == null && !reactions.Busy && !reactions.Acting && posedBy.Length == 0 && !thinking && !embraced && heldByFriend <= 0;
         var near = Vector3.Distance(follower.Position, player.Position);
 
@@ -1251,17 +1254,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     reactions.PerformDirectly(moves[Random.Shared.Next(moves.Length)], "ability");
                     break;
                 case Support.Act.Ability or Support.Act.Cheer:
-                    var cheers = reactions.Names.Where(n => n.StartsWith("cheer")).ToArray();
-                    if (cheers.Length == 0) break;
+                    if (support.Cheer(reactions.Names) is not { } cheer) break;
                     follower.FacePlayer();
-                    reactions.Perform(cheers[Random.Shared.Next(cheers.Length)]);
-                    if (reactions.Held != null) cheerFor = 5f + Chance() * 4f;
+                    reactions.Perform(cheer);
+                    cheering = 15f;
                     break;
                 case Support.Act.Celebrate:
                     ChatLog($"{DateTime.Now:HH:mm:ss}   a big one's down, she celebrates\n");
                     follower.FacePlayer();
-                    todo.AddRange(new[] { "clap", Chance() < 0.5f ? "joy" : "cheer" }.Where(reactions.Knows).Select(e => new Answer(string.Empty, Wish.Emote, Emote: e)));
+                    todo.AddRange(new[] { "clap", support.Cheer(reactions.Names, true) ?? "joy" }.Where(reactions.Knows).Select(e => new Answer(string.Empty, Wish.Emote, Emote: e)));
                     sinceStep = 99f;
+                    cheering = 25f;
                     if (!keys.Any || thinking || quietTouch > 0) break;
                     quietTouch = 30f;
                     unread.Add("*the boss is down, you both won*");

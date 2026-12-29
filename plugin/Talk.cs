@@ -209,6 +209,7 @@ public sealed class Talk(int seed = 0)
     {
         // "Don't move" is about the only order that starts with a don't.
         if (PlainPose(message) is { } plain) return plain;
+        if (Named(message) is { } named) return named;
         if (Pace(message) is { } pace) return pace;
         if (IsHalt(message)) return new Answer(string.Empty, Wish.Wait);
         if (Little.In(message, nearby, target) is { } little) return little.Missing ? null : little;
@@ -257,6 +258,7 @@ public sealed class Talk(int seed = 0)
     /// </summary>
     public Answer? Action(string wording, Func<string, bool> exists, IEnumerable<string> emotes, IReadOnlyList<string> nearby, string? target)
     {
+        if (Named(wording) is { } named) return named;
         var before = last;
         var answer = Reply(wording, string.Empty, exists, nearby, target);
         last = before;
@@ -281,6 +283,32 @@ public sealed class Talk(int seed = 0)
         if (found.Count > 0) return found;
         // A capital letter in the middle means a name. Anything else might be a tree.
         return Regex.IsMatch(message, @"\b(see|spot|notice|recognize) [A-Z][a-z]+") ? [] : null;
+    }
+
+    /// <summary>Every emote there is, by its name in the game. Set by the plugin.</summary>
+    public static Func<IEnumerable<string>> AllEmotes = () => [];
+
+    /// <summary>
+    /// An emote by its full name, however it's punctuated: "do the cheer jump red emote". Those names can have words in them that mean something
+    /// else by themselves, like jump or step, so this is looked at before anything else. Only for names of two words or more.
+    /// </summary>
+    public static Answer? Named(string message)
+    {
+        static string Plain(string t) => Regex.Replace(Regex.Replace(t.ToLowerInvariant().Replace("'", string.Empty).Replace("’", string.Empty), @"[^\p{L}\p{N}]+", " "), @"\s+", " ").Trim();
+        var said = Regex.Replace(Plain(message), @"( (emote|please|pls|again|now|for (me|us)|then|instead|ok|okay))+$", string.Empty);
+        if (Regex.IsMatch(said, @"\b(dont|not|never|stop|quit|why|how|when|if|no more)\b")) return null;
+        said = Regex.Replace(said, @"^(.*\b)?(do|use|try|perform|play|show)( (me|us|the|your|a|that))* ", string.Empty);
+        if (said.Count(c => c == ' ') is 0 or > 5) return null;
+        string? longer = null;
+        foreach (var emote in AllEmotes())
+        {
+            if (emote is "stand up" or "draw weapon" or "sheathe weapon" || emote.StartsWith("sit") || emote.StartsWith("change pose")) continue;
+            var plain = Plain(emote);
+            if (plain == said) return new Answer(string.Empty, Wish.Emote, Emote: emote);
+            // Without the color: any of them will do.
+            if (longer == null && emote.StartsWith("cheer") && plain.StartsWith(said + " ")) longer = emote;
+        }
+        return longer == null ? null : new Answer(string.Empty, Wish.Emote, Emote: longer);
     }
 
     /// <summary>An order to stay put.</summary>
