@@ -48,7 +48,7 @@ internal static class PartyPeople
 internal sealed unsafe class PartyRows : IDisposable
 {
     private const string Addon = "_PartyList";
-    private const int Most = 8, RowInts = 43, AllInts = 746, AllStrings = 397, MemberStrings = 23, FirstString = 6;
+    private const int Most = 8, RowInts = 43, Trusts = 7, FirstTrust = 353, AllInts = 746, AllStrings = 397, MemberStrings = 23, FirstString = 6;
     // Not anyone's number, so the game never takes her for a person.
     private const uint MadeUp = 0x0FE0_A1C0;
 
@@ -62,7 +62,7 @@ internal sealed unsafe class PartyRows : IDisposable
     // The game may hold on to these a little longer, so they're never given back. It's only a few hundred bytes.
     private readonly byte*[] ours = new byte*[Most * 2];
     private bool patched, broken;
-    private int first, shown;
+    private readonly List<int> shown = [];
     private string last = string.Empty;
 
     public IReadOnlyList<Pretend> Who = [];
@@ -81,7 +81,7 @@ internal sealed unsafe class PartyRows : IDisposable
     private void Before(AddonEvent type, AddonArgs args)
     {
         if (broken || patched) return;
-        shown = 0;
+        shown.Clear();
         if (Who.Count == 0) return;
         try
         {
@@ -92,12 +92,17 @@ internal sealed unsafe class PartyRows : IDisposable
             var allTexts = (nint*)strings;
             var count = numbers->PartyListCount;
             // You're always in the first row. Without that there's nothing to go by.
-            if (count is < 1 or >= Most) return;
+            if (count is < 1 or > Most) return;
             for (var i = 0; i < AllInts; i++) ints[i] = all[i];
             for (var i = 0; i < AllStrings; i++) texts[i] = allTexts[i];
             patched = true;
 
-            var extra = Math.Min(Who.Count, Most - count);
+            // The list has eight rows for people. Below those are seven more for the ones the game brings along itself, and with a full party she gets one of those.
+            var trusts = Math.Clamp(numbers->TrustCount, 0, Trusts);
+            var people = Math.Min(Who.Count, Most);
+            var beside = Math.Min(people, Most - count);
+            var below = Math.Min(people - beside, Trusts - trusts);
+            var extra = beside + below;
             var under = numbers->PartyMembers[count - 1].DisplayRow;
             var yours = Marshal.PtrToStringUTF8(texts[FirstString + 1]) ?? string.Empty;
             // Trusts, chocobos and pets move down to make room.
@@ -105,11 +110,12 @@ internal sealed unsafe class PartyRows : IDisposable
             for (var i = 0; i < 2; i++) if (i < numbers->ChocoboCount + numbers->PetCount) Down(ref numbers->Pets[i]);
             for (var i = 0; i < extra; i++)
             {
-                var row = count + i;
+                var row = i < beside ? count + i : Most + trusts + i - beside;
+                var at = row < Most ? 8 + row * RowInts : FirstTrust + (row - Most) * RowInts;
                 var who = Who[i];
                 // Starts out like your own row, and then it's made hers.
-                for (var n = 0; n < RowInts; n++) all[8 + row * RowInts + n] = ints[8 + n];
-                ref var her = ref numbers->PartyMembers[row];
+                for (var n = 0; n < RowInts; n++) all[at + n] = ints[8 + n];
+                ref var her = ref *(PartyListNumberArray.PartyListMemberNumberArray*)(all + at);
                 her.Level = 1;
                 if (You.Job > 0 && who.Job > 0) her.ClassIconId = her.ClassIconId - (int)You.Job + (int)who.Job;
                 her.CurrentHealth = her.MaxHealth = (int)who.Health;
@@ -126,13 +132,14 @@ internal sealed unsafe class PartyRows : IDisposable
                 for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = 0;
                 var empty = Text(i * 2, string.Empty);
                 for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = empty;
-                allTexts[text] = Text(i * 2, PartyNames.Slot(row + 1));
+                allTexts[text] = Text(i * 2, PartyNames.Slot(count + i + 1));
                 allTexts[text + 1] = Text(i * 2 + 1, PartyNames.Row(yours, who.Name));
+                shown.Add(row);
             }
-            numbers->PartyListCount = count + extra;
+            numbers->PartyListCount = count + beside;
+            numbers->TrustCount = trusts + below;
             numbers->PartyHasMembers = true;
             numbers->HideWhenInSoloParty = false;
-            (first, shown) = (count, extra);
             if (!noted)
             {
                 // Once, for working out why it looks wrong if it does. Only your own row, and only on this PC.
@@ -140,7 +147,7 @@ internal sealed unsafe class PartyRows : IDisposable
                 var row = string.Join(' ', Enumerable.Range(0, RowInts).Select(n => ints[8 + n]));
                 var mark = Marshal.PtrToStringUTF8(texts[FirstString]) ?? string.Empty;
                 static string Codes(string t) => string.Concat(t.Select(c => c is >= ' ' and < (char)127 ? c.ToString() : $"<{(int)c:X}>"));
-                System.IO.File.WriteAllText(notes, $"rows {count}, extra {extra}, trusts {ints[352]}, chocobo {ints[740]}, pet {ints[741]}, shown at {string.Join(',', Enumerable.Range(0, count).Select(n => ints[8 + n * RowInts + 42]))}\nyour row: {row}\nmark {Codes(mark)}, name {Codes(yours)}\nhers: {Codes(PartyNames.Row(yours, Who[0].Name))}, job {You.Job} -> {Who[0].Job}\n");
+                System.IO.File.WriteAllText(notes, $"rows {count}, extra {beside}+{below}, trusts {ints[352]}, chocobo {ints[740]}, pet {ints[741]}, shown at {string.Join(',', Enumerable.Range(0, count).Select(n => ints[8 + n * RowInts + 42]))}\nyour row: {row}\nmark {Codes(mark)}, name {Codes(yours)}\nhers: {Codes(PartyNames.Row(yours, Who[0].Name))}, job {You.Job} -> {Who[0].Job}\n");
             }
 
             void Down(ref PartyListNumberArray.PartyListMemberNumberArray m) { if (m.DisplayRow > under) m.DisplayRow += extra; }
@@ -174,7 +181,7 @@ internal sealed unsafe class PartyRows : IDisposable
     private void Fail(Exception e)
     {
         broken = true;
-        shown = 0;
+        shown.Clear();
         PutBack();
         log.Error(e, "Couldn't show her in the party list.");
     }
@@ -204,13 +211,13 @@ internal sealed unsafe class PartyRows : IDisposable
     /// <returns>Whose row was clicked, and whether with the right button.</returns>
     public (nint Who, bool Menu)? Clicks()
     {
-        if (broken || shown == 0) return null;
+        if (broken || shown.Count == 0) return null;
         var addon = (AddonPartyList*)gui.GetAddonByName(Addon).Address;
         if (addon == null || !addon->IsVisible || addon->RootNode == null) return null;
         (nint, bool)? found = null;
-        for (var i = 0; i < shown && i < Who.Count; i++)
+        for (var i = 0; i < shown.Count && i < Who.Count; i++)
         {
-            var part = addon->PartyMembers[first + i].PartyMemberComponent;
+            var part = (shown[i] < Most ? addon->PartyMembers[shown[i]] : addon->TrustMembers[shown[i] - Most]).PartyMemberComponent;
             if (part == null || part->OwnerNode == null) continue;
             var node = &part->OwnerNode->AtkResNode;
             if (!node->IsVisible()) continue;
