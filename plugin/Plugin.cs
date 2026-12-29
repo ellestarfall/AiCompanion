@@ -25,6 +25,26 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 
 namespace AiCompanion;
 
+/// <summary>Where she was and what she was doing, so she can carry on after going away for a moment.</summary>
+[Serializable]
+public sealed class Doing
+{
+    public DateTime When;
+    public uint Zone;
+    public float X, Y, Z, Facing;
+    public bool Stay, Sitting, Turned;
+    /// <summary>The seat she's on, and which way it faces.</summary>
+    public float[]? Seat;
+    /// <summary>A dance or the like that she's keeping up.</summary>
+    public string Emote = string.Empty;
+    public bool Holds, HoldsSeated;
+    public int HoldsNumber;
+    public ulong Aim;
+
+    [Newtonsoft.Json.JsonIgnore] public List<Answer> Todo = [];
+    [Newtonsoft.Json.JsonIgnore] public Vector3 At => new(X, Y, Z);
+}
+
 [Serializable]
 public sealed class Config : IPluginConfiguration
 {
@@ -56,6 +76,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Where her feet go for that, from last time.</summary>
     /// <summary>She's in your party, as far as you and friends with the plugin can see.</summary>
     public bool InParty;
+    /// <summary>What she was in the middle of when the plugin was turned off, or null if she wasn't out.</summary>
+    public Doing? Last;
     /// <summary>How far behind you she keeps, or zero for the usual.</summary>
     public float FollowGap;
     public float FitForward = 0.3f, FitUp = -0.45f;
@@ -80,7 +102,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.0";
+    private const string Version = "0.24.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -126,7 +148,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly ModSwitch mods;
     private bool dressed, respawn, retarget;
     private float noteLook;
-    private (uint Zone, Vector3 At, float Facing, bool Stay, bool Sitting, List<Answer> Todo)? back;
+    private Doing? back;
     private Action? whenBack;
     private readonly HashSet<string> modsRestored = [], modsLoaded = [];
     private readonly GameWorld world;
@@ -186,6 +208,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
         UseSync();
+        if (config.Last is { } last)
+        {
+            wanted = true;
+            // After a longer break she just comes out next to you.
+            if (DateTime.UtcNow - last.When < TimeSpan.FromMinutes(30)) back = last;
+            config.Last = null;
+        }
         friends.OnTouch = TouchedByFriend;
         friends.OnSay = (name, line) => Show(XivChatType.Party, name, line);
         friends.OnParty = (name, there) => Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{name} {(there ? "joins" : "leaves")} the party." });
@@ -269,6 +298,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private static readonly ConditionFlag[] HideFriends = [ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.BoundByDuty, ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78];
 
+    private Doing Now() => new()
+    {
+        When = DateTime.UtcNow, Zone = ClientState.TerritoryType, X = follower.Position.X, Y = follower.Position.Y, Z = follower.Position.Z, Facing = follower.Rotation, Stay = stay,
+        Sitting = follower.Seated && !follower.InChair, Turned = follower.Parked, Seat = follower.OnSeatNow is { } seat ? [seat.At.X, seat.At.Y, seat.At.Z, seat.Facing] : null,
+        Emote = reactions.Held?.Name ?? string.Empty, Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Aim = aim,
+    };
+
     private void Tick(float dt)
     {
         if (!wanted)
@@ -296,7 +332,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (present)
             {
                 // Gone and back on the same spot. It's the only thing that makes the game load her standing and walking animations again.
-                back = (ClientState.TerritoryType, follower.Position, follower.Rotation, stay, follower.Seated && !follower.InChair, [.. todo]);
+                back = Now();
+                back.Todo = [.. todo];
+                // About to play something new.
+                if (whenBack != null) back.Emote = string.Empty;
                 retarget = Targets.Target?.Address == actor.Address;
                 Remove("Changing...");
                 cooldown = 0.4f;
@@ -328,7 +367,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 follower.Reset(same.At, same.Facing, player.Position);
                 stay = same.Stay;
-                if (same.Sitting) follower.Sit();
+                follower.Resume(same.Seat is { Length: 4 } seat ? (new Vector3(seat[0], seat[1], seat[2]), seat[3]) : null, same.Sitting, same.Turned);
+                if (same.Holds) idles.Hold = (same.HoldsSeated, same.HoldsNumber);
+                aim = same.Aim;
+                if (same.Emote.Length > 0) todo.Add(new Answer(string.Empty, Wish.Emote, Emote: same.Emote));
                 todo.AddRange(same.Todo);
                 sinceStep = 0;
             }
@@ -1900,7 +1942,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Commands.RemoveHandler(Command);
         try
         {
-            void All() { Remove("Unloaded"); friends.Stop(); share.Dispose(); }
+            void All()
+            {
+                // Turned off for an update, most likely. She picks up from here when it's back.
+                config.Last = !wanted ? null : present ? Now() : post is { } waits ? new Doing { When = DateTime.UtcNow, Zone = waits.Zone, X = waits.At.X, Y = waits.At.Y, Z = waits.At.Z, Facing = waits.Facing, Stay = stay } : new Doing();
+                PluginInterface.SavePluginConfig(config);
+                Remove("Unloaded"); friends.Stop();
+                share.Dispose();
+            }
             if (Framework.IsInFrameworkUpdateThread) All();
             else Framework.RunOnFrameworkThread(All).Wait(TimeSpan.FromSeconds(2));
         }

@@ -418,6 +418,25 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// <summary>She's sitting on furniture, not on the ground.</summary>
     public bool InChair => seat is { Now: Seat.Step.Down or Seat.Step.On or Seat.Step.Up };
 
+    /// <summary>The seat she's sitting on right now, with the way it faces.</summary>
+    public (Vector3 At, float Facing)? OnSeatNow => seat is { Now: Seat.Step.Down or Seat.Step.On, Leave: false } s ? (s.At, s.Facing) : null;
+
+    /// <summary>Carries on where she was, without walking there or sitting down all over again. She keeps the spot until you go somewhere.</summary>
+    public void Resume((Vector3 At, float Facing)? on, bool sitting, bool turned)
+    {
+        if (on is { } s && SitOn(s.At, s.Facing))
+        {
+            seat!.Now = Seat.Step.On;
+            posture = Posture.Sitting;
+            Rotation = s.Facing;
+            Position = OnSeat(seat);
+            return;
+        }
+        if (sitting) (wantSit, posture) = (true, Posture.Sitting);
+        if (turned) (parked, parkFacing) = (true, Rotation);
+        placedFor = playerGround;
+    }
+
     /// <summary>On her way to a seat, or using one.</summary>
     public bool UsingSeat => seat != null;
 
