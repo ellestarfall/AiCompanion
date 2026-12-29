@@ -162,7 +162,7 @@ public sealed class Persona(int seed = 0)
 
     private const string Small = " a an the my me i im i'm u you your ur it its it's is on in at to of and or now then again back right here there ok okay yes yeah yep sure so just this that these for with like up down over away go going goes gone come coming get getting got keep keeping still already do doing did done give giving make making please owner master mistress boss love of course ";
 
-    /// <summary>Did she only say back what you told her? "give yora a dote" and then "doting yora".</summary>
+    /// <summary>Did she only say back what you told her? "give her a dote" and then "doting her".</summary>
     /// <param name="did">What she's doing about it.</param>
     public static bool Echoes(string line, string message, string did)
     {
