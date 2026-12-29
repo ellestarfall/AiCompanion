@@ -54,8 +54,6 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
     public float HipsUp = 0.1f, HipsForward;
     /// <summary>Where her feet go for that, from last time.</summary>
-    /// <summary>Zones where you sat down, and whether seats there are marked at foot height.</summary>
-    public Dictionary<uint, bool> SeatsAtFeet = [];
     public float FitForward = 0.3f, FitUp = -0.45f;
     /// <summary>Which way seats face, in quarter turns. Learned the same way.</summary>
     public int SeatTurns;
@@ -76,7 +74,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.23.3";
+    private const string Version = "0.23.4";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -187,7 +185,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         Commands.AddHandler(Command, new CommandInfo((_, args) =>
         {
-            if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(SaveReport);
+            if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(() => SaveReport());
             else ToggleWindow();
         }) { HelpMessage = "Open the AI Companion window." });
         PluginInterface.UiBuilder.Draw += Draw;
@@ -348,6 +346,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
                             && o.Address != player.Address && o.Address != actor.Address
                             && (Vector3.Distance(o.Position, player.Position) < 5f || Vector3.Distance(o.Position, follower.Position) < 5f))
                 .Select(o => o.Position).ToList();
+            if (watchedZone != ClientState.TerritoryType) { watchedZone = ClientState.TerritoryType; world.NewPlace(); }
+            // You and other real people show her what can be walked through. Not someone on a chair or bed, or in the air.
+            if (!Condition.Any(OnlyWithYou))
+                foreach (var o in Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.ObjectIndex < 200 && Vector3.Distance(o.Position, player.Position) < 8f))
+                    if (((Character*)o.Address)->Mode is CharacterModes.Normal or CharacterModes.EmoteLoop && !((Character*)o.Address)->IsJumping() && world.Watch(o.Address, o.Position, 0.25f) is { } passable) ChatLog($"   {passable}\n");
+        }
+        if (follower.GaveUp != gaveUp)
+        {
+            gaveUp = follower.GaveUp;
+            if (pathReports++ < 4) SaveReport("path-report.txt");
         }
         follower.Update(player.Position, native->IsJumping(), closeness, dt, stay);
         post = stay ? (ClientState.TerritoryType, follower.Position, follower.Rotation) : null;
@@ -1222,9 +1230,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var sat = false;
         foreach (var o in options.OrderBy(o => o.Cost).Take(12))
         {
-            if (!follower.SitOn(o.At, o.Facing, (config.SeatsAtFeet ??= []).TryGetValue(ClientState.TerritoryType, out var feet) ? feet : null)) continue;
+            if (!follower.SitOn(o.At, o.Facing)) continue;
             stay = false;
-            log.AppendLine($"chose {o.At:F2} facing={o.Facing:F2}, {follower.SeatWhy}");
+            log.AppendLine($"chose {o.At:F2} facing={o.Facing:F2}");
             sat = true;
             break;
         }
@@ -1241,8 +1249,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Once she's sitting, checks where her hips really are and settles them onto the seat.</summary>
     private void FitSeat(float dt)
     {
-        // Marked at the feet: exactly on the mark is right for any size.
-        if (!follower.InChair || !follower.Seated || actor.Acting || follower.SeatAtFeet) { onSeat = 0; if (!follower.InChair) fitted = false; return; }
+        if (!follower.InChair || !follower.Seated || actor.Acting) { onSeat = 0; if (!follower.InChair) fitted = false; return; }
         if ((onSeat += dt) < 0.3f || CompanionActor.Hips(actor.Live) is not { } hips) return;
         var want = (Forward: Math.Clamp(config.HipsForward - hips.Forward, -0.9f, 0.9f), Up: Math.Clamp(config.HipsUp - hips.Up, -1.3f, 0.4f));
         var now = follower.SeatFit;
@@ -1281,8 +1288,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Anything else means it matched the wrong seat.
             if (MathF.Abs(up) < 0.4f && MathF.Abs(front) < 0.4f) (config.HipsUp, config.HipsForward) = (up, front);
         }
-        if (MathF.Abs(d.Y) < 0.12f) (config.SeatsAtFeet ??= [])[ClientState.TerritoryType] = true;
-        else if (d.Y is > -0.8f and < -0.3f) (config.SeatsAtFeet ??= [])[ClientState.TerritoryType] = false;
         // Only a seat with a single side says for sure which way "front" is.
         var sides = Enumerable.Range(0, 4).Where(i => (seat.Sides & 1 << i) != 0).ToList();
         if (sides.Count == 1) config.SeatTurns = ((int)MathF.Round(Follower.WrapAngle(turned - SideAngles[sides[0]]) / (MathF.PI / 2f)) + 4) % 4;
@@ -1316,6 +1321,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the chat log."); }
     }
 
+    private uint watchedZone;
+    private int gaveUp, pathReports;
     private readonly Queue<(Vector3 Hips, float Turned, string Line)> motion = new();
     private float motionIn, motionQuiet, lastTurned;
 
@@ -1482,7 +1489,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Writes the last 30 seconds of movement and the nearby collision next to the plugin file.</summary>
-    private void SaveReport()
+    /// <param name="quiet">Another file to add it to, without saying so.</param>
+    private void SaveReport(string? quiet = null)
     {
         if (!present || Objects.LocalPlayer is not { } player) { Chat.Print("Spawn her first.", "AI Companion"); return; }
         var text = new StringBuilder();
@@ -1493,6 +1501,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         foreach (var line in history) text.AppendLine(line);
         GameWorld.Describe(text, "you", player.Position);
         GameWorld.Describe(text, "her", follower.Position);
+        if (quiet != null)
+        {
+            var file = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, quiet);
+            try { if (pathReports <= 1) File.WriteAllText(file, text.ToString()); else File.AppendAllText(file, text.ToString()); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the movement report."); }
+            return;
+        }
         var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "movement-report.txt");
         File.WriteAllText(path, text.ToString());
         Chat.Print("Movement report saved.", "AI Companion");

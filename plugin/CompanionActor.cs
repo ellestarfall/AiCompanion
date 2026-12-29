@@ -111,6 +111,9 @@ internal sealed unsafe class CompanionActor
         chara->CurrentWorld = source->CurrentWorld;
         chara->CharacterSetup.CopyFromCharacter(chara, CopyFlags.None);
 
+        // While you sit on something, the game draws you a bit away from where you are. That came along with the copy.
+        chara->GameObject.DrawOffset = Vector3.Zero;
+
         // A fresh level 1 adventurer. The HP comes from her name, so it's always the same for her.
         health = 120;
         foreach (var c in name) health = 120 + (health * 7 + c) % 41;
@@ -154,6 +157,9 @@ internal sealed unsafe class CompanionActor
             chara->GameObject.EnableDraw();
             Drawn = true;
         }
+
+        // Once more when she's there, in case another plugin copied it too.
+        if (framesAlive is 5 or 30 or 90 && (Vector3)chara->GameObject.DrawOffset is var off && off.Length() > 0.001f && (MathF.Abs(off.X) + MathF.Abs(off.Z) > 0.02f || off.Y < -0.2f)) chara->GameObject.SetDrawOffset(0, 0, 0);
 
         chara->GameObject.SetPosition(body.Position.X, body.Position.Y, body.Position.Z);
         chara->GameObject.SetRotation(body.Rotation);
@@ -287,7 +293,9 @@ internal sealed unsafe class CompanionActor
         }
         if (found < 2) return null;
         var at = sum / 2f * (Vector3)skeleton->Transform.Scale;
-        return float.IsFinite(at.X + at.Y + at.Z) && at.Length() < 4f ? (at.Z, at.Y) : null;
+        // The game can draw someone away from where they are, like you on a chair. That counts too.
+        var off = (Vector3)chara->GameObject.DrawOffset;
+        return float.IsFinite(at.X + at.Y + at.Z) && at.Length() < 4f ? (at.Z + off.Z, at.Y + off.Y) : null;
     }
 
     /// <summary>Only for show on her target bar.</summary>

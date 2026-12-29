@@ -22,6 +22,57 @@ internal sealed unsafe class GameWorld(IDalamudPluginInterface pi) : IWorld
     /// </summary>
     private static bool Cast(Vector3 from, Vector3 direction, float reach, out RaycastHit hit, bool sightOnly = false)
     {
+        var start = from;
+        for (var i = 0; i < 4; i++)
+        {
+            if (!CastOnce(from, direction, reach, out hit, sightOnly)) return false;
+            if (!Passable(hit))
+            {
+                hit.Distance = Vector3.Distance(start, hit.Point);
+                return true;
+            }
+            var past = Vector3.Distance(from, hit.Point) + 0.01f;
+            from += direction * past;
+            if ((reach -= past) <= 0) return false;
+        }
+        hit = default;
+        return false;
+    }
+
+    // Things that look solid from here but that people walk through, like the surface of a bath.
+    private static readonly List<(nint Object, ulong Material, Vector3 At)> through = [];
+    private readonly Dictionary<nint, (Vector3 At, float Still)> watched = [];
+
+    private static bool Passable(in RaycastHit hit)
+    {
+        foreach (var t in through)
+            if (t.Object == (nint)hit.Object && t.Material == hit.Material && MathF.Abs(t.At.Y - hit.Point.Y) < 0.04f && Vector2.Distance(new(t.At.X, t.At.Z), new(hit.Point.X, hit.Point.Z)) < 5f) return true;
+        return false;
+    }
+
+    public void NewPlace()
+    {
+        through.Clear();
+        watched.Clear();
+    }
+
+    /// <summary>Somebody standing still below something that seems like ground means it isn't.</summary>
+    /// <returns>What was found, for the log, or null.</returns>
+    public string? Watch(nint who, Vector3 feet, float dt)
+    {
+        var still = watched.TryGetValue(who, out var was) && Vector3.Distance(was.At, feet) < 0.05f ? was.Still + dt : 0f;
+        watched[who] = (feet, still);
+        if (still < 0.75f || through.Count >= 40) return null;
+        if (!Cast(feet + new Vector3(0, 0.75f, 0), -Vector3.UnitY, 3f, out var lid) || lid.Point.Y < feet.Y + 0.15f) return null;
+        // Only if there's real ground right where they stand, below it.
+        var below = lid.Point - new Vector3(0, 0.02f, 0);
+        if (!Cast(below, -Vector3.UnitY, 2f, out var floor) || MathF.Abs(floor.Point.Y - feet.Y) > 0.12f) return null;
+        through.Add(((nint)lid.Object, lid.Material, lid.Point));
+        return $"passable: at {lid.Point:F2}, material {lid.Material:X}, {lid.Point.Y - floor.Point.Y:F2} above the floor";
+    }
+
+    private static bool CastOnce(Vector3 from, Vector3 direction, float reach, out RaycastHit hit, bool sightOnly)
+    {
         hit = default;
         var framework = Framework.Instance();
         var module = framework == null ? null : framework->BGCollisionModule;

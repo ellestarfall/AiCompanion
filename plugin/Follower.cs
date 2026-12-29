@@ -399,7 +399,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     }
 
     // A real chair or bench: where she sits, which way she faces, and where she stands to sit down.
-    private sealed record Seat(Vector3 At, float Facing, Vector3 Stand, Vector3 Anchor, bool AtFeet)
+    private sealed record Seat(Vector3 At, float Facing, Vector3 Stand, Vector3 Anchor)
     {
         public enum Step { Walking, Turning, Down, On, Up }
         public Step Now;
@@ -412,23 +412,22 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// Where her feet go compared to the seat, forward and up, so that it's her hips that end up on it.
     /// </summary>
     public (float Forward, float Up) SeatFit = (0.3f, -0.45f);
-    private Vector3 OnSeat(Seat s) => s.AtFeet ? s.At : s.At + new Vector3(MathF.Sin(s.Facing) * SeatFit.Forward, SeatFit.Up, MathF.Cos(s.Facing) * SeatFit.Forward);
+    private Vector3 OnSeat(Seat s) => s.At + new Vector3(MathF.Sin(s.Facing) * SeatFit.Forward, SeatFit.Up, MathF.Cos(s.Facing) * SeatFit.Forward);
     private Task<List<Vector3>>? seatRoute;
 
     /// <summary>She's sitting on furniture, not on the ground.</summary>
     public bool InChair => seat is { Now: Seat.Step.Down or Seat.Step.On or Seat.Step.Up };
-
-    /// <summary>This seat's mark is where the feet go, so she sits right on the mark, like the game does with you.</summary>
-    public bool SeatAtFeet => seat is { AtFeet: true };
-
-    /// <summary>What the last seat looked like, for the log.</summary>
-    public string SeatWhy { get; private set; } = string.Empty;
 
     /// <summary>On her way to a seat, or using one.</summary>
     public bool UsingSeat => seat != null;
 
     /// <summary>Where she's sitting or about to, so she can pick a different one.</summary>
     public Vector3? SeatAt => seat?.At;
+
+    /// <summary>Counts how often she couldn't get where she wanted, for the log.</summary>
+    public int GaveUp { get; private set; }
+    private int parkFails;
+    private bool squeezed;
 
     /// <summary>Finished with whatever she was last told to do, so the next thing can start.</summary>
     public bool Settled => visit is (null or { Where: not null, Ready: true }) && outing is not { Timed: true } && leap == null && !parking && !turning && !askedToFace && !wantJump && spinLeft <= 0
@@ -483,8 +482,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// <summary>
     /// Walks to a seat, turns around and sits down on it. She stays there until told otherwise, or you walk off.
     /// </summary>
-    /// <param name="atFeet">Whether the marks here are at foot height, if that's known from watching you sit.</param>
-    public bool SitOn(Vector3 at, float facing, bool? atFeet = null)
+    public bool SitOn(Vector3 at, float facing)
     {
         var ahead = new Vector3(MathF.Sin(facing), 0, MathF.Cos(facing));
         Vector3? stand = null;
@@ -498,12 +496,8 @@ public sealed class Follower(IWorld world, int seed = 0)
         }
         if (stand is not { } spot) return false;
 
-        // Some seats are marked on top, others down where the feet go. Then the seat itself is above the mark, or the floor is level with it.
-        var top = world.Ground(at, out var high) ? high - at.Y : 0f;
-        var low = atFeet ?? (top is > 0.15f and < 0.75f || spot.Y > at.Y - 0.2f);
-        SeatWhy = $"mark at {(low ? "her feet" : "the top")}{(atFeet != null ? ", seen from you" : "")}; seat {top:F2} above it, floor in front {spot.Y - at.Y:F2}";
         Relax();
-        var next = new Seat(at, facing, spot, playerGround, low);
+        var next = new Seat(at, facing, spot, playerGround);
         wantJump = false;
         spinLeft = 0;
         CantReach = false;
@@ -1034,7 +1028,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         var near = Vector3.Dot(toHer, right) >= 0 ? 1f : -1f;
         var outward = away > 0.3f ? toHer / away : -ahead;
         // Already standing somewhere good, and you haven't moved or turned since.
-        if (parked && MathF.Abs(WrapAngle(look - parkFacing)) < 0.12f && sideAnchor is { } was && Flat(playerGround - was).Length() < 0.3f && !Taken(Position, 0.5f)) return;
+        if (parked && MathF.Abs(WrapAngle(look - parkFacing)) < 0.12f && sideAnchor is { } was && Flat(playerGround - was).Length() < 0.3f && (squeezed || !Taken(Position, 0.5f))) return;
 
         (Vector3 At, float Dislike)[] wanted = spot switch
         {
@@ -1050,6 +1044,9 @@ public sealed class Follower(IWorld world, int seed = 0)
         // Told to be right in front, she fits herself in between.
         var room = spot == Spot.Front ? 0.4f : 0.65f;
         var near1 = spot == Spot.Front ? 0.2f : 0.35f;
+        // In a crowd or a small place she'll stand closer to people than she'd like, before there's no room at all.
+        if (room > 0.45f && !wanted.SelectMany(w => Nearby.Select(n => playerGround + Turned(w.At, n.Turn) * n.Out)).Any(p => !Taken(p, room) && world.Ground(p, out var h) && MathF.Abs(h - playerGround.Y) <= 0.5f && Clear(playerGround, p with { Y = h })))
+            room = 0.42f;
         if (Flat(playerGround + wanted[0].At - Position).Length() < near1 && !Taken(Position, room))
         {
             // Already in the right place, so at most she turns.
@@ -1079,6 +1076,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             // Working out a way round is slow, so only for the best spot, and not every frame.
             if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way)) break;
 
+            squeezed = false;
             parkSlot = slot;
             parkVia.Clear();
             parkVia.AddRange(way);
@@ -1108,6 +1106,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         // Keeps trying for a bit, in case someone's just passing, then says so.
         if (sideAnchor != null || ++tries < (waitForTurn ? 3 : 2)) return;
         NoRoom = true;
+        GaveUp++;
         Relax();
     }
 
@@ -1336,8 +1335,12 @@ public sealed class Follower(IWorld world, int seed = 0)
         if (parking)
         {
             moving = true;
-            if (parkVia.Count == 0 && remaining < 0.05f)
+            // Close enough, if something solid keeps her from the exact spot.
+            var against = blockedTime > 0.15f && remaining < 0.4f;
+            if (parkVia.Count == 0 && (remaining < 0.05f || against))
             {
+                squeezed = against;
+                parkFails = 0;
                 parking = moving = false;
                 speed = MathF.Min(speed, 0.3f);
                 Arrive();
@@ -1624,6 +1627,14 @@ public sealed class Follower(IWorld world, int seed = 0)
             parking = moving = false;
             parkVia.Clear();
             parkCooldown = 2f;
+            GaveUp++;
+            // No room to get any nearer: this will do, rather than bumping into things over and over.
+            if (seat == null && visit == null && outing == null && ++parkFails >= 2 && Flat(playerGround - Position).Length() < 2.5f)
+            {
+                Relax();
+                FacePlayer();
+                return;
+            }
             if (seat != null) { LeaveSeat(); CantReach = true; }
             if (visit != null) visit.Arrived = true;
             if (outing != null) outing.Pause = 0.8f;
