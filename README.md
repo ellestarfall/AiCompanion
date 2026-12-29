@@ -1,6 +1,6 @@
 # AI Companion
 
-A companion for Final Fantasy XIV who follows you around, reacts to your emotes, and talks to you by tell. She only exists on your screen, unless you share a sync code with friends who have the plugin too.
+A companion for Final Fantasy XIV who follows you around, reacts to your emotes, and talks to you by tell. She only exists on your screen, unless you and a friend who has the plugin add each other's friend codes.
 
 ## Install
 

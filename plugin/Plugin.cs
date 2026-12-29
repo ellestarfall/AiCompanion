@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Configuration;
 using Dalamud.Game.Chat;
@@ -35,8 +37,13 @@ public sealed class Config : IPluginConfiguration
     public string Key = string.Empty;
     /// <summary>The Groq key, kept the same way.</summary>
     public string GroqKey = string.Empty;
-    /// <summary>The code you share with friends, scrambled like the keys.</summary>
-    public string SyncCode = string.Empty;
+    /// <summary>Your own short code, which friends add.</summary>
+    public string UserCode = string.Empty;
+    /// <summary>What proves the code is yours, scrambled like the keys.</summary>
+    public string UserKey = string.Empty;
+    /// <summary>The codes of friends you added.</summary>
+    public List<string> FriendCodes = [];
+    public string SyncServer = string.Empty;
     public string MuseKey = string.Empty;
     /// <summary>The most Muse may cost in a month, in dollars.</summary>
     public float MuseLimit = 10f;
@@ -45,6 +52,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
     public float HipsUp = 0.1f, HipsForward;
     /// <summary>Where her feet go for that, from last time.</summary>
+    /// <summary>Zones where you sat down, and whether seats there are marked at foot height.</summary>
+    public Dictionary<uint, bool> SeatsAtFeet = [];
     public float FitForward = 0.3f, FitUp = -0.45f;
     /// <summary>Which way seats face, in quarter turns. Learned the same way.</summary>
     public int SeatTurns;
@@ -65,7 +74,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.21.2";
+    private const string Version = "0.22.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -100,7 +109,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly CompanionActor actor = new();
     private readonly Wardrobe wardrobe;
     private readonly Friends friends;
-    private string syncInput = string.Empty, syncNote = string.Empty;
+    private string friendInput = string.Empty, syncNote = string.Empty;
     private readonly Touches touches;
     private readonly HashSet<string> herLabels = [];
     private float tellSlappy, quietTouch;
@@ -163,8 +172,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         reactions = new Reactions(Data);
         actor.Repeats = reactions.Repeats;
         friends = new Friends(Objects, Log, wardrobe, reactions.Repeats, reactions.Exists);
-        syncInput = Secret.Unlock(config.SyncCode);
-        if (SyncCode.Read(syncInput) is { } shared) friends.Use(shared);
+        (config.FriendCodes ??= []).RemoveAll(c => !SyncCode.Fits(c));
+        me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
+        if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
+        UseSync();
         voices = new Voices(Data, Interop);
         chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
         clicker = new Clicker(GameGui, Targets, Objects);
@@ -226,6 +237,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Friends' companions show up whether yours is out or not.
             if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             else friends.Hide();
+            if (friends.Taken)
+            {
+                NewCode();
+                UseSync();
+                Chat.Print($"Your friend code was already in use, so you have a new one: {me.Code}. Friends who added the old one need this one instead.", "AI Companion");
+            }
         }
         catch (Exception e)
         {
@@ -1173,9 +1190,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var sat = false;
         foreach (var o in options.OrderBy(o => o.Cost).Take(12))
         {
-            if (!follower.SitOn(o.At, o.Facing)) continue;
+            if (!follower.SitOn(o.At, o.Facing, (config.SeatsAtFeet ??= []).TryGetValue(ClientState.TerritoryType, out var feet) ? feet : null)) continue;
             stay = false;
-            log.AppendLine($"chose {o.At:F2} facing={o.Facing:F2}");
+            log.AppendLine($"chose {o.At:F2} facing={o.Facing:F2}, {follower.SeatWhy}");
             sat = true;
             break;
         }
@@ -1192,7 +1209,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Once she's sitting, checks where her hips really are and settles them onto the seat.</summary>
     private void FitSeat(float dt)
     {
-        if (!follower.InChair || !follower.Seated || actor.Acting) { onSeat = 0; if (!follower.InChair) fitted = false; return; }
+        // Marked at the feet: exactly on the mark is right for any size.
+        if (!follower.InChair || !follower.Seated || actor.Acting || follower.SeatAtFeet) { onSeat = 0; if (!follower.InChair) fitted = false; return; }
         if ((onSeat += dt) < 0.3f || CompanionActor.Hips(actor.Live) is not { } hips) return;
         var want = (Forward: Math.Clamp(config.HipsForward - hips.Forward, -0.9f, 0.9f), Up: Math.Clamp(config.HipsUp - hips.Up, -1.3f, 0.4f));
         var now = follower.SeatFit;
@@ -1231,6 +1249,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Anything else means it matched the wrong seat.
             if (MathF.Abs(up) < 0.4f && MathF.Abs(front) < 0.4f) (config.HipsUp, config.HipsForward) = (up, front);
         }
+        if (MathF.Abs(d.Y) < 0.12f) (config.SeatsAtFeet ??= [])[ClientState.TerritoryType] = true;
+        else if (d.Y is > -0.8f and < -0.3f) (config.SeatsAtFeet ??= [])[ClientState.TerritoryType] = false;
         // Only a seat with a single side says for sure which way "front" is.
         var sides = Enumerable.Range(0, 4).Where(i => (seat.Sides & 1 << i) != 0).ToList();
         if (sides.Count == 1) config.SeatTurns = ((int)MathF.Round(Follower.WrapAngle(turned - SideAngles[sides[0]]) / (MathF.PI / 2f)) + 4) % 4;
@@ -1438,25 +1458,67 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(!keys.Any ? "Paste a key here so she can really talk" : aiStatus.Length > 0 ? aiStatus : input.Length > 0 ? "In use" : "Optional: more keys mean she can talk for longer");
     }
 
-    /// <summary>One box: a friend's code goes in as it is, and just the server's address turns into a new code to give to friends.</summary>
-    private void DrawSync()
+    private SyncCode me;
+    private bool finding;
+    private readonly CancellationTokenSource closing = new();
+
+    private void NewCode()
     {
-        ImGui.InputText("Sync Code", ref syncInput, 200, ImGuiInputTextFlags.Password);
-        if (ImGui.IsItemDeactivatedAfterEdit())
+        me = SyncCode.New();
+        (config.UserCode, config.UserKey) = (me.Code, Secret.Lock(me.Key));
+        PluginInterface.SavePluginConfig(config);
+    }
+
+    /// <summary>Connects if you've added anyone, or tells the server who your friends are now.</summary>
+    private void UseSync()
+    {
+        friends.Use(me, config.SyncServer ??= string.Empty, config.FriendCodes);
+        if (finding || config.FriendCodes.Count == 0) return;
+        finding = true;
+        _ = Task.Run(() => Sync.Find(found => later.Enqueue(() =>
         {
-            var typed = syncInput.Trim();
-            var code = SyncCode.Read(typed);
-            var made = code != null && !typed.Contains(code.Secret, StringComparison.OrdinalIgnoreCase);
-            syncNote = typed.Length > 0 && code == null ? "That isn't a sync code" : string.Empty;
-            syncInput = code?.Text ?? string.Empty;
-            if (made) ImGui.SetClipboardText(syncInput);
-            if (made) Chat.Print("New sync code made and copied. Paste it to your friends, and keep it private: anyone with it can join.", "AI Companion");
-            config.SyncCode = Secret.Lock(syncInput);
+            if (found == config.SyncServer) return;
+            config.SyncServer = found;
             PluginInterface.SavePluginConfig(config);
-            later.Enqueue(() => friends.Use(code));
+            friends.Use(me, found, config.FriendCodes);
+        }), closing.Token));
+    }
+
+    /// <summary>Your code to give to friends, a box for theirs, and the ones you've added.</summary>
+    private void DrawSync(float width)
+    {
+        if (ImGui.Button($"Your Code: {me.Code}", new Vector2(width, 0))) { ImGui.SetClipboardText(me.Code); syncNote = "Copied"; }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click to copy it, and give it to friends.\nYou see each other's companions once you've both added each other.");
+        ImGui.SetNextItemWidth(width);
+        var entered = ImGui.InputText("Add Friend", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Type a friend's code and press Enter");
+        if (entered)
+        {
+            var code = SyncCode.Read(friendInput);
+            syncNote = code == null ? "That isn't a friend code. It's 6 letters and numbers." : code == me.Code ? "That's your own code" : config.FriendCodes.Contains(code) ? "Already added" : config.FriendCodes.Count >= 30 ? "30 friends is the most" : string.Empty;
+            if (syncNote.Length == 0)
+            {
+                friendInput = string.Empty;
+                config.FriendCodes.Add(code!);
+                PluginInterface.SavePluginConfig(config);
+                later.Enqueue(UseSync);
+            }
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(syncNote.Length > 0 ? syncNote : syncInput.Length == 0 ? "Paste a friend's code here to see each other's companions" : $"{friends.Status}\nClick Copy Code to share it");
-        if (syncInput.Length > 0 && ImGui.Button("Copy Code", new Vector2(200, 0))) ImGui.SetClipboardText(syncInput);
+        if (syncNote.Length > 0) ImGui.TextDisabled(syncNote);
+        foreach (var code in config.FriendCodes.ToArray())
+        {
+            if (ImGui.SmallButton($"X##{code}"))
+            {
+                config.FriendCodes.Remove(code);
+                PluginInterface.SavePluginConfig(config);
+                later.Enqueue(UseSync);
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
+            ImGui.SameLine();
+            if (friends.Online(code)) ImGui.TextUnformatted($"{code} (online)");
+            else ImGui.TextDisabled(code);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
+        }
     }
 
     private void DrawWindow()
@@ -1517,7 +1579,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.SetNextItemWidth(width);
             DrawKey("Gemini Key", ref geminiInput);
             ImGui.SetNextItemWidth(width);
-            DrawSync();
+            DrawSync(width);
         }
         ImGui.End();
     }
@@ -1538,6 +1600,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             else Framework.RunOnFrameworkThread(All).Wait(TimeSpan.FromSeconds(2));
         }
         catch (Exception e) { Log.Error(e, "Couldn't remove the companion while unloading."); }
+        closing.Cancel();
         brain.Dispose();
         chat.Dispose();
         voices.Dispose();

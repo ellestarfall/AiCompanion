@@ -399,7 +399,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     }
 
     // A real chair or bench: where she sits, which way she faces, and where she stands to sit down.
-    private sealed record Seat(Vector3 At, float Facing, Vector3 Stand, Vector3 Anchor)
+    private sealed record Seat(Vector3 At, float Facing, Vector3 Stand, Vector3 Anchor, bool AtFeet)
     {
         public enum Step { Walking, Turning, Down, On, Up }
         public Step Now;
@@ -412,11 +412,17 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// Where her feet go compared to the seat, forward and up, so that it's her hips that end up on it.
     /// </summary>
     public (float Forward, float Up) SeatFit = (0.3f, -0.45f);
-    private Vector3 OnSeat(Seat s) => s.At + new Vector3(MathF.Sin(s.Facing) * SeatFit.Forward, SeatFit.Up, MathF.Cos(s.Facing) * SeatFit.Forward);
+    private Vector3 OnSeat(Seat s) => s.AtFeet ? s.At : s.At + new Vector3(MathF.Sin(s.Facing) * SeatFit.Forward, SeatFit.Up, MathF.Cos(s.Facing) * SeatFit.Forward);
     private Task<List<Vector3>>? seatRoute;
 
     /// <summary>She's sitting on furniture, not on the ground.</summary>
     public bool InChair => seat is { Now: Seat.Step.Down or Seat.Step.On or Seat.Step.Up };
+
+    /// <summary>This seat's mark is where the feet go, so she sits right on the mark, like the game does with you.</summary>
+    public bool SeatAtFeet => seat is { AtFeet: true };
+
+    /// <summary>What the last seat looked like, for the log.</summary>
+    public string SeatWhy { get; private set; } = string.Empty;
 
     /// <summary>On her way to a seat, or using one.</summary>
     public bool UsingSeat => seat != null;
@@ -477,7 +483,8 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// <summary>
     /// Walks to a seat, turns around and sits down on it. She stays there until told otherwise, or you walk off.
     /// </summary>
-    public bool SitOn(Vector3 at, float facing)
+    /// <param name="atFeet">Whether the marks here are at foot height, if that's known from watching you sit.</param>
+    public bool SitOn(Vector3 at, float facing, bool? atFeet = null)
     {
         var ahead = new Vector3(MathF.Sin(facing), 0, MathF.Cos(facing));
         Vector3? stand = null;
@@ -491,8 +498,12 @@ public sealed class Follower(IWorld world, int seed = 0)
         }
         if (stand is not { } spot) return false;
 
+        // Some seats are marked on top, others down where the feet go. Then the seat itself is above the mark, or the floor is level with it.
+        var top = world.Ground(at, out var high) ? high - at.Y : 0f;
+        var low = atFeet ?? (top is > 0.15f and < 0.75f || spot.Y > at.Y - 0.2f);
+        SeatWhy = $"mark at {(low ? "her feet" : "the top")}{(atFeet != null ? ", seen from you" : "")}; seat {top:F2} above it, floor in front {spot.Y - at.Y:F2}";
         Relax();
-        var next = new Seat(at, facing, spot, playerGround);
+        var next = new Seat(at, facing, spot, playerGround, low);
         wantJump = false;
         spinLeft = 0;
         CantReach = false;

@@ -21,6 +21,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         public required SyncState State;
         public readonly CompanionActor Actor = new() { Untouchable = true };
         public string? Look, LookId, Worn;
+        public nint Owner;
         public float Silent, Retry;
         public int Played;
         public bool Placed;
@@ -30,9 +31,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
     }
 
     private readonly Dictionary<string, Friend> friends = [];
-    private readonly Dictionary<nint, string> owners = [];
-    // New each time, so it says nothing about you.
-    private readonly string id = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+    private string id = string.Empty;
     private Sync? sync;
     private SyncState? told;
     private float sinceTold, sinceLook, lookAround;
@@ -40,13 +39,32 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
     private int once;
     private bool sendLook;
 
-    public string Status => sync == null ? "Off" : sync.Connected ? friends.Count switch { 0 => "Connected, no friends' companions right now", 1 => "Connected, 1 friend's companion", var n => $"Connected, {n} friends' companions" } : sync.Status;
+    public string Status => sync == null ? "Off" : sync.Status;
+    public bool Taken => sync is { Taken: true };
 
-    public void Use(SyncCode? code)
+    /// <summary>How it is with one friend, in a few words.</summary>
+    public string About(string code) => sync is not { Connected: true } ? Status
+        : friends.TryGetValue(code, out var f) ? f.Placed ? $"Online, {f.State.Name} is here" : $"Online, {f.State.Name} shows up when you're near each other"
+        : sync.Here.Contains(code) ? "Online" : "Offline, or hasn't added your code yet";
+
+    public bool Online(string code) => sync?.Here.Contains(code) == true;
+
+    /// <param name="server">The sync server's address.</param>
+    /// <param name="codes">The friends you added. Nobody added means there's nothing to connect for.</param>
+    public void Use(SyncCode code, string server, IReadOnlyCollection<string> codes)
     {
+        if (codes.Count > 0 && server.Length > 0 && sync is { Taken: false } && id == code.Code && at == server)
+        {
+            sync.Change(codes);
+            foreach (var left in friends.Keys.Except(codes).ToList()) { friends[left].Actor.Despawn(); friends.Remove(left); }
+            return;
+        }
         Stop();
-        if (code != null) sync = new Sync(code);
+        (id, at) = (code.Code, server);
+        if (codes.Count > 0 && server.Length > 0) sync = new Sync(code, server, codes);
     }
+
+    private string at = string.Empty;
 
     public void Stop()
     {
@@ -92,7 +110,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         if (sync.Joined()) { sendLook = look.Length > 0; told = null; }
         var single = act.Emote != 0 || act.Outro != 0;
         if (single) once++;
-        var state = new SyncState(id, sync.Owner(owner.Name.TextValue, owner.HomeWorld.RowId), name, MathF.Round(body.Position.X, 3), MathF.Round(body.Position.Y, 3), MathF.Round(body.Position.Z, 3), MathF.Round(body.Rotation, 3),
+        var state = new SyncState(id, Sync.Owner(id, owner.Name.TextValue, owner.HomeWorld.RowId), name, MathF.Round(body.Position.X, 3), MathF.Round(body.Position.Y, 3), MathF.Round(body.Position.Z, 3), MathF.Round(body.Rotation, 3),
             (int)body.Gait, MathF.Round(body.Playback, 2), body.InChair, act.Dance, act.DanceIntro, act.Pose, act.PoseIntro, act.Emote, act.Outro, voice, once, lookId);
         // Right away for anything new, a few times a second while moving, and now and then so they know she's still here.
         var changed = told == null || single || state.Gait != told.Gait || state.Dance != told.Dance || state.Pose != told.Pose || state.Look != told.Look || state.Voice != told.Voice;
@@ -117,9 +135,9 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         if ((lookAround -= dt) <= 0)
         {
             lookAround = 0.5f;
-            owners.Clear();
-            foreach (var o in objects)
-                if (o is IPlayerCharacter p && o.ObjectIndex < 200 && o.Address != you.Address) owners[o.Address] = sync.Owner(p.Name.TextValue, p.HomeWorld.RowId);
+            var near = objects.Where(o => o.ObjectIndex < 200 && o.Address != you.Address).OfType<IPlayerCharacter>().ToList();
+            foreach (var f in friends.Values)
+                f.Owner = near.FirstOrDefault(p => Sync.Owner(f.State.Id, p.Name.TextValue, p.HomeWorld.RowId) == f.State.Owner)?.Address ?? 0;
         }
 
         foreach (var (key, f) in friends.ToList())
@@ -131,7 +149,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
                 friends.Remove(key);
                 continue;
             }
-            var owner = objects.FirstOrDefault(o => o.ObjectIndex < 200 && owners.TryGetValue(o.Address, out var who) && who == f.State.Owner);
+            var owner = f.Owner == 0 ? null : objects.FirstOrDefault(o => o.ObjectIndex < 200 && o.Address == f.Owner);
             if (owner == null || Vector3.Distance(f.State.At, you.Position) > 120f)
             {
                 f.Actor.Despawn();
@@ -146,7 +164,6 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
     {
         if (m.State is { } s)
         {
-            if (s.Id == id) return;
             if (!friends.TryGetValue(s.Id, out var f))
             {
                 if (friends.Count >= Most) return;
