@@ -50,6 +50,7 @@ internal sealed unsafe class PartyRows : IDisposable
     private const string Addon = "_PartyList";
     private const int Most = 8, RowInts = 43, Trusts = 7, FirstTrust = 353, AllInts = 746, AllStrings = 397, MemberStrings = 23, FirstString = 6;
     // Not anyone's number, so the game never takes her for a person.
+    private const int JobIcons = 62100;
     private const uint MadeUp = 0x0FE0_A1C0;
 
     private readonly IAddonLifecycle lifecycle;
@@ -68,8 +69,6 @@ internal sealed unsafe class PartyRows : IDisposable
     public IReadOnlyList<Pretend> Who = [];
     /// <summary>Who you're targeting, so her row lights up like anyone's.</summary>
     public nint Target;
-    /// <summary>Your own name and job, to tell what your row looks like.</summary>
-    public (string Name, uint Job) You;
 
     public PartyRows(IAddonLifecycle lifecycle, IGameGui gui, IPluginLog log, string notes)
     {
@@ -117,7 +116,7 @@ internal sealed unsafe class PartyRows : IDisposable
                 for (var n = 0; n < RowInts; n++) all[at + n] = ints[8 + n];
                 ref var her = ref *(PartyListNumberArray.PartyListMemberNumberArray*)(all + at);
                 her.Level = 1;
-                if (You.Job > 0 && who.Job > 0) her.ClassIconId = her.ClassIconId - (int)You.Job + (int)who.Job;
+                her.ClassIconId = JobIcons + (int)who.Job;
                 her.CurrentHealth = her.MaxHealth = (int)who.Health;
                 her.CurrentMana = her.MaxMana = 10000;
                 her.ShieldsPercentage = her.EnmityPercent = her.EnmityLevel = her.StatusCount = 0;
@@ -147,7 +146,7 @@ internal sealed unsafe class PartyRows : IDisposable
                 var row = string.Join(' ', Enumerable.Range(0, RowInts).Select(n => ints[8 + n]));
                 var mark = Marshal.PtrToStringUTF8(texts[FirstString]) ?? string.Empty;
                 static string Codes(string t) => string.Concat(t.Select(c => c is >= ' ' and < (char)127 ? c.ToString() : $"<{(int)c:X}>"));
-                System.IO.File.WriteAllText(notes, $"rows {count}, extra {beside}+{below}, trusts {ints[352]}, chocobo {ints[740]}, pet {ints[741]}, shown at {string.Join(',', Enumerable.Range(0, count).Select(n => ints[8 + n * RowInts + 42]))}\nyour row: {row}\nmark {Codes(mark)}, name {Codes(yours)}\nhers: {Codes(PartyNames.Row(yours, Who[0].Name))}, job {You.Job} -> {Who[0].Job}\n");
+                System.IO.File.WriteAllText(notes, $"rows {count}, extra {beside}+{below}, trusts {ints[352]}, chocobo {ints[740]}, pet {ints[741]}, shown at {string.Join(',', Enumerable.Range(0, count).Select(n => ints[8 + n * RowInts + 42]))}\nyour row: {row}\nmark {Codes(mark)}, name {Codes(yours)}\nhers: {Codes(PartyNames.Row(yours, Who[0].Name))}, job {Who[0].Job}\n");
             }
 
             void Down(ref PartyListNumberArray.PartyListMemberNumberArray m) { if (m.DisplayRow > under) m.DisplayRow += extra; }

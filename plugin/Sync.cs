@@ -46,9 +46,10 @@ public sealed record SyncCode(string Code, string Key)
 /// <param name="Id">Her owner's code.</param>
 /// <param name="Owner">Her owner's name and world, scrambled.</param>
 /// <param name="Look">Which look belongs to this, so it's asked for only once.</param>
+/// <param name="Job">What she's listed as in the party.</param>
 /// <param name="Once">Goes up with every one-time emote, so none plays twice.</param>
 public sealed record SyncState(string Id, string Owner, string Name, float X, float Y, float Z, float Turn, int Gait, float Playback, bool Chair,
-    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look, bool Party = false)
+    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look, bool Party = false, int Job = Jobs.Usual)
 {
     public Vector3 At => new(X, Y, Z);
 
@@ -56,7 +57,7 @@ public sealed record SyncState(string Id, string Owner, string Name, float X, fl
     public bool Sensible => SyncCode.Fits(Id) && Regex.IsMatch(Owner ?? "", "^[0-9a-f]{64}$") && Regex.IsMatch(Look ?? "", "^([0-9a-f]{16})?$")
         && Regex.IsMatch(Name ?? "", "^[A-Z][a-z]{1,14} [A-Z][a-z]{1,14}$")
         && float.IsFinite(X + Y + Z + Turn + Playback) && MathF.Max(MathF.Abs(X), MathF.Max(MathF.Abs(Y), MathF.Abs(Z))) < 20000 && MathF.Abs(Turn) < 100 && Playback is >= 0 and <= 4
-        && Enum.IsDefined((Gait)Gait);
+        && Enum.IsDefined((Gait)Gait) && Job is > 0 and < 100;
 }
 
 /// <summary>One message between friends: how she is, how she looks, that she's gone, what she says in the party, or that you touched someone's companion.</summary>
@@ -281,4 +282,11 @@ public sealed class Sync : IDisposable
         over.Cancel();
         Connected = false;
     }
+}
+
+/// <summary>The job she's listed with in the party.</summary>
+public static class Jobs
+{
+    /// <summary>A fisher, unless you pick something else.</summary>
+    public const int Usual = 18;
 }

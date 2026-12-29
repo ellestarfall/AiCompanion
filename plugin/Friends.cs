@@ -151,9 +151,9 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         var single = act.Emote != 0 || act.Outro != 0;
         if (single) once++;
         var state = new SyncState(id, Sync.Owner(id, owner.Name.TextValue, owner.HomeWorld.RowId), name, MathF.Round(body.Position.X, 3), MathF.Round(body.Position.Y, 3), MathF.Round(body.Position.Z, 3), MathF.Round(body.Rotation, 3),
-            (int)body.Gait, MathF.Round(body.Playback, 2), body.InChair, act.Dance, act.DanceIntro, act.Pose, act.PoseIntro, act.Emote, act.Outro, voice, once, lookId, party);
+            (int)body.Gait, MathF.Round(body.Playback, 2), body.InChair, act.Dance, act.DanceIntro, act.Pose, act.PoseIntro, act.Emote, act.Outro, voice, once, lookId, party, Job);
         // Right away for anything new, a few times a second while moving, and now and then so they know she's still here.
-        var changed = told == null || single || state.Gait != told.Gait || state.Dance != told.Dance || state.Pose != told.Pose || state.Look != told.Look || state.Voice != told.Voice || state.Party != told.Party;
+        var changed = told == null || single || state.Gait != told.Gait || state.Dance != told.Dance || state.Pose != told.Pose || state.Look != told.Look || state.Voice != told.Voice || state.Party != told.Party || state.Job != told.Job;
         var moved = told != null && (Vector3.DistanceSquared(state.At, told.At) > 0.0001f || MathF.Abs(state.Turn - told.Turn) > 0.01f);
         if (!changed && !(moved && sinceTold >= 0.12f) && sinceTold < 3f) return;
         if (sendLook)
@@ -207,6 +207,9 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
 
     public void SayInParty(string line) => sync?.Send(new SyncMessage(Id: id, Say: line));
 
+    /// <summary>What yours is listed as.</summary>
+    public int Job { get; set; } = Jobs.Usual;
+
     /// <summary>Friends' companions in your party. Theirs only counts if the friend is really in it.</summary>
     public List<Pretend> InParty(IReadOnlyList<(string Name, uint World)> members)
     {
@@ -215,7 +218,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         {
             var now = f.State.Party && members.Any(m => Sync.Owner(f.State.Id, m.Name, m.World) == f.State.Owner);
             if (now != f.InParty) OnParty?.Invoke(f.State.Name, f.InParty = now);
-            if (now) found.Add(new Pretend(f.State.Name, CompanionActor.HealthOf(f.State.Name), f.Actor.Job, f.Placed ? f.Actor.Address : 0));
+            if (now) found.Add(new Pretend(f.State.Name, CompanionActor.HealthOf(f.State.Name), (uint)f.State.Job, f.Placed ? f.Actor.Address : 0));
         }
         return found;
     }

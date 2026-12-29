@@ -76,6 +76,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Where her feet go for that, from last time.</summary>
     /// <summary>She's in your party, as far as you and friends with the plugin can see.</summary>
     public bool InParty;
+    /// <summary>The job she's listed with there.</summary>
+    public int Job = Jobs.Usual;
     /// <summary>What she was in the middle of when the plugin was turned off, or null if she wasn't out.</summary>
     public Doing? Last;
     /// <summary>How far behind you she keeps, or zero for the usual.</summary>
@@ -102,7 +104,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.5";
+    private const string Version = "0.24.6";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -502,6 +504,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
 
         WatchMotion(her, dt);
+        friends.Job = config.Job;
         if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, config.InParty, dt);
         if (actor.Drawn) clicker.Update(actor, follower.Position, overWindow, viewport, dt);
         status = !actor.Drawn ? "Loading model..." : stay ? "Staying put" : follower.Wandering ? "Wandering" : $"{follower.Gait}, {follower.Mode}";
@@ -595,10 +598,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lookParty = 0.2f;
         party = PartyPeople.Members(PartyMembers);
         pretends = friends.InParty(party);
-        if (present && config.InParty) pretends.Insert(0, new Pretend(spawnedName, CompanionActor.HealthOf(spawnedName), actor.Job, actor.Address));
-        partyRows.Who = pretends;
+        if (present && config.InParty) pretends.Insert(0, new Pretend(spawnedName, CompanionActor.HealthOf(spawnedName), (uint)config.Job, actor.Address));
+        // A friend may have a newer game than this knows about.
+        partyRows.Who = pretends = [.. pretends.Select(p => JobName((int)p.Job).Length > 0 ? p : p with { Job = Jobs.Usual })];
         partyRows.Target = Targets.Target?.Address ?? 0;
-        if (Objects.LocalPlayer is { } you) partyRows.You = (you.Name.TextValue, you.ClassJob.RowId);
         partyRows.Refresh();
     }
 
@@ -958,7 +961,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.InParty) doing += ", in a party with them";
         if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
     }
 
     /// <param name="waited">Seconds already spent thinking, which count towards the time it takes her to type.</param>
@@ -1711,6 +1714,25 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ImGui.EndPopup();
     }
 
+    /// <summary>What the game calls a job, or nothing if there's no such job.</summary>
+    private static string JobName(int job)
+        => job > 0 && Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>().TryGetRow((uint)job, out var row) && row.Name.ExtractText() is { Length: > 0 } name
+            ? System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name) : string.Empty;
+
+    private void DrawJobs()
+    {
+        if (!ImGui.BeginCombo("Job", JobName(config.Job), ImGuiComboFlags.HeightLarge)) return;
+        foreach (var row in Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>())
+        {
+            var job = (int)row.RowId;
+            if (JobName(job) is not { Length: > 0 } name || !ImGui.Selectable($"{name}##job{job}", config.Job == job)) continue;
+            config.Job = job;
+            PluginInterface.SavePluginConfig(config);
+            lookParty = 0;
+        }
+        ImGui.EndCombo();
+    }
+
     private void DrawVoices()
     {
         if (!ImGui.BeginCombo("Voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
@@ -1896,6 +1918,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
             ImGui.SetNextItemWidth(width);
             DrawVoices();
+
+            ImGui.SetNextItemWidth(width);
+            DrawJobs();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("What she's listed as in the party");
 
             ImGui.SetNextItemWidth(width);
             ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
