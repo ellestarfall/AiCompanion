@@ -68,6 +68,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     /// <summary>How grown-up the talk may get, see <see cref="Manners"/>.</summary>
     public int Open { get; set; } = Manners.Usual;
 
+    /// <summary>Who she is, as you wrote it down.</summary>
+    public Sheet Self { get; set; } = new();
+
     /// <summary>The last thing she said, or null.</summary>
     public string? LastSaid => Lines(memory.Recent(6)).LastOrDefault();
 
@@ -145,7 +148,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         You can also stand by someone else: "stand behind person 1", "stand in front of Name", "stand next to Name", "stand to the left of Name", "sit next to Name", "go to Name".
         """;
 
-    private static string Now(string scene, string nudge, string[] notes) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}")))}\n\nRight now: {scene}\n\n{nudge}\nAnswer only with the JSON.";
+    private static string Now(string scene, string nudge, string[] notes, string self) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}")))}\n\nRight now: {scene}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
     private static string ForOthers(string model, int how, string rules, string now, List<Memory.Line> said)
@@ -212,7 +215,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
         var rules = Rules(name, player, Persona.Character(bratty), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes);
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told());
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },

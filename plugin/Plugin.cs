@@ -66,6 +66,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>When either of you last said something, and how often she's written since without hearing back.</summary>
     public DateTime LastWords;
     public int Unanswered;
+    /// <summary>Who she is, as you wrote it down.</summary>
+    public Sheet Self = new();
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -127,7 +129,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.33.3";
+    private const string Version = "0.34.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -260,6 +262,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Commands.AddHandler(Command, new CommandInfo((_, args) =>
         {
             if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(() => SaveReport());
+            // Not mentioned anywhere on purpose.
+            else if (args.Trim().Equals("mind", StringComparison.OrdinalIgnoreCase)) mindOpen = !mindOpen;
             else ToggleWindow();
         }) { HelpMessage = "Open the AI Companion window." });
         PluginInterface.UiBuilder.Draw += Draw;
@@ -1123,6 +1127,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
+        brain.Self = config.Self ??= new();
         var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
         var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene() + listed, config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
         // The answer arrives on another thread, so it's handed back to the game's own.
@@ -2409,6 +2414,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         DrawMenu();
         DrawParty();
         if (windowOpen) DrawWindow();
+        if (mindOpen) DrawMind();
     }
 
     private void DrawParty()
@@ -2506,6 +2512,33 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "movement-report.txt");
         File.WriteAllText(path, text.ToString());
         Chat.Print("Movement report saved.", "AI Companion");
+    }
+
+    private bool mindOpen;
+
+    /// <summary>Where you write down who she is. Opened with a command only.</summary>
+    private void DrawMind()
+    {
+        ImGui.SetNextWindowSize(new Vector2(420, 560), ImGuiCond.FirstUseEver);
+        if (ImGui.Begin("Her Mind###AiCompanionMind", ref mindOpen))
+        {
+            var self = config.Self ??= new();
+            var tall = MathF.Max(50f, (ImGui.GetContentRegionAvail().Y - 5 * ImGui.GetTextLineHeightWithSpacing() - 40f) / 5f);
+            void Part(string label, ref string text, string tip)
+            {
+                ImGui.TextUnformatted(label);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+                text ??= string.Empty;
+                ImGui.InputTextMultiline($"##{label}", ref text, Sheet.Longest, new Vector2(-1, tall));
+                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+            }
+            Part("Personality", ref self.Personality, "What she's like: shy, sarcastic, clingy");
+            Part("Behavior", ref self.Behavior, "How she acts, and what she always or never does");
+            Part("Likes", ref self.Likes, "What she likes");
+            Part("Dislikes", ref self.Dislikes, "What she doesn't like");
+            Part("Anything Else", ref self.Other, "Her past, how she talks, what she calls you");
+        }
+        ImGui.End();
     }
 
     private void DrawWipe()
