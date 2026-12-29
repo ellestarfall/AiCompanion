@@ -60,20 +60,22 @@ public sealed record SyncState(string Id, string Owner, string Name, float X, fl
 }
 
 /// <summary>One message between friends: how she is, how she looks, or that she's gone.</summary>
-public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false);
+public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null);
 
 /// <summary>The connection to the sync server. Has no game code in it.</summary>
 public sealed class Sync : IDisposable
 {
-    private const int Biggest = 60_000;
+    private const int Biggest = 500_000;
     private readonly ConcurrentQueue<SyncMessage> arrived = new();
     private readonly BlockingCollection<byte[]> leaving = new(64);
     private readonly CancellationTokenSource over = new();
+    private readonly ConcurrentQueue<byte[]> pieces = new();
     private readonly BlockingCollection<string> telling = new(8);
     private readonly SyncCode code;
     private readonly string server;
     private volatile string[] friends;
     private volatile string[] here = [];
+    private const int PerMillisecond = 3000;
     private int joined;
 
     public string Status { get; private set; } = "Connecting...";
@@ -81,6 +83,9 @@ public sealed class Sync : IDisposable
 
     /// <summary>The server says this code is someone else's.</summary>
     public bool Taken { get; private set; }
+
+    /// <summary>Told when something about files comes in, with who it's from. Not on the game's thread.</summary>
+    public Action<string, byte[]>? Files;
 
     /// <summary>Friends who are connected and have added you back.</summary>
     public IReadOnlyList<string> Here => here;
@@ -134,6 +139,18 @@ public sealed class Sync : IDisposable
         if (packed.Length <= Biggest) leaving.TryAdd(packed);
     }
 
+    /// <summary>Something about files, for one friend. Goes out whenever there's nothing else to say.</summary>
+    public bool SendTo(string friend, byte[] message)
+    {
+        if (!Connected || pieces.Count > 300) return false;
+        var packed = new byte[7 + message.Length];
+        packed[0] = FilePost.Mark;
+        Encoding.ASCII.GetBytes(friend, packed.AsSpan(1));
+        message.CopyTo(packed, 7);
+        pieces.Enqueue(packed);
+        return true;
+    }
+
     public static byte[] Pack(SyncMessage message)
     {
         using var small = new MemoryStream();
@@ -151,11 +168,11 @@ public sealed class Sync : IDisposable
             var from = Encoding.ASCII.GetString(signed[..6]);
             using var zip = new BrotliStream(new MemoryStream(signed[6..].ToArray()), CompressionMode.Decompress);
             // Never more than this once unpacked, whatever it claims.
-            var room = new byte[400_000];
+            var room = new byte[4_000_000];
             var length = zip.ReadAtLeast(room, room.Length, false);
             if (length == room.Length) return null;
             var message = JsonSerializer.Deserialize<SyncMessage>(room.AsSpan(0, length));
-            return message == null || message.State is { Sensible: false } || (message.State?.Id ?? message.Id) != from ? null : message;
+            return message == null || message.State is { Sensible: false } || message.Mods is { Sensible: false } || (message.State?.Id ?? message.Id) != from ? null : message;
         }
         catch (Exception e) when (e is JsonException or InvalidDataException or IOException or InvalidOperationException) { return null; }
     }
@@ -179,6 +196,7 @@ public sealed class Sync : IDisposable
                 }
                 while (leaving.TryTake(out _)) { }
                 while (telling.TryTake(out _)) { }
+                pieces.Clear();
                 await socket.SendAsync(Encoding.UTF8.GetBytes(Hello), WebSocketMessageType.Text, true, over.Token).ConfigureAwait(false);
                 wait = 2;
                 Interlocked.Exchange(ref joined, 1);
@@ -210,11 +228,20 @@ public sealed class Sync : IDisposable
 
     private async Task SendAll(ClientWebSocket socket, CancellationToken stop)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double free = 0;
         while (!stop.IsCancellationRequested)
         {
             // Who your friends are goes before anything else.
             if (telling.TryTake(out var text)) await socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, stop).ConfigureAwait(false);
-            else if (leaving.TryTake(out var next, 200, stop)) await socket.SendAsync(next, WebSocketMessageType.Binary, true, stop).ConfigureAwait(false);
+            else if (leaving.TryTake(out var next, pieces.IsEmpty ? 50 : 0, stop)) await socket.SendAsync(next, WebSocketMessageType.Binary, true, stop).ConfigureAwait(false);
+            else if (pieces.TryDequeue(out var piece))
+            {
+                // Not so fast that the game itself gets slow, and never faster than the server allows.
+                while (clock.ElapsedMilliseconds < free) await Task.Delay(5, stop).ConfigureAwait(false);
+                free = Math.Max(free, clock.ElapsedMilliseconds - 100) + piece.Length / (double)PerMillisecond + 2;
+                await socket.SendAsync(piece, WebSocketMessageType.Binary, true, stop).ConfigureAwait(false);
+            }
         }
     }
 
@@ -237,6 +264,12 @@ public sealed class Sync : IDisposable
                 var text = Encoding.UTF8.GetString(buffer, 0, length);
                 if (text == "join") Interlocked.Exchange(ref joined, 1);
                 else if (text.StartsWith("here ")) here = [.. text[5..].Split(',').Where(SyncCode.Fits)];
+                continue;
+            }
+            if (length > 7 && buffer[6] == FilePost.Mark)
+            {
+                var from = Encoding.ASCII.GetString(buffer, 0, 6);
+                if (SyncCode.Fits(from)) Files?.Invoke(from, buffer.AsSpan(6, length - 6).ToArray());
                 continue;
             }
             if (arrived.Count < 500 && Unpack(buffer.AsSpan(0, length)) is { } message) arrived.Enqueue(message);

@@ -12,15 +12,16 @@ using FFXIVClientStructs.FFXIV.Client.Game.Character;
 namespace AiCompanion;
 
 /// <summary>Tells friends how your companion is doing, and shows theirs. One is only shown while the friend she belongs to is near you.</summary>
-internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardrobe wardrobe, Func<ushort, bool> repeats, Func<ushort, bool> exists)
+internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects, IPluginLog log, Wardrobe wardrobe, ModShare mods, string folder, Action<string> note, Action<string> warn, Func<ushort, bool> repeats, Func<ushort, bool> exists)
 {
     private const int Most = 8;
 
     private sealed class Friend
     {
         public required SyncState State;
-        public readonly CompanionActor Actor = new() { Untouchable = true };
-        public string? Look, LookId, Worn;
+        public readonly CompanionActor Actor = new();
+        public Clicker? Clicker;
+        public string? Worn;
         public nint Owner;
         public float Silent, Retry;
         public int Played;
@@ -30,7 +31,29 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         public Queue<(ushort Emote, ushort Outro)> Once = new();
     }
 
+    /// <summary>What a friend's companion looks like. Kept even while she's away, so it only has to come once.</summary>
+    private sealed class Kit
+    {
+        public string? Look, LookId;
+        public ModSet? Mods;
+        /// <summary>Which mods she was given, and as whom.</summary>
+        public string? Given;
+        public float Check;
+    }
+
+    // Friends' files are thrown away after a day without use, and never take up more than this.
+    private static readonly TimeSpan Unused = TimeSpan.FromDays(1);
+    private const long MostKept = 2_000_000_000;
+
     private readonly Dictionary<string, Friend> friends = [];
+    private readonly Dictionary<string, Kit> kits = [];
+    private FilePost? post;
+    private ModSet? myMods;
+    private (string Name, uint World) mine;
+    private nint herself;
+    private float sinceMods = 60f, settleMods, tidy = 5f;
+    private int freshMods;
+    private bool sendMods, warned;
     private string id = string.Empty;
     private Sync? sync;
     private SyncState? told;
@@ -44,7 +67,8 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
 
     /// <summary>How it is with one friend, in a few words.</summary>
     public string About(string code) => sync is not { Connected: true } ? Status
-        : friends.TryGetValue(code, out var f) ? f.Placed ? $"Online, {f.State.Name} is here" : $"Online, {f.State.Name} shows up when you're near each other"
+        : friends.TryGetValue(code, out var f) ? kits.GetValueOrDefault(code) is { Mods: { } set } k && k.Given != Tag(set, f.State) && f.Placed ? $"Online, getting {f.State.Name}'s mods: {(post?.Progress(set) ?? 0) * 100:F0}%"
+            : f.Placed ? $"Online, {f.State.Name} is here" : $"Online, {f.State.Name} shows up when you're near each other"
         : sync.Here.Contains(code) ? "Online" : "Offline, or hasn't added your code yet";
 
     public bool Online(string code) => sync?.Here.Contains(code) == true;
@@ -56,12 +80,19 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         if (codes.Count > 0 && server.Length > 0 && sync is { Taken: false } && id == code.Code && at == server)
         {
             sync.Change(codes);
-            foreach (var left in friends.Keys.Except(codes).ToList()) { friends[left].Actor.Despawn(); friends.Remove(left); }
+            foreach (var left in friends.Keys.Union(kits.Keys).Except(codes).ToList())
+            {
+                if (friends.Remove(left, out var f)) f.Actor.Despawn();
+                kits.Remove(left);
+                mods.Forget(left);
+                post?.Forget(left);
+            }
             return;
         }
         Stop();
         (id, at) = (code.Code, server);
-        if (codes.Count > 0 && server.Length > 0) sync = new Sync(code, server, codes);
+        post ??= new FilePost(folder, (to, message) => sync?.SendTo(to, message) == true);
+        if (codes.Count > 0 && server.Length > 0) sync = new Sync(code, server, codes) { Files = (from, message) => post.Hear(from, message) };
     }
 
     private string at = string.Empty;
@@ -73,6 +104,9 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         sync = null;
         Hide();
         friends.Clear();
+        foreach (var k in kits.Keys) mods.Forget(k);
+        kits.Clear();
+        post?.Stop();
     }
 
     /// <summary>Takes friends' companions off your screen, without forgetting them.</summary>
@@ -88,6 +122,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
     /// <summary>Yours was sent away.</summary>
     public void Gone()
     {
+        mods.Watch(herself = 0);
         if (told == null) return;
         told = null;
         sync?.Send(new SyncMessage(Id: id, Gone: true));
@@ -95,7 +130,10 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
 
     public void Tell(CompanionActor actor, in Body body, in Act act, string name, IPlayerCharacter owner, ushort voice, float dt)
     {
+        mine = (name, owner.HomeWorld.RowId);
+        if (herself != actor.Address) { mods.Watch(herself = actor.Address); settleMods = 2f; }
         if (sync is not { Connected: true }) return;
+        TellMods(actor, dt);
         sinceTold += dt;
         if ((sinceLook -= dt) <= 0 && actor.Settled)
         {
@@ -105,9 +143,10 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
                 look = now;
                 lookId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(now)))[..16].ToLowerInvariant();
                 sendLook = true;
+                settleMods = 2f;
             }
         }
-        if (sync.Joined()) { sendLook = look.Length > 0; told = null; }
+        if (sync.Joined()) { sendLook = look.Length > 0; sendMods = myMods != null; told = null; }
         var single = act.Emote != 0 || act.Outro != 0;
         if (single) once++;
         var state = new SyncState(id, Sync.Owner(id, owner.Name.TextValue, owner.HomeWorld.RowId), name, MathF.Round(body.Position.X, 3), MathF.Round(body.Position.Y, 3), MathF.Round(body.Position.Z, 3), MathF.Round(body.Rotation, 3),
@@ -126,8 +165,54 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
         sinceTold = 0;
     }
 
-    public void Show(IPlayerCharacter you, float dt)
+    /// <summary>Looks up her mods whenever something about her changed, once it has settled, and now and then. Only while a friend is there.</summary>
+    private void TellMods(CompanionActor actor, float dt)
     {
+        if (mods.Ready() is { } found)
+        {
+            if (found.Set.Id != myMods?.Id)
+            {
+                myMods = found.Set;
+                post?.Offer(found.Files);
+                sendMods = true;
+                note($"   sharing: {found.Set.Files.Count} files, {found.Set.Files.Sum(f => f.Size) / 1e6:F0} MB, {found.Set.Swaps.Count} swaps, {found.Left} left out\n");
+                if (found.Left > 0 && !warned)
+                {
+                    warned = true;
+                    warn($"{found.Left} of her mod files are too big to send, so friends may not see everything.");
+                }
+            }
+        }
+        if (sendMods && myMods != null)
+        {
+            sendMods = false;
+            sync!.Send(new SyncMessage(Id: id, Mods: myMods));
+        }
+        sinceMods += dt;
+        if (freshMods != mods.Fresh) (freshMods, settleMods) = (mods.Fresh, 2f);
+        if (settleMods > 0) { settleMods -= dt; if (settleMods <= 0) sinceMods = 60f; }
+        if (settleMods > 0 || sinceMods < 60f || mods.Working || sync!.Here.Count == 0 || !actor.Settled) return;
+        sinceMods = 0;
+        mods.Look(actor.ObjectIndex);
+    }
+
+    /// <summary>The right-click menu is opening for one of friends' companions.</summary>
+    public bool MenuFor(string name)
+    {
+        if (friends.Values.FirstOrDefault(f => f.Placed && f.State.Name == name) is not { } one) return false;
+        if (one.Clicker != null) one.Clicker.NativeMenuOpened = true;
+        return true;
+    }
+
+    public void Show(IPlayerCharacter you, bool overWindow, Vector2 viewport, float dt)
+    {
+        if ((tidy -= dt) <= 0)
+        {
+            tidy = 600f;
+            var used = friends.Keys.Select(k => kits.GetValueOrDefault(k)?.Mods).OfType<ModSet>().ToList();
+            var keeper = post ??= new FilePost(folder, (to, message) => sync?.SendTo(to, message) == true);
+            System.Threading.Tasks.Task.Run(() => keeper.Tidy(used, Unused, MostKept));
+        }
         if (sync == null) return;
         while (sync.Next(out var m)) Hear(m);
 
@@ -156,7 +241,7 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
                 (f.Placed, f.Worn) = (false, null);
                 continue;
             }
-            Place(f, (Character*)owner.Address, dt);
+            Place(f, (Character*)owner.Address, overWindow, viewport, dt);
         }
     }
 
@@ -177,24 +262,24 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
             f.Played = s.Once;
             if (f.Once.Count < 3) f.Once.Enqueue((Known(s.Emote), Known(s.Outro)));
         }
-        else if (m.Id != null && friends.TryGetValue(m.Id, out var f))
+        else if (m is { Gone: true, Id: { } left }) { if (friends.Remove(left, out var f)) f.Actor.Despawn(); }
+        else if (m.Id is { } who)
         {
-            if (m.Gone) { f.Actor.Despawn(); friends.Remove(m.Id); }
-            else if (m.Look is { Length: < 200_000 }) (f.Look, f.LookId) = (m.Look, m.LookId);
+            if (!kits.TryGetValue(who, out var kit)) kits[who] = kit = new Kit();
+            if (m.Look is { Length: < 200_000 }) (kit.Look, kit.LookId) = (m.Look, m.LookId);
+            if (m.Mods is { } set) (kit.Mods, kit.Check) = (set, 0);
         }
-        // Her look usually comes first, before there's anyone to put it on.
-        else if (m is { Id: { } early, Look: { Length: < 200_000 } first } && looks.Count < 32) looks[early] = (first, m.LookId);
     }
 
-    private readonly Dictionary<string, (string Look, string? Id)> looks = [];
+    private static string Tag(ModSet set, SyncState s) => $"{set.Id} {s.Name} {s.Owner}";
 
     /// <summary>Only animations the game really has.</summary>
     private ushort Known(ushort id) => id != 0 && exists(id) ? id : (ushort)0;
 
-    private void Place(Friend f, Character* owner, float dt)
+    private void Place(Friend f, Character* owner, bool overWindow, Vector2 viewport, float dt)
     {
         var s = f.State;
-        if (looks.Remove(s.Id, out var early)) (f.Look, f.LookId) = early;
+        var kit = kits.GetValueOrDefault(s.Id);
         if (!f.Placed)
         {
             if ((f.Retry -= dt) > 0) return;
@@ -214,10 +299,35 @@ internal sealed unsafe class Friends(IObjectTable objects, IPluginLog log, Wardr
             f.Placed = false;
             return;
         }
-        if (f.Actor.Settled && f.Look != null && f.Worn != f.LookId)
+        if (f.Actor.Drawn)
         {
-            f.Worn = f.LookId;
-            wardrobe.WearShared(f.Actor.ObjectIndex, f.Look);
+            // Clicking her targets her, the same way as with your own.
+            (f.Clicker ??= clicker()).Update(f.Actor, f.At, overWindow, viewport, dt);
+            f.Clicker.OpenMenu = false;
+        }
+        if (kit == null || !f.Actor.Settled) return;
+        // Penumbra and Glamourer tell people apart by name and world. One with the same as yours, or as another friend's, stays plain, or it would change both.
+        var world = (uint)owner->HomeWorld;
+        if (mine == (s.Name, world) || friends.Values.Any(o => o != f && o.Placed && o.State.Name == s.Name && string.CompareOrdinal(o.State.Id, s.Id) < 0)) return;
+        if (kit.Mods is { } set && kit.Given != Tag(set, s) && post != null && (kit.Check -= dt) <= 0)
+        {
+            kit.Check = 1f;
+            if (post.Get(s.Id, set))
+            {
+                kit.Given = Tag(set, s);
+                var places = post.Places(set);
+                var worked = mods.Wear(s.Id, f.Actor.ObjectIndex, set, places);
+                note($"   {s.Name}'s mods: {places.Count} of {set.Files.Sum(x => x.Paths.Count) + set.Swaps.Count} in place, {(worked ? "on" : "not on")} {post.Problem}\n");
+                // Made anew, so everything is loaded from her own files.
+                f.Actor.Despawn();
+                (f.Placed, f.Retry) = (false, 0.1f);
+                return;
+            }
+        }
+        if (kit.Look != null && f.Worn != kit.LookId)
+        {
+            f.Worn = kit.LookId;
+            wardrobe.WearShared(f.Actor.ObjectIndex, kit.Look);
         }
     }
 }

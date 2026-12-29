@@ -65,9 +65,6 @@ internal sealed unsafe class CompanionActor
         Acting = false;
     }
 
-    /// <summary>A friend's, which you can't click on.</summary>
-    public bool Untouchable;
-
     /// <summary>An emote or fidget is still playing, going by the game itself.</summary>
     public bool Acting { get; private set; }
 
@@ -144,8 +141,7 @@ internal sealed unsafe class CompanionActor
         if (chara == null) return false;
 
         framesAlive++;
-        if (Untouchable) chara->GameObject.TargetableStatus &= ~ObjectTargetableFlags.IsTargetable;
-        else chara->GameObject.TargetableStatus |= ObjectTargetableFlags.IsTargetable;
+        chara->GameObject.TargetableStatus |= ObjectTargetableFlags.IsTargetable;
 
         if (chara->Level != 1 || chara->Health != health) GiveStats(chara);
         if (act.Voice != 0) chara->Vfx.VoiceId = act.Voice;

@@ -44,6 +44,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>The codes of friends you added.</summary>
     public List<string> FriendCodes = [];
     public string SyncServer = string.Empty;
+    /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
+    public List<string> SeenFiles = [];
     public string MuseKey = string.Empty;
     /// <summary>The most Muse may cost in a month, in dollars.</summary>
     public float MuseLimit = 10f;
@@ -74,7 +76,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.22.1";
+    private const string Version = "0.23.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -109,6 +111,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly CompanionActor actor = new();
     private readonly Wardrobe wardrobe;
     private readonly Friends friends;
+    private readonly ModShare share;
     private string friendInput = string.Empty, syncNote = string.Empty;
     private readonly Touches touches;
     private readonly HashSet<string> herLabels = [];
@@ -171,7 +174,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         follower.WalkOnly = config.WalkOnly;
         reactions = new Reactions(Data);
         actor.Repeats = reactions.Repeats;
-        friends = new Friends(Objects, Log, wardrobe, reactions.Repeats, reactions.Exists);
+        share = new ModShare(PluginInterface, Log, config.SeenFiles ??= []);
+        friends = new Friends(() => new Clicker(GameGui, Targets, Objects), Objects, Log, wardrobe, share, Path.Combine(PluginInterface.ConfigDirectory.FullName, "FriendFiles"), ChatLog, line => Chat.Print(line, "AI Companion"), reactions.Repeats, reactions.Exists);
         (config.FriendCodes ??= []).RemoveAll(c => !SyncCode.Fits(c));
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
@@ -235,7 +239,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         try
         {
             // Friends' companions show up whether yours is out or not.
-            if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
+            if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, overWindow, viewport, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             else friends.Hide();
             if (friends.Taken)
             {
@@ -1333,7 +1337,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void OnMenuOpened(IMenuOpenedArgs args)
     {
-        if (!present || args.Target is not MenuTargetDefault target || target.TargetName != spawnedName) return;
+        if (args.Target is not MenuTargetDefault target) return;
+        if (!present || target.TargetName != spawnedName)
+        {
+            // Trading with or inviting someone who isn't real wouldn't work.
+            if (friends.MenuFor(target.TargetName)) ChatLink.TrimMenu((AgentContext*)args.AgentPtr);
+            return;
+        }
         clicker.NativeMenuOpened = true;
         if (!ChatLink.TrimMenu((AgentContext*)args.AgentPtr))
             args.AddMenuItem(new MenuItem { Name = "Send Tell", PrefixChar = 'C', Priority = -1, OnClicked = _ => later.Enqueue(StartTell) });
@@ -1598,7 +1608,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Commands.RemoveHandler(Command);
         try
         {
-            void All() { Remove("Unloaded"); friends.Stop(); }
+            void All() { Remove("Unloaded"); friends.Stop(); share.Dispose(); }
             if (Framework.IsInFrameworkUpdateThread) All();
             else Framework.RunOnFrameworkThread(All).Wait(TimeSpan.FromSeconds(2));
         }

@@ -2,13 +2,15 @@ import { DurableObject } from "cloudflare:workers";
 
 // The sync server for the AI Companion plugin. Everyone has a short code. When two people have both added each other's
 // code, it passes messages between them. It keeps each code with a scrambled key, so nobody can use someone else's code,
-// and nothing else.
+// and nothing else. Mod files only pass through.
 
 const MOST_PEOPLE = 300;
 const MOST_FRIENDS = 30;
 const MOST_CODES = 20000;
-const BIGGEST = 64 * 1024;
-const PER_SECOND = 30;
+const BIGGEST = 512 * 1024;
+const PER_SECOND = 600;
+const BYTES_PER_SECOND = 6 * 1024 * 1024;
+const FILES = 0x11;
 const CODE = /^[A-HJ-KMNP-Z2-9]{6}$/;
 
 export class Room extends DurableObject {
@@ -45,9 +47,10 @@ export class Room extends DurableObject {
     const me = from.deserializeAttachment();
     if (!me) return;
     const now = Date.now();
-    const rate = this.rates.get(from) ?? { since: now, count: 0 };
-    if (now - rate.since >= 1000) { rate.since = now; rate.count = 0; }
+    const rate = this.rates.get(from) ?? { since: now, count: 0, bytes: 0 };
+    if (now - rate.since >= 1000) { rate.since = now; rate.count = 0; rate.bytes = 0; }
     rate.count++;
+    rate.bytes += message.byteLength ?? message.length;
     this.rates.set(from, rate);
 
     if (typeof message === "string") {
@@ -64,11 +67,24 @@ export class Room extends DurableObject {
     }
     if (message.byteLength > BIGGEST) return this.end(from, 1009, "Too big");
     // Too many at once: left out.
-    if (rate.count > PER_SECOND) return;
+    if (rate.count > PER_SECOND || rate.bytes > BYTES_PER_SECOND) return;
+    // Pieces of files are for one friend only.
+    const data = new Uint8Array(message);
+    if (data[0] === FILES) {
+      if (data.length < 8) return;
+      const to = new TextDecoder().decode(data.subarray(1, 7));
+      const friend = me.friends.includes(to) && this.both(me.code, [to])[0];
+      if (!friend) return;
+      const signed = new Uint8Array(data.length - 1);
+      signed.set(new TextEncoder().encode(me.code));
+      signed.set(data.subarray(7), 6);
+      this.tell(friend[1], signed);
+      return;
+    }
     // The server says who it's from, so nobody can pretend to be someone else.
     const signed = new Uint8Array(6 + message.byteLength);
     signed.set(new TextEncoder().encode(me.code));
-    signed.set(new Uint8Array(message), 6);
+    signed.set(data, 6);
     for (const [, s] of this.both(me.code, me.friends)) this.tell(s, signed);
   }
 
