@@ -21,6 +21,9 @@ public static class Mods
         var m = Regex.Replace(message.Trim(), @"[?!]+$|(?<=\w)[.,]+$", string.Empty);
         m = Regex.Replace(m, @"\s*,\s*", " ");
         const RegexOptions any = RegexOptions.IgnoreCase;
+        // "Make sure the dog sit mod is on" is the same as turning it on.
+        m = Regex.Replace(m, @"^(?<before>\W*(?:(?:ok(?:ay)?|now|please|can you|could you|will you|go|and|then|hey|you can|just) )*)(?:make sure|see to it|check|be sure|ensure)(?: that)? (?:the |your |that )?(?<name>.+?)(?: is|'s| are| gets| stays)(?: turned| switched)? (?<way>on|off|enabled|disabled)\b",
+            x => $"{x.Groups["before"].Value}turn {(x.Groups["way"].Value.ToLowerInvariant() is "on" or "enabled" ? "on" : "off")} the {x.Groups["name"].Value}", any);
         if (Regex.IsMatch(m, @"\b(don'?t|do not|never|did|didn'?t|why|how|should|i|i'?m|i'?ll)\b", any)) return null;
         const string verb = @"(?<verb>turn|switch|put|enable|activate|disable|deactivate)", polite = @"^\W*((ok(ay)?|now|please|can you|could you|will you|go|and|then|hey|you can|just|try to|try|to) )*";
         // "Play the dog crawl mod", "do the dog crawl", or just "dog crawl" once it's on.
@@ -74,6 +77,54 @@ public static class Mods
         steps[at] = mod with { Wish = said ? mod.Wish : steps[at].Wish };
         return steps;
     }
+
+    /// <summary>An installed mod, as she gets to see it.</summary>
+    public readonly record struct Entry(string Name, string Author, bool On);
+
+    /// <summary>Is this about mods, or could it be? Then she gets to see the list.</summary>
+    public static bool Concerns(string message, IEnumerable<Entry> all)
+    {
+        if (Regex.IsMatch(message, @"\b(mods?|modded|penumbra|enable|disable|activate|deactivate|animations?)\b|\b(turn|switch|put|take|have|get|leave|keep)\b.*\b(on|off)\b|\b(wear|change into|play|use|swap|dye)\b", RegexOptions.IgnoreCase)) return true;
+        var said = Told(message);
+        return said.Count > 0 && all.Any(m => Fits(m, said) >= 2 || m.Author.Length > 3 && Told(m.Author).Overlaps(said));
+    }
+
+    // The words that could tell one mod from another.
+    private static HashSet<string> Told(string s) => [.. Plain(s).Split(' ').Where(w => w.Length > 2 && w is not ("the" or "and" or "for" or "you" or "your" or "that" or "this" or "with" or "mod" or "mods" or "turn" or "off" or "one" or "from" or "can" or "see" or "penumbra" or "list" or "are" or "have" or "what" or "which" or "get" or "put" or "now" or "please"))
+        .Select(w => w.Length > 4 && w.EndsWith('s') ? w[..^1] : w)];
+
+    private static int Fits(Entry mod, HashSet<string> said) => Told(mod.Name).Count(w => said.Contains(w) || w.Length > 4 && said.Any(s => s.Length > 3 && (w.StartsWith(s) || s.StartsWith(w))));
+
+    /// <summary>The list for the AI: what fits the message first, then what's on, then the rest, as much as there's room for.</summary>
+    public static string List(IReadOnlyList<Entry> all, string message, int room = 14000)
+    {
+        if (all.Count == 0) return string.Empty;
+        var said = Told(message);
+        var sorted = all.OrderByDescending(m => Fits(m, said) + (m.Author.Length > 0 && Told(m.Author).Overlaps(said) ? 2 : 0)).ThenByDescending(m => m.On).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase);
+        var lines = new List<string>();
+        var length = 0;
+        foreach (var m in sorted)
+        {
+            var line = $"\"{m.Name.Replace('"', '\'').Replace('\n', ' ')}\"{(m.Author.Length > 0 ? $" by {(m.Author.Length > 40 ? m.Author[..40] : m.Author)}" : string.Empty)}{(m.On ? " (on)" : string.Empty)}";
+            if (length + line.Length > room) break;
+            length += line.Length + 2;
+            lines.Add(line);
+        }
+        return $" Their Penumbra mods, {all.Count} in all: {string.Join("; ", lines)}.{(lines.Count < all.Count ? $" There was no room for the other {all.Count - lines.Count}, so if it isn't here, ask for a word from its name." : string.Empty)}";
+    }
+
+    /// <summary>"Turn on the NAME mod" with a name straight from the list, whatever odd signs are in it.</summary>
+    /// <param name="exact">Whether there's a mod called exactly that.</param>
+    public static Answer? Exactly(string action, Func<string, bool> exact)
+    {
+        var m = Regex.Match(action.Trim(), "^(?<what>turn on|turn off|play) (?:the )?\"?(?<name>.+?)\"?(?: mod)?$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!m.Success) return null;
+        var name = m.Groups["name"].Value.Trim();
+        if (!exact(name) && exact(name + " mod")) name += " mod";
+        return exact(name) ? new Answer(string.Empty, m.Groups["what"].Value.ToLowerInvariant() switch { "turn on" => Wish.ModOn, "turn off" => Wish.ModOff, _ => Wish.ModPlay }, Emote: name) : null;
+    }
+
+    public static bool Alike(string a, string b) => Plain(a) == Plain(b);
 
     private static string Plain(string s) => Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty), @"[\W_]+", " ").Trim();
 

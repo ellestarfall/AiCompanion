@@ -53,7 +53,51 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
 
     public string Problem { get; private set; } = string.Empty;
 
-    /// <summary>Installed mods, folder and name. Only used on this PC.</summary>
+    private Dictionary<string, string> authors = [];
+    private System.Threading.Tasks.Task? reading;
+
+    /// <summary>All installed mods, with who made them and whether they're on for her.</summary>
+    /// <param name="her">Her slot in the object list.</param>
+    public List<Mods.Entry> Listing(int her)
+    {
+        var all = All();
+        ReadAuthors(all);
+        HashSet<string> on = [];
+        try
+        {
+            var set = plugins.GetIpcSubscriber<Guid, bool, bool, int, (int, Dictionary<string, (bool On, int, Dictionary<string, List<string>>, bool, bool)>?)>("Penumbra.GetAllModSettings").InvokeFunc(Collection(her), false, false, 0).Item2;
+            if (set != null) on = [.. set.Where(s => s.Value.On).Select(s => s.Key)];
+        }
+        catch (Exception e) { log.Debug(e, "Penumbra didn't say which mods are on."); }
+        return [.. all.Select(m => new Mods.Entry(m.Value, authors.GetValueOrDefault(m.Key, string.Empty), on.Contains(m.Key)))];
+    }
+
+    /// <summary>Who made a mod is only in its folder. There can be hundreds, so that's done on the side, and only read.</summary>
+    public void ReadAuthors(Dictionary<string, string> all)
+    {
+        if (reading is { IsCompleted: false } || all.Keys.All(authors.ContainsKey)) return;
+        string root;
+        try { root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc(); }
+        catch (Exception) { return; }
+        var had = authors;
+        reading = System.Threading.Tasks.Task.Run(() =>
+        {
+            var found = new Dictionary<string, string>(had);
+            foreach (var folder in all.Keys.Where(k => !had.ContainsKey(k)))
+            {
+                found[folder] = string.Empty;
+                try
+                {
+                    using var meta = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, folder, "meta.json")).TrimStart('\uFEFF'));
+                    if (meta.RootElement.TryGetProperty("Author", out var by) && by.ValueKind == System.Text.Json.JsonValueKind.String) found[folder] = by.GetString()!.Trim();
+                }
+                catch (Exception) { }
+            }
+            authors = found;
+        });
+    }
+
+    /// <summary>Installed mods, folder and name. The names go to the AI when it's about mods, see <see cref="Mods.List"/>.</summary>
     public Dictionary<string, string> All()
     {
         if (Environment.TickCount64 - knownAt < 10000) return known;

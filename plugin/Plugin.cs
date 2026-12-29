@@ -112,7 +112,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.28.0";
+    private const string Version = "0.29.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -209,6 +209,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         keys = new Keys(geminiInput = Secret.Unlock(config.Key), groqInput = Secret.Unlock(config.GroqKey), museInput = Secret.Unlock(config.MuseKey));
         wardrobe = new Wardrobe(PluginInterface, Log, config.Off ??= [], config.Looks ??= [], () => PluginInterface.SavePluginConfig(config));
         mods = new ModSwitch(PluginInterface, Log, config.Mods ??= [], () => PluginInterface.SavePluginConfig(config));
+        mods.ReadAuthors(mods.All());
         Mods.Known = name => Mods.Find(mods.All(), name).Count > 0;
         touches = new Touches(Path.Combine(PluginInterface.ConfigDirectory.Parent!.FullName, "GrabbySlappy", "support_log"));
         Mods.TurnedOn = name => mods.IsOn(spawnedName, name);
@@ -1018,6 +1019,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private string? emoteNames;
     private string lastDone = string.Empty;
 
+    private int modTalk;
+
+    /// <summary>Her look at your list of mods, when it's about those or was a moment ago.</summary>
+    private string ModsForHer(string message)
+    {
+        if (!present) return string.Empty;
+        var all = mods.Listing(actor.ObjectIndex);
+        if (Mods.Concerns(message, all)) modTalk = 3;
+        return modTalk-- > 0 ? Mods.List(all, message) : string.Empty;
+    }
+
     /// <summary>Asks the AI about everything you've sent since she last answered.</summary>
     /// <param name="again">What to ask once more, after Google refused it the first time.</param>
     private void Think(string? again = null)
@@ -1038,9 +1050,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
-        var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene(), config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
+        var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
+        var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene() + listed, config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
         // The answer arrives on another thread, so it's handed back to the game's own.
-        var asked0 = $"{DateTime.Now:HH:mm:ss} you: {message}{(room > 0 ? $" (roleplay, up to {room})" : string.Empty)}\n   told her: {Scene()}\n";
+        var asked0 = $"{DateTime.Now:HH:mm:ss} you: {message}{(room > 0 ? $" (roleplay, up to {room})" : string.Empty)}\n   told her: {Scene()}{(listed.Length > 0 ? $" [and her list of mods, {listed.Length} letters: {(listed.Length > 300 ? listed[..300] + "..." : listed)}]" : string.Empty)}\n";
         ask.ContinueWith(t => later.Enqueue(() =>
         {
             if (t.IsCompletedSuccessfully) ChatLog(asked0 + $"   said: {t.Result.Say} | do: {t.Result.Do} | {t.Result.Problem} {t.Result.Detail}\n");
@@ -1051,6 +1064,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     Chat.Print($"{service} didn't accept your key, so she's using the other one. Check it in her window.", "AI Companion");
             if (keys.Muse.Length > 0 && brain.Purse.Spent > brain.Purse.Limit * 0.99 && warned.Add($"limit {DateTime.Now:yyyy-MM}"))
                 Chat.Print($"Muse has reached this month's ${brain.Purse.Limit:F0} limit, so she's on the free ones until next month.", "AI Companion");
+            // Some mods have names an AI won't read, so it's asked once more without them.
+            if (listed.Length > 0 && wanted && t.IsCompletedSuccessfully && t.Result.Blocked) { Think(message); return; }
             if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
             var thought = t.IsCompletedSuccessfully ? t.Result : new Thought(null, string.Empty, "Something went wrong");
             if (t.Exception != null) Log.Error(t.Exception, "The AI reply failed.");
@@ -1080,6 +1095,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     lastDone = string.Empty;
                     foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
+                        if (Mods.Exactly(part, n => mods.All().Values.Any(v => Mods.Alike(v, n))) is { } sure) { steps.Add(sure); continue; }
                         if (ToPlace(part, out var unknown) is { } there) { steps.Add(there); continue; }
                         if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
                         // One of the phrases you taught her. If it's the one you just said, she's at it already.
@@ -1114,7 +1130,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // About how fast she goes, not a request to go somewhere.
                     if (Talk.Pace(order) is { } pace) steps = [.. steps.Where(s => s.Wish is not (Wish.Pace or Wish.Wander or Wish.Wait)), pace];
                     // The name of a mod is taken from what you typed, in case the AI changed it.
-                    steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name).Count > 0);
+                    // Unless the AI picked one from the list and what you typed could be several.
+                    var picked = steps.Any(s => Mods.Is(s.Wish) && mods.All().Values.Any(v => Mods.Alike(v, s.Emote)));
+                    steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name) is var fit && (picked ? fit.Count == 1 : fit.Count > 0));
                     // Being touched isn't an order, and something you taught her is already on its way.
                     // "Get on all fours and walk around": the first part is on its way already, and the rest comes after it.
                     var more = onlyTalk && phraseToo && steps.RemoveAll(t => t.Wish is Wish.GetUp or Wish.NextPose) >= 0 && steps.Count > 0;
