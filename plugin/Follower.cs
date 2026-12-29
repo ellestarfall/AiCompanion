@@ -429,8 +429,91 @@ public sealed class Follower(IWorld world, int seed = 0)
     private int parkFails;
     private bool squeezed;
 
+    // A few steps on the spot, for "back up a bit" and the like.
+    private sealed record Shuffle(Vector3 To, bool Turns, bool SitAfter, float? Look)
+    {
+        public float Age;
+    }
+    private Shuffle? shuffle;
+    // Where you were when she was put somewhere exactly. She doesn't drift from there until you go.
+    private Vector3? placedFor;
+
+    /// <summary>Takes a step or a few in a direction, still looking the same way, and stays there until you walk off.</summary>
+    /// <param name="way">The direction, or null for right where you are.</param>
+    /// <returns>False if there's no room for it at all.</returns>
+    public bool Step(float? way, float far, float? look = null)
+    {
+        var from = Feet(Position);
+        var onYou = way == null;
+        var to = playerGround;
+        if (way is { } angle)
+        {
+            var dir = new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle));
+            var reached = 0f;
+            for (var d = 0.1f; d <= far + 0.001f; d += 0.1f)
+            {
+                var p = from + dir * d;
+                // Not through you or anyone else. Being close already is fine, as long as it isn't any closer.
+                if (!world.Ground(p, out var y) || MathF.Abs(y - Position.Y) > 0.5f || !Clear(from, p with { Y = y }) || world.Hit(p with { Y = y + 0.7f }, dir, 0.3f, out _) || Crowds(p, playerGround, 0.3f) || Others.Any(o => Crowds(p, o, 0.35f))) break;
+                (reached, to) = (d, p with { Y = y });
+            }
+            if (reached < 0.1f) return false;
+        }
+        else if (Flat(to - Position).Length() > 4f || !Clear(from, to)) return false;
+        var sits = Seated && !InChair;
+        LeaveSeat();
+        Relax();
+        parked = false;
+        if (sits || wantSit) { wantSit = false; if (posture != Posture.Standing) StartPosture(Posture.GettingUp); }
+        // Going some way, she turns and walks. For a step or two she just shifts over.
+        shuffle = new Shuffle(to, onYou || Flat(to - Position).Length() > 1.3f, sits, look);
+        placedFor = playerGround;
+        return true;
+
+        bool Crowds(Vector3 p, Vector3 who, float room) => Flat(who - p).Length() is var then && then < room && then < Flat(who - Position).Length();
+    }
+
+    private void DoShuffle(float dt)
+    {
+        var s = shuffle!;
+        moving = false;
+        turning = facing = askedToFace = false;
+        s.Age += dt;
+        var to = Flat(s.To - Position);
+        var left = to.Length();
+        if (left > 0.03f && s.Age < 8f)
+        {
+            if (s.Turns)
+            {
+                var off = WrapAngle(MathF.Atan2(to.X, to.Z) - Rotation);
+                Rotation = WrapAngle(Rotation + Math.Clamp(off, -5f * dt, 5f * dt));
+                if (MathF.Abs(off) > 0.6f) { speed = 0; Gait = off > 0 ? Gait.TurnLeft : Gait.TurnRight; Playback = 1f; return; }
+            }
+            speed = s.Turns ? 1.7f : 0.9f;
+            Position += to / left * MathF.Min(left, speed * dt);
+            FollowGround(dt);
+            var ahead = Vector3.Dot(to / left, new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation)));
+            (Gait, Playback) = ahead > 0.6f ? (Gait.Walk, 0.7f) : (Vector3.Dot(to / left, new Vector3(MathF.Cos(Rotation), 0, -MathF.Sin(Rotation))) >= 0 ? Gait.TurnLeft : Gait.TurnRight, 0.9f);
+            return;
+        }
+        speed = 0;
+        stuckFrom = Position;
+        stuckTime = blockedTime = 0;
+        shuffle = null;
+        placedFor = playerGround;
+        if (s.Look is { } look) { parked = true; parkFacing = look; }
+        if (s.SitAfter) SitHere();
+    }
+
+    /// <summary>Turns a bit, from the way she's facing now. More than zero is to her left.</summary>
+    public void TurnBy(float angle)
+    {
+        Face(WrapAngle(Rotation + angle));
+        placedFor = playerGround;
+    }
+
     /// <summary>Finished with whatever she was last told to do, so the next thing can start.</summary>
-    public bool Settled => visit is (null or { Where: not null, Ready: true }) && outing is not { Timed: true } && leap == null && !parking && !turning && !askedToFace && !wantJump && spinLeft <= 0
+    public bool Settled => visit is (null or { Where: not null, Ready: true }) && outing is not { Timed: true } && leap == null && shuffle == null && !parking && !turning && !askedToFace && !wantJump && spinLeft <= 0
                            && landing <= 0 && seat is (null or { Now: Seat.Step.On, Leave: false }) && !(beckoned && sideAnchor == null)
                            && (InChair ? Seated : posture == (wantSit ? Posture.Sitting : Posture.Standing));
 
@@ -464,6 +547,8 @@ public sealed class Follower(IWorld world, int seed = 0)
     /// </summary>
     public void ComeHere(Spot where = Spot.Beside, bool waitForTurn = true)
     {
+        shuffle = null;
+        placedFor = null;
         spot = where;
         this.waitForTurn = waitForTurn;
         LeaveSeat();
@@ -647,6 +732,8 @@ public sealed class Follower(IWorld world, int seed = 0)
     public void Relax()
     {
         beckoned = parked = wantCloser = false;
+        shuffle = null;
+        placedFor = null;
         EndVisit();
         EndOuting();
         if (seat is { Now: Seat.Step.Walking }) LeaveSeat();
@@ -731,6 +818,8 @@ public sealed class Follower(IWorld world, int seed = 0)
         playerVelocity = Vector3.Zero;
         heading = new Vector3(MathF.Sin(rotation), 0, MathF.Cos(rotation));
         leap = null;
+        shuffle = null;
+        placedFor = null;
         seat = afterSeat = null;
         seatRoute = null;
         EndVisit();
@@ -804,6 +893,12 @@ public sealed class Follower(IWorld world, int seed = 0)
         {
             UseSeat(dt);
             PickAnimation(dt);
+            return;
+        }
+        if (shuffle != null && Standing)
+        {
+            DoShuffle(dt);
+            if (shuffle == null) PickAnimation(dt);
             return;
         }
         if (visit is { SteppingIn: true } && Standing)
@@ -1325,7 +1420,9 @@ public sealed class Follower(IWorld world, int seed = 0)
     {
         var toPlayer = Flat(playerGround - Position).Length();
         var playerSpeed = playerVelocity.Length();
-        if (stay || (seat != null || visit != null || outing != null) && !parking) { moving = false; return; }
+        // Put somewhere exactly: she stays there as long as you do.
+        if (placedFor is { } at && Flat(playerGround - at).Length() > 2f) placedFor = null;
+        if (stay || placedFor != null && !parking || (seat != null || visit != null || outing != null) && !parking) { moving = false; return; }
 
         // You're standing on something higher or lower than her: that's worth following you for.
         levelTime = MathF.Abs(playerGround.Y - Position.Y) > 0.6f && !falling && (!direct || MathF.Abs(playerGround.Y - Position.Y) > 1.5f)

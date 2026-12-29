@@ -5,10 +5,10 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace }
+public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party }
 
 /// <summary>What she says, and what she does about it.</summary>
-public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false);
+public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1);
 
 /// <summary>
 /// Simple stand-in replies until the AI chat arrives. Has no game code in it.
@@ -211,12 +211,13 @@ public sealed class Talk(int seed = 0)
         if (PlainPose(message) is { } plain) return plain;
         if (Pace(message) is { } pace) return pace;
         if (IsHalt(message)) return new Answer(string.Empty, Wish.Wait);
+        if (Little.In(message, nearby, target) is { } little) return little.Missing ? null : little;
         if (message.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 12 || Has(message, @"\b(don'?t|not|never|didn'?t|did|were|was|if|when|why|how|used to|yesterday|earlier|remember)\b")) return null;
         var before = last;
         var answer = Reply(message, string.Empty, exists, nearby, target);
         last = before;
         return !answer.Missing && answer.Wish is Wish.Go or Wish.Wander or Wish.Seat or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Wait or Wish.Jump or Wish.Spin
-            or Wish.Emote or Wish.NextPose or Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Undress or Wish.Dress or Wish.Outfit or Wish.ModOn or Wish.ModOff or Wish.ModPlay ? answer : null;
+            or Wish.Emote or Wish.NextPose or Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Undress or Wish.Dress or Wish.Outfit or Wish.ModOn or Wish.ModOff or Wish.ModPlay or Wish.Nudge or Wish.Turn or Wish.Target or Wish.Again or Wish.Keep or Wish.Party ? answer : null;
     }
 
     /// <summary>
@@ -312,7 +313,7 @@ public sealed class Talk(int seed = 0)
 
     /// <summary>Could this be asking her to do something, rather than just talking?</summary>
     public static bool SoundsLikeOrder(string message, IEnumerable<string> emotes)
-        => MeansStop(message) || Has(message, @"\b(do|get|stand|sit|lie|lay|come|go|move|follow|stop|wake|rise|turn|look|face|walk|run|jog|jump|spin|kneel|stay|wait|show|give|try|now|take|put|wear|change|remove|turn on|turn off|enable|disable)\b")
+        => MeansStop(message) || Has(message, @"\b(do|get|stand|sit|lie|lay|come|go|move|follow|stop|wake|rise|turn|look|face|walk|run|jog|jump|spin|kneel|stay|wait|show|give|try|now|take|put|step|back|scoot|closer|shift|slide|target|focus|again|more|rotate|wear|change|remove|turn on|turn off|enable|disable)\b")
            || emotes.Any(e => !OnlyWhenAsked.Contains(e) && Has(message, $@"\b{Regex.Escape(e)}\b"));
 
     /// <summary>"Stop" or "that's enough": the end of whatever she's keeping up.</summary>
@@ -330,6 +331,13 @@ public sealed class Talk(int seed = 0)
     {
         if (Mods.In(message, string.Empty) is { } mod) return mod with { Line = Pick(["Like this?", "There.", "Better?"], name) };
         if (Clothes.In(message, string.Empty) is { } clothes) return clothes with { Line = Pick(["Like this?", "There.", "Better?"], name) };
+        if (Little.In(message, nearby ?? [], target) is { } little)
+            return little with { Line = Pick(little.Missing ? ["I don't see them around here.", "Who? I can't find them."] : ["Like this?", "Okay.", "Here?"], name) };
+        if (Little.Times(message) is > 1 and var times)
+        {
+            var once = Reply(Little.WithoutTimes(message), name, emoteExists, nearby, target);
+            return once.Wish is Wish.Jump or Wish.Spin or Wish.Emote && once.At.Length == 0 ? once with { Times = times } : once;
+        }
         if (nearby != null && BySomeone(message, nearby, target) is { } beside)
             return beside with { Line = Pick(beside.Missing ? ["I don't see them around here.", "Who? I can't find them."] : ["Going!", "On my way over."], name) };
         if (emoteExists != null && nearby != null && EmoteAt(message, emoteExists, nearby, target) is { } at)

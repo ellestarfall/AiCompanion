@@ -68,6 +68,15 @@ internal sealed unsafe class CompanionActor
     /// <summary>An emote or fidget is still playing, going by the game itself.</summary>
     public bool Acting { get; private set; }
 
+    public static uint HealthOf(string name)
+    {
+        var health = 120u;
+        foreach (var c in name) health = 120 + (health * 7 + c) % 41;
+        return health;
+    }
+
+    public uint Job => Get() is var c && c != null ? c->ClassJob : 0u;
+
     public nint Address { get; private set; }
     public bool Drawn { get; private set; }
 
@@ -115,8 +124,7 @@ internal sealed unsafe class CompanionActor
         chara->GameObject.DrawOffset = Vector3.Zero;
 
         // A fresh level 1 adventurer. The HP comes from her name, so it's always the same for her.
-        health = 120;
-        foreach (var c in name) health = 120 + (health * 7 + c) % 41;
+        health = HealthOf(name);
         GiveStats(chara);
 
         chara->GameObject.DefaultPosition = position;

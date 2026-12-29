@@ -48,7 +48,7 @@ public sealed record SyncCode(string Code, string Key)
 /// <param name="Look">Which look belongs to this, so it's asked for only once.</param>
 /// <param name="Once">Goes up with every one-time emote, so none plays twice.</param>
 public sealed record SyncState(string Id, string Owner, string Name, float X, float Y, float Z, float Turn, int Gait, float Playback, bool Chair,
-    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look)
+    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look, bool Party = false)
 {
     public Vector3 At => new(X, Y, Z);
 
@@ -59,8 +59,8 @@ public sealed record SyncState(string Id, string Owner, string Name, float X, fl
         && Enum.IsDefined((Gait)Gait);
 }
 
-/// <summary>One message between friends: how she is, how she looks, that she's gone, or that you touched someone's companion.</summary>
-public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false);
+/// <summary>One message between friends: how she is, how she looks, that she's gone, what she says in the party, or that you touched someone's companion.</summary>
+public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false, string? Say = null);
 
 /// <summary>The connection to the sync server. Has no game code in it.</summary>
 public sealed class Sync : IDisposable

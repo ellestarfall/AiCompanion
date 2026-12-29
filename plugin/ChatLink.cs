@@ -40,6 +40,8 @@ internal sealed unsafe class ChatLink : IDisposable
     public string Name = string.Empty;
     public Func<bool> IsTarget = () => false;
     public Action<string>? OnTell;
+    /// <summary>Gets a chat command first, with whether the chat box is set to party. True if it's been dealt with.</summary>
+    public Func<string, bool, bool>? OnCommand;
     /// <summary>Like OnTell, but the chat window shows your line itself.</summary>
     public Action<string>? OnSent;
 
@@ -104,6 +106,8 @@ internal sealed unsafe class ChatLink : IDisposable
     {
         try
         {
+            var box = AgentChatLog.Instance();
+            if (Name.Length > 0 && command != null && OnCommand?.Invoke(command->ToString(), box != null && (int)box->CurrentChannel == 2) == true) return;
             if (Name.Length > 0 && command != null
                 && Talk.MessageFor(command->ToString(), Name, TellingHer(), IsTarget(), place == 0) is { } message)
             {

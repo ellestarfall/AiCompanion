@@ -54,6 +54,10 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
     public float HipsUp = 0.1f, HipsForward;
     /// <summary>Where her feet go for that, from last time.</summary>
+    /// <summary>She's in your party, as far as you and friends with the plugin can see.</summary>
+    public bool InParty;
+    /// <summary>How far behind you she keeps, or zero for the usual.</summary>
+    public float FollowGap;
     public float FitForward = 0.3f, FitUp = -0.45f;
     /// <summary>Which way seats face, in quarter turns. Learned the same way.</summary>
     public int SeatTurns;
@@ -67,6 +71,8 @@ public sealed class Config : IPluginConfiguration
     public List<ModChoice> Mods = [];
     /// <summary>Phrases you taught her.</summary>
     public List<Trick> Tricks = [];
+    /// <summary>Things you say, and the exact words she answers with.</summary>
+    public List<Trick> Answers = [];
 }
 
 public sealed unsafe class Plugin : IDalamudPlugin
@@ -74,7 +80,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.23.4";
+    private const string Version = "0.24.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -88,6 +94,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     [PluginService] private static IGameInteropProvider Interop { get; set; } = null!;
     [PluginService] private static IDataManager Data { get; set; } = null!;
     [PluginService] private static IChatGui Chat { get; set; } = null!;
+    [PluginService] private static IPartyList PartyMembers { get; set; } = null!;
+    [PluginService] private static ITextureProvider Textures { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
 
     // Situations where the companion steps out, then comes back by itself.
@@ -179,8 +187,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
         UseSync();
         friends.OnTouch = TouchedByFriend;
+        friends.OnSay = (name, line) => Show(XivChatType.Party, name, line);
+        friends.OnParty = (name, there) => Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{name} {(there ? "joins" : "leaves")} the party." });
         voices = new Voices(Data, Interop);
-        chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
+        chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), OnCommand = OnCommand, IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
         clicker = new Clicker(GameGui, Targets, Objects);
 
         Commands.AddHandler(Command, new CommandInfo((_, args) =>
@@ -240,6 +250,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Friends' companions show up whether yours is out or not.
             if (Objects.LocalPlayer is { } you && !ClientState.IsPvP && !ClientState.IsGPosing && !Condition.Any(HideFriends)) friends.Show(you, overWindow, viewport, Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             else friends.Hide();
+            LookAtParty((float)framework.UpdateDelta.TotalSeconds);
             Slappy(Math.Min(0.1f, (float)framework.UpdateDelta.TotalSeconds));
             if (friends.Taken)
             {
@@ -334,7 +345,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Only changes while she's on the move, so it never makes her shuffle about.
         if ((closenessFor -= dt) <= 0 && follower.Gait is (Gait.Walk or Gait.Run))
         {
-            closeness = 1.6f + Chance() * 0.9f;
+            closeness = config.FollowGap > 0 ? config.FollowGap + Chance() * 0.3f : 1.6f + Chance() * 0.9f;
             closenessFor = 20f + Chance() * 60f;
         }
         follower.PlayerFacing = player.Rotation;
@@ -437,7 +448,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Say(line, 0.6f);
         }
         var body = new Body(follower.Position, follower.Rotation, follower.Gait, follower.Playback, follower.InChair);
-        if (!actor.Update(body, follower.MindsThem || heldForThem ? Them() : looksBack ? &native->GameObject : null, act))
+        if (!actor.Update(body, follower.MindsThem || heldForThem ? Them() : aim != 0 ? Aimed() : looksBack ? &native->GameObject : null, act))
         {
             present = false;
             cooldown = 1f;
@@ -446,7 +457,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
 
         WatchMotion(her, dt);
-        if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, dt);
+        if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, config.InParty, dt);
         if (actor.Drawn) clicker.Update(actor, follower.Position, overWindow, viewport, dt);
         status = !actor.Drawn ? "Loading model..." : stay ? "Staying put" : follower.Wandering ? "Wandering" : $"{follower.Gait}, {follower.Mode}";
     }
@@ -474,22 +485,99 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if (message.LogKind == XivChatType.TellIncoming && spawnedName.Length > 0 && !message.Sender.TextValue.Contains(spawnedName))
             chat.SomeoneElseWrote();
+        if (message.LogKind is not (XivChatType.Party or XivChatType.CrossParty) || !present || !config.InParty || Objects.LocalPlayer is not { } you) return;
+        // Lines this plugin puts there have a plain name in front, hers or a friend's companion's.
+        var from = message.Sender.TextValue;
+        if (from == spawnedName) return;
+        if (!from.Contains(you.Name.TextValue)) { partyTalk.OthersSpoke(); return; }
+        var text = message.Message.TextValue;
+        if (text == ownLine.Text && Environment.TickCount64 - ownLine.At < 3000) { ownLine = default; return; }
+        later.Enqueue(() => PartyLine(text, false));
+    }
+
+    private readonly PartyTalk partyTalk = new();
+    // Your own line that was put in the chat from here. It isn't new when it comes by.
+    private (string Text, long At) ownLine;
+    // Where her next answer goes: wherever you last talked to her.
+    private bool answerInParty;
+    private List<(string Name, uint World)> party = [];
+    private List<Pretend> pretends = [];
+    private float lookParty;
+
+    /// <summary>You said something in the party. She only answers if it's for her.</summary>
+    private void PartyLine(string text, bool alone)
+    {
+        if (partyTalk.ForHer(text, spawnedName, actor.Address != 0 && Targets.Target?.Address == actor.Address, alone || party.Count < 2, DateTime.Now) is not { } hers) return;
+        Hear(hers, false, true);
+    }
+
+    /// <summary>With nobody else in the party the game has no party chat, so that's done here. The same goes for inviting her.</summary>
+    private bool OnCommand(string line, bool partyBox)
+    {
+        line = line.Trim();
+        if (present && System.Text.RegularExpressions.Regex.IsMatch(line, @"^/(invite|pcmd add)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            && (line.Contains(spawnedName, StringComparison.OrdinalIgnoreCase) || line.EndsWith("<t>") && Targets.Target?.Address == actor.Address))
+        {
+            later.Enqueue(() => JoinParty(true));
+            return true;
+        }
+        if (!present || !config.InParty || party.Count >= 2) return false;
+        var said = System.Text.RegularExpressions.Regex.Match(line, @"^/(p|party) (?<text>.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m ? m.Groups["text"].Value : partyBox && line.Length > 0 && line[0] != '/' ? line : null;
+        if (said == null || Objects.LocalPlayer is not { } you) return false;
+        var name = you.Name.TextValue;
+        later.Enqueue(() =>
+        {
+            ownLine = (said, Environment.TickCount64);
+            Show(XivChatType.Party, name, said);
+            PartyLine(said, true);
+        });
+        return true;
+    }
+
+    private void JoinParty(bool join)
+    {
+        if (config.InParty == join) return;
+        config.InParty = join;
+        PluginInterface.SavePluginConfig(config);
+        Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{spawnedName} {(join ? "joins" : "leaves")} the party." });
+        lookParty = 0;
+    }
+
+    /// <summary>Who's in the party, a couple of times a second.</summary>
+    private void LookAtParty(float dt)
+    {
+        if ((lookParty -= dt) > 0) return;
+        lookParty = 0.5f;
+        party = Party.Members(PartyMembers);
+        pretends = friends.InParty(party);
+        if (present && config.InParty) pretends.Insert(0, new Pretend(spawnedName, CompanionActor.HealthOf(spawnedName), actor.Job, actor.Address));
     }
 
     private void Say(string line, float after)
-        => soon.Add((after, () =>
+    {
+        var inParty = answerInParty && config.InParty;
+        soon.Add((after, () =>
         {
             // Her ready-made lines too, but names of people keep their capitals.
             var typed = line.Length > 0 && char.IsUpper(line[0]) && !People().Any(p => line.StartsWith(p.Name.TextValue.Split(' ')[0])) ? Persona.Casual(line) : line;
+            ChatLog($"{DateTime.Now:HH:mm:ss} HER{(inParty ? " (party)" : string.Empty)}: {typed}\n");
+            if (inParty)
+            {
+                Show(XivChatType.Party, spawnedName, typed);
+                partyTalk.SheSpoke(DateTime.Now);
+                friends.SayInParty(typed);
+                return;
+            }
             Show(XivChatType.TellIncoming, spawnedName, typed);
-            ChatLog($"{DateTime.Now:HH:mm:ss} HER: {typed}\n");
             if (Objects.LocalPlayer is { } player) chat.SheWrote(player.HomeWorld.Value.Name.ExtractText(), (ushort)player.HomeWorld.RowId);
         }));
+    }
 
     /// <summary>You sent her a tell. She reads it, types something back, and then does what you asked.</summary>
     /// <param name="show">Whether your line still needs to be put in the chat log.</param>
-    private void Hear(string message, bool show)
+    private void Hear(string message, bool show, bool inParty = false)
     {
+        answerInParty = inParty;
         if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
         if (!wanted)
         {
@@ -510,6 +598,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             brain.Said(learned, "They were teaching you phrases, or asking about the ones you know.");
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   tricks: {string.Join(" / ", config.Tricks.Select(t => $"{t.Phrase} -> {t.Does}"))}\n");
             Respond(new Answer(learned), 0);
+            return;
+        }
+        if (Tricks.Answer(Roleplay.Spoken(message), config.Answers ??= []) is { } taught)
+        {
+            memory.Add(new Memory.Line(false, message));
+            brain.Said(taught.Does, "They taught you to answer exactly this.");
+            ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   a taught answer\n");
+            Respond(new Answer(taught.Does), 0);
             return;
         }
         if (!keys.Any)
@@ -556,8 +652,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Learning, forgetting and listing phrases. Returns what she says about it, or null if the message is about something else.</summary>
     private string? Lesson(string message)
     {
+        var before = memory.Recent(12).LastOrDefault(l => !l.Hers && l.Text.TrimEnd().EndsWith('?'))?.Text ?? memory.Recent(4).LastOrDefault(l => !l.Hers)?.Text;
+        if (Tricks.Reply(message, before) is { } answer)
+        {
+            (config.Answers ??= []).RemoveAll(a => a.Phrase == answer.Phrase);
+            config.Answers.Add(new Trick { Phrase = answer.Phrase, Does = answer.Line });
+            if (config.Answers.Count > 100) config.Answers.RemoveAt(0);
+            PluginInterface.SavePluginConfig(config);
+            return $"Got it, when you say \"{answer.Phrase}\" I'll say \"{answer.Line}\".";
+        }
         if (Tricks.Teach(message, wording => Understand(wording, out var unclear) == null ? unclear : null) is { } lesson)
         {
+            // Not an action, so it's about how she should be. That's for her to understand and remember.
+            if (lesson.Does.Length == 0 && keys.Any && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(mod|mods|emote|animation)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
             if (lesson.Does.Length == 0) return $"I don't know how to do \"{lesson.Unclear}\". Say it like you'd normally tell me, with the exact mod name.";
             config.Tricks.RemoveAll(t => t.Phrase == lesson.Phrase);
             config.Tricks.Add(new Trick { Phrase = lesson.Phrase, Does = lesson.Does });
@@ -569,6 +676,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             config.Tricks.Remove(gone);
             PluginInterface.SavePluginConfig(config);
             return $"Okay, forgot \"{gone.Phrase}\".";
+        }
+        if (Tricks.Forget(message, config.Answers ??= []) is { } old)
+        {
+            config.Answers.Remove(old);
+            PluginInterface.SavePluginConfig(config);
+            return $"Okay, forgot what to say to \"{old.Phrase}\".";
         }
         if (Tricks.AsksForList(message)) return config.Tricks.Count == 0 ? "You haven't taught me any yet." : $"I know {string.Join(", ", config.Tricks.Take(12).Select(t => $"\"{t.Phrase}\""))}.";
         return null;
@@ -595,6 +708,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         unread.Clear();
         memory.Clear();
         config.Tricks.Clear();
+        config.Answers?.Clear();
         PluginInterface.SavePluginConfig(config);
         // The log has the same things in it, so that goes too.
         try { File.Delete(ChatLogPath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't delete the chat log."); }
@@ -757,6 +871,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
                         else if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { } told) steps.Add(told);
                     }
+                    // For "back up a bit" and the like, it matters how much.
+                    var little = Little.In(order, people, TargetedPlayer());
+                    steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
+                    if (steps.Any(t => Little.Is(t.Wish))) lastDone = string.Empty;
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
                     // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
@@ -789,8 +907,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var place = Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().TryGetRow(ClientState.TerritoryType, out var zone) ? zone.PlaceName.ValueNullable?.Name.ExtractText() : null;
         var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : follower.Seated ? "sitting down" : stay ? "waiting in one spot" : "standing with them or following them";
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
+        if (config.InParty) doing += ", in a party with them";
+        if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}.{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribePeople(you) : string.Empty)}{lastDone}";
     }
 
     /// <param name="waited">Seconds already spent thinking, which count towards the time it takes her to type.</param>
@@ -801,8 +921,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Sometimes she just does it, without a word.
         if (answer.Line.Length > 0) Say(answer.Line, typing);
         if (answer.Wish == Wish.None) return;
-        List<Answer> all = [answer, .. next];
+        List<Answer> all = [];
+        foreach (var step in next.Prepend(answer))
+        {
+            if (step.Wish != Wish.Again) { for (var i = 0; i < Math.Max(1, step.Times); i++) all.Add(step with { Times = 1 }); continue; }
+            // "A bit more" only goes for steps and turns, "again" for anything.
+            all.AddRange(step.Near ? before.Where(s => s.Wish is Wish.Nudge or Wish.Turn) : before);
+        }
         next = [];
+        if (all.Count == 0) return;
+        before = [.. all.Take(8)];
         soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
         {
             todo.Clear();
@@ -811,7 +939,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }));
     }
 
-    private List<Answer> next = [];
+    private List<Answer> next = [], before = [];
     private readonly List<Answer> todo = [];
     private float sinceStep, patience;
 
@@ -825,7 +953,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (sinceStep < 90f && (sinceStep < 0.5f || sinceStep < (follower.Wandering ? 3600f : 25f) && (!follower.Settled || reactions.Performing))) return;
         var step = todo[0];
         // She can do this in any pose, so nothing else has to stop for it.
-        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish == Wish.Pace) && sinceStep >= 0.5f)
+        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f)
         {
             todo.RemoveAt(0);
             Obey(step);
@@ -938,11 +1066,74 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (follower.UsingSeat && !follower.InChair) follower.Relax();
                 stay = true;
                 break;
-            case Wish.LookAtMe: follower.LookAtMe(); break;
-            case Wish.LookAway: follower.Face(Follower.WrapAngle(follower.Rotation + MathF.PI)); break;
-            case Wish.SameWay when Objects.LocalPlayer is { } player: follower.Face(player.Rotation); break;
+            case Wish.LookAtMe:
+                aim = Objects.LocalPlayer?.GameObjectId ?? 0;
+                // Not worth stopping a dance for: her head and eyes are enough then.
+                if (reactions.Held == null) follower.LookAtMe();
+                break;
+            case Wish.Target:
+                if (answer.Other) { aim = 0; break; }
+                if ((answer.At.Length == 0 ? Objects.LocalPlayer : People().FirstOrDefault(p => p.Name.TextValue == answer.At)) is not { } whom) break;
+                aim = whom.GameObjectId;
+                if (reactions.Held != null || !follower.Standing) break;
+                if (answer.At.Length == 0) follower.LookAtMe();
+                else follower.Face(MathF.Atan2(whom.Position.X - follower.Position.X, whom.Position.Z - follower.Position.Z));
+                break;
+            case Wish.Turn when Objects.LocalPlayer is { } turner:
+                var side = answer.Where == Spot.Left ? 1f : -1f;
+                if (answer.Near) follower.Face(Follower.WrapAngle(turner.Rotation + side * MathF.PI / 2f));
+                else follower.TurnBy(side * answer.For * MathF.PI / 180f);
+                break;
+            case Wish.Nudge when Objects.LocalPlayer is { } near:
+                Nudge(answer, near);
+                break;
+            case Wish.Party: JoinParty(!answer.Other); break;
+            case Wish.Keep:
+                config.FollowGap = answer.For;
+                closenessFor = 0;
+                PluginInterface.SavePluginConfig(config);
+                stay = false;
+                follower.Follow();
+                break;
+            case Wish.LookAway: aim = 0; follower.Face(Follower.WrapAngle(follower.Rotation + MathF.PI)); break;
+            case Wish.SameWay when Objects.LocalPlayer is { } player: aim = 0; follower.Face(player.Rotation); break;
             default: reactions.Play(answer.Wish); break;
         }
+    }
+
+    /// <summary>Who she was told to look at and target, until she's told otherwise.</summary>
+    private ulong aim;
+
+    private FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject* Aimed()
+    {
+        if (aim == 0) return null;
+        if (Objects.FirstOrDefault(o => o.GameObjectId == aim) is { } whom) return (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)whom.Address;
+        aim = 0;
+        return null;
+    }
+
+    /// <summary>A step or a few, this way or that.</summary>
+    private void Nudge(Answer answer, IGameObject you)
+    {
+        var her = follower.Rotation;
+        const float quarter = MathF.PI / 2f;
+        if (answer.Ground)
+        {
+            if (!follower.Step(null, 0, you.Rotation)) follower.ComeClose();
+            return;
+        }
+        var ways = answer.Where switch
+        {
+            Spot.Left => new[] { (answer.Near ? you.Rotation : her) + quarter },
+            Spot.Right => [(answer.Near ? you.Rotation : her) - quarter],
+            Spot.Closer => [MathF.Atan2(you.Position.X - follower.Position.X, you.Position.Z - follower.Position.Z)],
+            Spot.Front => [her],
+            Spot.Behind => [her + quarter, her - quarter],
+            // Straight back, or at an angle if something's there.
+            _ => [her + MathF.PI, her + MathF.PI - 0.6f, her + MathF.PI + 0.6f],
+        };
+        if (!ways.Any(w => follower.Step(w, answer.For)))
+            Trouble(answer.Where == Spot.Closer ? "I'm already as close as I can get." : "There's no room that way.", "Something's in the way there.");
     }
 
     /// <summary>Everybody else's slot in the object list, yours included.</summary>
@@ -1433,6 +1624,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         yield return (stay ? "Follow Me" : "Wait Here", () => { if (stay = !stay) return; follower.Follow(); });
         yield return ("Look at Me", follower.LookAtMe);
         yield return (follower.Standing ? "Sit Down" : "Get Up", () => { if (idles.Hold is { Seated: true }) idles.Hold = null; if (follower.Standing) follower.Sit(); else follower.GetUp(); });
+        yield return (config.InParty ? "Leave Party" : "Invite to Party", () => JoinParty(!config.InParty));
         yield return ("Refresh", Refresh);
         yield return ("Dismiss", () => wanted = false);
     }
@@ -1442,7 +1634,25 @@ public sealed unsafe class Plugin : IDalamudPlugin
         viewport = ImGui.GetMainViewport().Pos;
         overWindow = ImGui.GetIO().WantCaptureMouse;
         DrawMenu();
+        DrawParty();
         if (windowOpen) DrawWindow();
+    }
+
+    private bool partyBroken;
+
+    private void DrawParty()
+    {
+        if (pretends.Count == 0 || partyBroken || Objects.LocalPlayer == null || GameGui.GameUiHidden || ClientState.IsGPosing || Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78)) return;
+        try
+        {
+            if (Party.Draw(GameGui, Textures, pretends) is var clicked and not 0)
+                later.Enqueue(() => { if (Objects.FirstOrDefault(o => o.Address == clicked) is { } one) Targets.Target = one; });
+        }
+        catch (Exception e)
+        {
+            partyBroken = true;
+            Log.Error(e, "Couldn't draw her in the party list.");
+        }
     }
 
     private void DrawMenu()

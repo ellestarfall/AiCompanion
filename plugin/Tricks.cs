@@ -66,6 +66,40 @@ public static class Tricks
         }
     }
 
+    private const string ISay = @"i (?:say|type|tell you|ask you|ask|write)(?: to you)?";
+    private const string Answering = @"(?:say|answer|reply|respond)(?: back)?(?: with| by saying)?";
+
+    /// <summary>
+    /// "When I ask you who is Alice, your answer should be ...": the exact words to say back. Null if it isn't that.
+    /// </summary>
+    /// <param name="before">What you said last before this, for "when I ask you that".</param>
+    public static (string Phrase, string Line)? Reply(string message, string? before)
+    {
+        var m = Regex.Replace(message.Trim().Replace('“', '"').Replace('”', '"'), @"\s+", " ");
+        var found = Regex.Match(m, "^" + Polite + @"(?:when(?:ever)?|if|every time|any ?time|each time) " + ISay + @"[\s,:]+""?(?<phrase>[^""]+?)(?<!\b(?:your|ur|the))""?[\s,:]+(?:then )?(?:(?:(?:you|u)(?:'ll| will| should| have to| need to| must| are going to| gotta| can)?(?: always| just| only)*|always|just|please) )*" + Answering + @"[\s,:]+(?<line>.+)$", Any);
+        if (!found.Success) found = Regex.Match(m, "^" + Polite + @"(?:when(?:ever)?|if|every time|any ?time|each time) " + ISay + @"[\s,:]+""?(?<phrase>[^""]+?)""?[\s,:]+(?:then )?(?:your|ur|the) (?:answer|reply|response) (?:should(?: always)? be|must be|will be|has to be|is)[\s,:]+(?<line>.+)$", Any);
+        if (!found.Success) found = Regex.Match(m, "^" + Polite + "(?:always )?" + Answering + @"[\s,:]+""(?<line>[^""]+)""[\s,]+(?:when(?:ever)?|if|every time|any ?time|each time) " + ISay + @"[\s,:]+""?(?<phrase>[^""]+?)""?[.!?]*$", Any);
+        if (!found.Success) return null;
+        var line = found.Groups["line"].Value.Trim();
+        if (Regex.Match(line, "^\"(?<words>[^\"]+)\"[.!]*$") is { Success: true } quoted) line = quoted.Groups["words"].Value.Trim();
+        // Without quotes, "say that you're sorry" is an idea rather than the words themselves.
+        else if (line.Contains('"') || Regex.IsMatch(line, @"^(that|you|you're|youre|ur|something|anything|nothing|it|this|me|whatever|yes or no|to|in|like)\b", Any)) return null;
+        var phrase = found.Groups["phrase"].Value.Trim();
+        if (Regex.IsMatch(phrase, @"^(that|this|it|that question|this question)$", Any)) phrase = before ?? string.Empty;
+        phrase = Plain(phrase);
+        return phrase.Length is < 2 or > 80 || line.Length is < 1 or > 200 ? null : (phrase, line);
+    }
+
+    // "Who's Alice", "who is alice?" and "whos alice" are the same question.
+    private static string Asked(string s) => Regex.Replace(Core(s), @"\b(who|what|where|how|when)s\b", "$1 is");
+
+    /// <summary>The answer you taught her for this, or null.</summary>
+    public static Trick? Answer(string message, IEnumerable<Trick> answers)
+    {
+        var asked = Asked(message);
+        return asked.Length == 0 ? null : answers.FirstOrDefault(a => Asked(a.Phrase) == asked);
+    }
+
     /// <summary>"Forget the trick get on all fours": which of them, or null if that's not what's being asked.</summary>
     public static Trick? Forget(string message, IEnumerable<Trick> tricks)
     {

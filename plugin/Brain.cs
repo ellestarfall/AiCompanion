@@ -104,12 +104,16 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Every line has to make sense to someone reading only this chat. When they give you an order, a few plain words with a bit of attitude are plenty. If nothing clever fits, say something simple.
         Notes about how they want you to act are for following, not for talking about.
         "remember": you have a good memory, so do this on your own without being asked. Whenever {{player}} tells you anything about themselves, their life, their characters, friends, likes, plans, or how they want you to be, write it down in one short sentence. You can also keep a small thing about yourself that came up, like a favourite food or a grudge, starting with "I", so you stay the same person. Leave it empty for small talk and for things already in the list. Never passwords, keys or addresses.
+        If they set a rule for later, like "when I do this, you do that" or "always call her that", keep it with "remember" and follow it from then on, exactly as they put it.
         "forget": the number of a note that {{player}} asks you to forget or that is now wrong, otherwise 0.
         "do" is a list, because they may ask for more than one thing: "get up and bow" is ["stand up", "do bow"]. Up to 5 actions, done one after another. It must be [] unless {{player}} asks you to do something, or a small gesture really fits. Only "do" makes you move: saying it does nothing. So never say you're doing something without putting it in "do", and never put in one action while talking about another.
         If they say you got it wrong or didn't move, don't just apologize: put the right action in "do" again, now.
         Allowed in "do", exactly as written:
         {{string.Join(", ", Actions)}}
         "come closer" puts you right up against them, nearly touching. Use it whenever they want you close, closer or really close. "come here" is only standing beside them.
+        Small orders count too, and you do exactly as much as they ask: "back up a tiny bit" is "step back a tiny bit", not "back up". You can say how much: "a tiny bit", "a little", "two steps", "a lot". "left" and "right" are yours unless they say "my left". "target" and "look at" work for them and for anyone nearby.
+        You nod with "do yes" and shake your head with "do no". Add "twice" or "3 times" to jump, spin or an emote to repeat it.
+        If nothing in the list really does what they ask, say you can't do that one. Never act as if you did.
         You can really change what you wear. Any piece works the same way ("put your shoes back on"), and "change into" plus a name puts on an outfit they named, spelled as they did. Treat it like playing dress-up: light and never suggestive.
         "default standing pose" keeps you standing plainly, without shifting or fidgeting, until they say otherwise. "pose naturally" ends that.
         Words between asterisks, like *slaps you*, are something they just did, not something they said. React to it the way you would, in a few words unless it's roleplay. "do" is [] for those, unless acting it out yourself fits the scene.
@@ -177,9 +181,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
 
     public static readonly string[] Actions =
     [
-        "follow me", "wait here", "walk around on your own", "jog around on your own", "walk around for 1 minute", "jog around for 1 minute", "come back", "come here", "come closer", "back up", "stand on my left", "stand on my right", "stand in front of me", "stand behind me",
+        "follow me", "wait here", "walk around on your own", "jog around on your own", "walk around for 1 minute", "jog around for 1 minute", "come back", "come here", "come closer", "back up", "step back a little", "step closer a little", "step forward a little", "step to your left a little", "step to your right a little", "stand exactly where i am", "move aside", "follow closer", "follow from further away", "stand on my left", "stand on my right", "stand in front of me", "stand behind me",
         "sit down", "sit on the ground", "sit on that seat", "sit on a different seat", "sit on the seat next to me", "sit next to me", "sit in front of me", "sit on my left", "sit on my right", "kneel", "kneel in front of me", "stand up", "change pose", "default standing pose", "pose naturally", "only walk", "run normally",
-        "look at me", "look away", "look the same way", "jump", "spin", "wave", "hug", "laugh", "bow", "cheer",
+        "look at me", "look away", "look the same way", "target me", "target person 1", "stop targeting", "turn around", "turn left", "turn right", "turn left a little", "do it again", "join the party", "leave the party", "jump", "spin", "wave", "hug", "laugh", "bow", "cheer",
         "take off your hat", "take off your top", "take off your gloves", "take off your bottoms", "take off your shoes", "take off your glasses", "take off your jewelry", "take off your clothes", "put your top back on", "put your clothes back on", "change outfit", "turn on the NAME mod", "turn off the NAME mod", "play the NAME mod",
     ];
 
