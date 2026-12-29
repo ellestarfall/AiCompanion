@@ -978,6 +978,18 @@ public sealed class Follower(IWorld world, int seed = 0)
         Reset(spot, Rotation, lastPlayer);
     }
 
+    /// <summary>Somebody else is moving her. She goes along, and carries on from there once they let go.</summary>
+    public void GoAlong(Vector3 at, float facing, Vector3 player, float dt)
+    {
+        var pace = dt > 0 ? Flat(at - Position).Length() / dt : 0f;
+        Reset(at, facing, player);
+        gaitFor += dt;
+        led += (MathF.Min(pace, 9f) - led) * (1f - MathF.Exp(-8f * dt));
+        Gait = led > (Gait == Gait.Run ? 3f : 3.8f) ? Gait.Run : led > 0.3f ? Gait.Walk : Gait.Idle;
+        Playback = 1f;
+    }
+    private float led;
+
     /// <summary>The spot under a point, ignoring the smoothing applied to her height.</summary>
     private Vector3 Feet(Vector3 p) => !falling && world.Ground(p, out var y) && MathF.Abs(y - p.Y) < 1f ? p with { Y = y } : p;
 

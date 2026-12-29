@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -12,6 +13,40 @@ public enum Touch { Slap, Hand, Ears, Tail, Hair, Poke, Hug, Kiss, Leash, Carry 
 /// <param name="Whom">Who to, as its log calls them: "player 1".</param>
 /// <param name="Over">It just ended, rather than began.</param>
 public readonly record struct Touched(Touch What, string Whom, bool Over);
+
+/// <summary>What of yours has a hold on her: a leash, your hand, your arms. She stays with it instead of wandering off. Has no game code in it.</summary>
+public sealed class Hold
+{
+    private readonly Dictionary<Touch, int> on = [];
+    private float apart;
+
+    public static bool Is(Touch what) => what is Touch.Leash or Touch.Hand or Touch.Tail or Touch.Carry;
+
+    public bool Any => on.Count > 0;
+    public bool By(Touch what) => on.ContainsKey(what);
+
+    public void Heard(Touch what, bool over)
+    {
+        if (!Is(what)) return;
+        // Both hands can be on her at once.
+        var now = Math.Clamp(on.GetValueOrDefault(what) + (over ? -1 : 1), 0, 2);
+        if (now == 0) on.Remove(what); else on[what] = now;
+        apart = 0;
+    }
+
+    /// <summary>In case the end of it never got through: nobody holds hands across a street.</summary>
+    /// <param name="moved">She's being moved right now, so it's certainly still on.</param>
+    public void Check(float far, bool moved, float dt)
+    {
+        if (!Any) return;
+        apart = moved || far < 7f ? 0 : apart + dt;
+        if (apart > 2f) Clear();
+    }
+
+    public void Clear() { on.Clear(); apart = 0; }
+
+    public string Told => By(Touch.Carry) ? "being carried in their arms" : By(Touch.Leash) ? "on a leash, and they're holding the other end" : By(Touch.Tail) ? "being held by your tail" : By(Touch.Hand) ? "holding hands with them" : string.Empty;
+}
 
 /// <summary>
 /// Follows the log Slappy and Grabby keeps of what's going on, since it doesn't tell other plugins. Only reads, and only what you do yourself.
@@ -54,6 +89,9 @@ public sealed class Touches(string folder)
         };
     }
 
+    /// <summary>It began a new log, so what was going on is told again from the start.</summary>
+    public bool Restarted;
+
     /// <summary>What's new since last time. Its log is written about once a second.</summary>
     public Touched[] Update(float dt)
     {
@@ -68,6 +106,7 @@ public sealed class Touches(string folder)
                 if (newest == null) return [];
                 if (newest != file)
                 {
+                    Restarted = true;
                     // What was there before she started listening is old news.
                     at = file.Length == 0 ? new FileInfo(newest).Length : 0;
                     file = newest;

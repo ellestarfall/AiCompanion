@@ -39,6 +39,17 @@ internal sealed unsafe class CompanionActor
     // Her relaxed poses push an emote aside right after it starts, so she stands or sits plainly underneath until it's over.
     private bool plain;
 
+    // Where she was put last. Found somewhere else? Then another plugin is moving her: she's on a leash, led by the hand, or carried.
+    private Vector3? putAt;
+    private long movedAt = -100000;
+
+    /// <summary>Where another plugin has her right now, or null if she's on her own feet. While it does, nothing here moves or animates her.</summary>
+    public (Vector3 At, float Facing)? Led { get; private set; }
+
+    /// <summary>It's known that something has a hold on her, so standing still in between doesn't end it.</summary>
+    public bool Held;
+    private bool walkedByOther;
+
     /// <summary>She can't be targeted right now.</summary>
     public bool OutOfReach;
 
@@ -110,6 +121,9 @@ internal sealed unsafe class CompanionActor
         Drawn = false;
         drawObject = 0;
         framesAlive = 0;
+        putAt = null;
+        Led = null;
+        movedAt = -100000;
         currentTimeline = oneShot = 0;
         lastGait = default;
         plain = Acting = false;
@@ -171,11 +185,40 @@ internal sealed unsafe class CompanionActor
             Drawn = true;
         }
 
+        Vector3 found = chara->GameObject.Position;
+        if (putAt is { } put && new Vector2(found.X - put.X, found.Z - put.Z).Length() > 0.01f) movedAt = Environment.TickCount64;
+        var ledBefore = Led != null;
+        // A bit longer than the last push, since it's also the other one that tidies up its own animation afterwards.
+        Led = framesAlive > 30 && (Environment.TickCount64 - movedAt < 400 || ledBefore && Held) ? (found, chara->GameObject.Rotation) : null;
+        if (Led != null)
+        {
+            putAt = found;
+            if (!ledBefore)
+            {
+                if (oneShot != 0) Finish("CUT by being led");
+                // Nothing of her own left running, or she'd slide along in it.
+                chara->SetMode(CharacterModes.Normal, 0);
+                chara->Timeline.BaseOverride = 0;
+                chara->Timeline.TimelineSequencer.SetSlotSpeed(0, 1f);
+                chara->Timeline.TimelineSequencer.PlayTimeline(Idle);
+                walkedByOther = false;
+            }
+            // The other plugin has her walk while they do. Once it stops, she has to be told to stand again.
+            var walks = chara->Timeline.BaseOverride != 0;
+            if (walkedByOther && !walks) chara->Timeline.TimelineSequencer.PlayTimeline(Idle);
+            walkedByOther = walks;
+            // Whatever she was doing starts over once she's let go.
+            currentTimeline = 0;
+            drawObject = (nint)chara->GameObject.DrawObject;
+            return true;
+        }
+
         // Once more when she's there, in case another plugin copied it too.
         if (framesAlive is 5 or 30 or 90 && (Vector3)chara->GameObject.DrawOffset is var off && off.Length() > 0.001f && (MathF.Abs(off.X) + MathF.Abs(off.Z) > 0.02f || off.Y < -0.2f)) chara->GameObject.SetDrawOffset(0, 0, 0);
 
         chara->GameObject.SetPosition(body.Position.X, body.Position.Y, body.Position.Z);
         chara->GameObject.SetRotation(body.Rotation);
+        putAt = body.Position;
 
         // Changing her look can rebuild the model, which drops the animation.
         if ((nint)chara->GameObject.DrawObject != drawObject)

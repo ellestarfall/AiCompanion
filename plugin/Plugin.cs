@@ -125,7 +125,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.35.1";
+    private const string Version = "0.36.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -166,6 +166,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly Touches touches;
     private HashSet<string> herLabels = [];
     private float tellSlappy, quietTouch;
+    private readonly Hold hold = new();
+    private bool wasHeld, wasLed;
     private bool slappyKnows, embraced, felt;
     private readonly ModSwitch mods;
     private bool dressed, respawn, retarget;
@@ -461,7 +463,27 @@ public sealed unsafe class Plugin : IDalamudPlugin
             gaveUp = follower.GaveUp;
             if (pathReports++ < 4) SaveReport("path-report.txt");
         }
-        follower.Update(player.Position, native->IsJumping(), Condition[ConditionFlag.InCombat] ? MathF.Max(closeness, 4f) : closeness, dt, stay);
+        hold.Check(Vector3.Distance(follower.Position, player.Position), Vector3.Distance(follower.Position, player.Position) < 20f && actor.Led != null, dt);
+        actor.Held = hold.Any;
+        if (hold.Any != wasHeld)
+        {
+            wasHeld = hold.Any;
+            // Not halfway to somewhere else, with a leash on.
+            if (hold.Any && (follower.Wandering || follower.Gait is Gait.Walk or Gait.Run)) follower.Relax();
+        }
+        if (actor.Led is { } led)
+        {
+            if (!wasLed)
+            {
+                ChatLog($"{DateTime.Now:HH:mm:ss}   she's being led: {(hold.Any ? hold.Told : "by something")}\n");
+                reactions.Release();
+                if (posedBy.Length == 0 || idles.Hold is { Seated: true }) idles.Hold = null;
+            }
+            follower.GoAlong(led.At, led.Facing, player.Position, dt);
+        }
+        else follower.Update(player.Position, native->IsJumping(), Condition[ConditionFlag.InCombat] ? MathF.Max(closeness, 4f) : closeness, dt, stay || hold.Any);
+        if (wasLed && actor.Led == null) ChatLog($"{DateTime.Now:HH:mm:ss}   on her own feet again\n");
+        wasLed = actor.Led != null;
         post = stay ? (ClientState.TerritoryType, follower.Position, follower.Rotation) : null;
 
         if ((historyTimer += dt) >= 0.1f)
@@ -1529,7 +1551,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         cheering = MathF.Max(0, cheering - dt);
         if (cheering > 0 && cheerFor <= 0 && reactions.Held?.Name.StartsWith("cheer") == true) (cheerFor, cheering) = (5f + Chance() * 4f, 0);
         if (cheerFor > 0 && (cheerFor -= dt) <= 0 && reactions.Held?.Name.StartsWith("cheer") == true) reactions.Release();
-        var idle = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && reactions.Held == null && !reactions.Busy && !reactions.Acting && posedBy.Length == 0 && !thinking && !embraced && heldByFriend <= 0;
+        var idle = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && reactions.Held == null && !reactions.Busy && !reactions.Acting && posedBy.Length == 0 && !thinking && !embraced && !hold.Any && heldByFriend <= 0;
         var near = Vector3.Distance(follower.Position, player.Position);
 
         if (!ClientState.IsPvP)
@@ -1601,7 +1623,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (!follower.Wandering && follower.Standing && reactions.Held == null && posedBy.Length == 0 && Chance() < 0.6f) follower.FacePlayer();
             }
         }
-        var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && heldByFriend <= 0 && !reactions.Busy;
+        var calm = dressed && !respawn && whenBack == null && !playSoon && todo.Count == 0 && !thinking && !occupied && aim == 0 && !embraced && !hold.Any && heldByFriend <= 0 && !reactions.Busy;
         {
             var onFeet = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0;
             var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
@@ -1728,6 +1750,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var place = Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().TryGetRow(ClientState.TerritoryType, out var zone) ? zone.PlaceName.ValueNullable?.Name.ExtractText() : null;
         var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : posedBy.Length > 0 ? $"in the pose from the mod \"{posedBy}\"" : follower.Seated ? "sitting down" : stay ? "waiting in one spot" : "standing with them or following them";
+        if (hold.Any) doing = $"{hold.Told}, {doing}";
         var worn = wardrobe.Wears(actor.ObjectIndex);
         if (worn != null) wardrobe.Tidy(spawnedName, worn);
         var called = config.Outfit.Length > 0 && worn != null && Pieces(worn) == config.OutfitPieces ? $" That's the outfit they call \"{config.Outfit}\", so call it that. The names of its pieces may be wrong." : string.Empty;
@@ -2352,12 +2375,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 ChatLog($"   slappy: {(worked ? "knows them" : "not there, or too old")}, slots {string.Join(", ", slots)}\n");
                 slappyTold = true;
             }
-            if (!worked) embraced = false;
+            if (!worked) { embraced = false; hold.Clear(); }
             slappyKnows = worked;
         }
         quietTouch -= dt;
         if (!slappyKnows) return;
-        foreach (var touch in touches.Update(dt))
+        var news = touches.Update(dt);
+        if (touches.Restarted) { touches.Restarted = false; hold.Clear(); embraced = false; }
+        foreach (var touch in news)
         {
             // Its log hides names. While you've got someone targeted it's them, and from then on it's known what it calls them.
             var target = Targets.Target;
@@ -2375,17 +2400,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (close) embraced = !touch.Over;
             // Hugs and kisses pose her already, so she shows how she feels about it afterwards.
             if (close == touch.Over) reactions.Feel(touch.What);
-            if (touch.Over || quietTouch > 0 || thinking) continue;
-            quietTouch = 9f + Chance() * 8f;
-            var did = touch.What switch
+            hold.Heard(touch.What, touch.Over);
+            if (touch.Over) continue;
+            // She shows it, but doesn't say anything about it: not every touch needs an answer. She does know about it when you bring it up.
+            lately.Add(touch.What switch
             {
-                Touch.Slap => "slaps you", Touch.Hand => "takes your hand", Touch.Ears => "touches your ear", Touch.Tail => "pulls your tail", Touch.Hair => "plays with your hair",
-                Touch.Poke => "pokes your belly", Touch.Hug => "hugs you", Touch.Kiss => "kisses you", Touch.Leash => "puts you on a leash", _ => "picks you up",
-            };
-            if (!keys.Any) { Say(touch.What == Touch.Slap ? "Ow! Hey!" : "Hm? Hehe.", 0.6f); continue; }
-            unread.Add($"*{did}*");
-            felt = true;
-            Think();
+                Touch.Slap => "they slapped you", Touch.Hand => "they took your hand", Touch.Ears => "they touched your ears", Touch.Tail => "they pulled your tail", Touch.Hair => "they played with your hair",
+                Touch.Poke => "they poked your belly", Touch.Hug => "they hugged you", Touch.Kiss => "they kissed you", Touch.Leash => "they put you on a leash", _ => "they picked you up",
+            });
         }
     }
 
@@ -2617,6 +2639,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         voices.Speaker = 0;
         todo.Clear();
         embraced = slappyTold = false;
+        hold.Clear();
+        wasHeld = wasLed = false;
         heldByFriend = 0;
         herLabels.Clear();
         if (present && dressed && actor.Settled) wardrobe.Remember(actor.ObjectIndex, spawnedName);
