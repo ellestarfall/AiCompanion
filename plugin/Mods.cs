@@ -162,7 +162,9 @@ public static class Mods
 
     /// <summary>Is a mod a dance, going by its name? Many that sit on a dance emote aren't: poses, sounds, props.</summary>
     public static bool Dances(string name)
-        => Regex.IsMatch(name, @"danc|choreo|twerk|shuffle|ballet|waltz|tango|salsa|samba|macarena|hip ?-?hop|k-?pop|j-?pop|tik ?-?tok|\brave|\bgroov|\bsway|\bjig\b|fortnite|\bmmd\b|go-?go\b|pole ?(work|routine)|\bbop\b|\btwist\b", RegexOptions.IgnoreCase)
+        => Regex.IsMatch(name, @"danc|choreo|night ?-?life|night ?-?club|twerk|shuffle|ballet|waltz|tango|salsa|samba|macarena|hip ?-?hop|k-?pop|j-?pop|tik ?-?tok|\brave|\bgroov|\bsway|\bjig\b|fortnite|\bmmd\b|go-?go\b|pole ?(work|routine)|\bbop\b|\btwist\b", RegexOptions.IgnoreCase)
+           // Adult animations often sit on dance emotes and say so in their name. Those are never a dance she joins in with.
+           && !Regex.IsMatch(name, @"ivcs|nsfw|nflb|18\+|\bsex|\blewd|\berp\b", RegexOptions.IgnoreCase)
            && !Regex.IsMatch(name, @"\b(sfx|sounds?|music only|vfx only|poses?)\b(?!.*danc)", RegexOptions.IgnoreCase);
 
     /// <summary>With these mods on the emote somebody's doing, is it still a dance? Without any it's the game's own.</summary>
