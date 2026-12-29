@@ -24,6 +24,7 @@ internal sealed unsafe class Sight
     {
         this.data = data;
         pieces = Task.Run(Collect);
+        palette = new Lazy<byte[]?>(() => { try { return data.GetFile("chara/xls/charamake/human.cmp")?.Data; } catch (Exception) { return null; } });
     }
 
     private Dictionary<(Part, ushort, byte), Piece> Collect()
@@ -66,6 +67,16 @@ internal sealed unsafe class Sight
             var (left, right) = (Shades.Name(new Vector3(c.LeftColor.X, c.LeftColor.Y, c.LeftColor.Z)), Shades.Name(new Vector3(c.RightColor.X, c.RightColor.Y, c.RightColor.Z)));
             eyes = left == right ? left : $"one {left} eye and one {right}";
         }
+        else if (palette.Value is { } all)
+        {
+            // Mostly that isn't to be had, so it's looked up in the game's own list of colors by number instead.
+            var own = ((body.Tribe * 2 + (man ? 0 : 1)) * 5 + 3) * 256;
+            if (Color(all, own + body.SkinColor) is { } s) skin = Shades.Skin(s);
+            if (Color(all, own + 256 + body.HairColor) is { } h) hair = Shades.Name(h);
+            if (body.Highlights && Color(all, 256 + body.HighlightsColor) is { } m) streaks = Shades.Name(m);
+            if (Color(all, body.EyeColorLeft) is { } l && Color(all, body.EyeColorRight) is { } e)
+                eyes = Shades.Name(l) is var a && a == Shades.Name(e) ? a : $"one {a} eye and one {Shades.Name(e)}";
+        }
 
         var wears = new List<string>();
         var bare = new List<string>();
@@ -92,6 +103,17 @@ internal sealed unsafe class Sight
             var dye = model.Stain0 != 0 && data.GetExcelSheet<Stain>().TryGetRow(model.Stain0, out var stain) ? stain.Name.ExtractText().ToLowerInvariant() : string.Empty;
             wears.Add(dye.Length > 0 ? $"{piece.Name} in {dye}" : piece.Name);
         }
+    }
+
+    // Four bytes a color: red, green, blue and one that doesn't matter here.
+    private readonly Lazy<byte[]?> palette;
+
+    private static Vector3? Color(byte[] all, int number)
+    {
+        var at = number * 4;
+        if (at < 0 || at + 3 >= all.Length) return null;
+        var c = new Vector3(all[at], all[at + 1], all[at + 2]) / 255f;
+        return c * c;
     }
 
     private Piece? Find(Part part, EquipmentModelId model) => pieces.Result.GetValueOrDefault((part, model.Id, model.Variant));

@@ -73,6 +73,8 @@ public sealed class Config : IPluginConfiguration
     public float MuseLimit = 10f;
     /// <summary>Her attitude, from 0 (submissive) to 100 (bratty).</summary>
     public int Bratty = 50;
+    /// <summary>How grown-up she talks, from 0 (clean) to 3.</summary>
+    public int Open = Manners.Usual;
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
     public float HipsUp = 0.1f, HipsForward;
     /// <summary>Where her feet go for that, from last time.</summary>
@@ -108,7 +110,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.26.0";
+    private const string Version = "0.27.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -190,10 +192,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        config = PluginInterface.GetPluginConfig() as Config ?? new Config();
+        var saved = PluginInterface.GetPluginConfig() as Config;
+        config = saved ?? new Config();
         // Learned in a corner between two seats, which put her too far back on every seat since.
         if (config.Version < 3) config.HipsForward = 0;
-        config.Version = 3;
+        // Whoever had her before this could be picked is used to her being open about it.
+        if (saved is { Version: < 4 }) config.Open = Manners.Most;
+        config.Version = 4;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -1027,6 +1032,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var (task, place) = (errand, answerInParty);
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
+        brain.Open = config.Open;
         var ask = brain.Ask(keys, spawnedName, player.Name.TextValue.Split(' ')[0], Scene(), config.Bratty, message, room: room, emotes: emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon"))));
         // The answer arrives on another thread, so it's handed back to the game's own.
         var asked0 = $"{DateTime.Now:HH:mm:ss} you: {message}{(room > 0 ? $" (roleplay, up to {room})" : string.Empty)}\n   told her: {Scene()}\n";
@@ -2109,6 +2115,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
             if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
+
+            ImGui.SetNextItemWidth(width);
+            ImGui.SliderInt("Talk", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
+            if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
 
             // Open for someone who has no key yet, so it's easy to find.
             if (ImGui.CollapsingHeader("AI Keys", keys.Any ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
