@@ -72,7 +72,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         try
         {
             if (JsonNode.Parse(line) is not JsonObject said || said["say"]?.ToString() is not { Length: > 0 } say) return line;
-            said["say"] = Persona.Casual(say);
+            said["say"] = Persona.NotForYou(Persona.Casual(say));
             return said.ToJsonString();
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException) { return line; }
@@ -101,7 +101,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "roleplay": false, "say": "what you type back", "do": ["actions, in order"], "remember": "one new lasting fact, or empty", "forget": 0}
         "think" is only for you, {{player}} never sees it. In under 25 words: what did they just say or ask, who is it about, and what would be a sensible thing to say back. Then "say" has to follow from it.
         Keep straight who is who. In what {{player}} types, "you" and "your" mean you, {{name}}, and "I" and "my" mean {{player}}. In what you type it's the other way round. If they tell you to do something, you're the one doing it and it happens to you: told to put your clothes back on, you're the one who was undressed, not them.
-        Every line has to make sense to someone reading only this chat. When they give you an order, a few plain words with a bit of attitude are plenty. If nothing clever fits, say something simple.
+        Every line has to make sense to someone reading only this chat. When they give you an order, a few words with a bit of attitude are plenty, but they're your own: saying the order back to them is dull.
         Notes about how they want you to act are for following, not for talking about.
         "remember": you have a good memory, so do this on your own without being asked. Whenever {{player}} tells you anything about themselves, their life, their characters, friends, likes, plans, or how they want you to be, write it down in one short sentence. You can also keep a small thing about yourself that came up, like a favourite food or a grudge, starting with "I", so you stay the same person. Leave it empty for small talk and for things already in the list. Never passwords, keys or addresses.
         If they set a rule for later, like "when I do this, you do that" or "always call her that", keep it with "remember" and follow it from then on, exactly as they put it.
@@ -308,6 +308,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 var full = thought.Say!;
                 var letters = Roleplay.Settle(room, thought.Scene, full);
                 thought = thought with { Say = Style(full, message, spoken, letters), Scene = letters > 0, Detail = $"{string.Join(", ", timings)} | {(letters > 0 ? "roleplay" : "chat")}{(room < 0 ? ", her call" : string.Empty)} | she thought: {thought.Meant}" };
+                if (letters <= 0)
+                {
+                    thought = thought with { Say = Persona.NotForYou(thought.Say!) };
+                    if (!Persona.Serious(message) && Persona.Echoes(thought.Say!, message, thought.Do))
+                        thought = thought with { Say = persona.Instead(bratty, spoken), Detail = $"{thought.Detail} | only repeated you: {thought.Say}" };
+                }
                 // For the log: what it was before it got shortened.
                 if (full.Length > thought.Say!.Length + 3) thought = thought with { Detail = $"{thought.Detail} | before shortening: {full}" };
                 if (memory.Wipes != wipes) return thought;

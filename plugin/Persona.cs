@@ -80,7 +80,7 @@ public sealed class Persona(int seed = 0)
         while (usedAngles.Count > kind.Angles.Length * 2 / 3) usedAngles.Dequeue();
         var length = random.Next(10) switch { < 4 => "2 to 5 words", < 9 => "one short sentence, 12 words at most", _ => "two very short sentences" };
         var worn = recent.TakeLast(8).Select(Opening).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
+        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\"." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
     }
 
     private static string Length(int room, string chat)
@@ -141,6 +141,56 @@ public sealed class Persona(int seed = 0)
         // "I" on its own, or a word with one capital in front. More than one means she's shouting.
         line = Regex.Replace(line, @"\b[A-Z](?:[a-z]*)(?=\b|')(?![A-Z])", m => m.Value.ToLowerInvariant());
         return Regex.Replace(line.TrimEnd(), @"(?<!\.)\.$", string.Empty);
+    }
+
+    /// <summary>What she could say about an order, other than repeating it.</summary>
+    private static readonly string[] Takes =
+    [
+        "how you feel about it", "a small joke about why they want it", "something about whoever it's aimed at, or about them", "a little boast about how good you are at it", "just a short reaction, like a laugh or being shy about it",
+        "a teasing question back", "how it compares to last time, if you've done it before", "what you'd like in return",
+    ];
+
+    /// <summary>Takes "for u" off the end. Of course it's for you.</summary>
+    public static string NotForYou(string line)
+    {
+        // "Good for you" and "what can i do for you" need it.
+        const string needs = @"\b(good|bad|happy|glad|sorry|sad|proud|excited|worried|great|nice|better|best|right|enough|wait|waiting|waited|look|looking|looked|here|there|do|did|made|make|got|get|is|it's|was|are|fell|fall|fallen|care|cared|die|live|just|only|all|anything|something|everything|nothing|one|gift|present|surprise|question|not|and|or|too much)$";
+        var m = Regex.Match(line, @"^(?<rest>.*?\w)[\s,]+for (u|you|ya)\b(?<owner>,? (owner|master|mistress|boss|love|ok|okay|now))?(?<end>[\s.!~]*)$", RegexOptions.IgnoreCase);
+        if (!m.Success || line.Contains('*') || Regex.IsMatch(m.Groups["rest"].Value, needs, RegexOptions.IgnoreCase) || Regex.IsMatch(line, @"^\W*(what|who|how|why|is|are|can|should)\b", RegexOptions.IgnoreCase)) return line;
+        return m.Groups["rest"].Value + m.Groups["owner"].Value + m.Groups["end"].Value;
+    }
+
+    private const string Small = " a an the my me i im i'm u you your ur it its it's is on in at to of and or now then again back right here there ok okay yes yeah yep sure so just this that these for with like up down over away go going goes gone come coming get getting got keep keeping still already do doing did done give giving make making please owner master mistress boss love of course ";
+
+    /// <summary>Did she only say back what you told her? "give yora a dote" and then "doting yora".</summary>
+    /// <param name="did">What she's doing about it.</param>
+    public static bool Echoes(string line, string message, string did)
+    {
+        if (did.Length == 0 || line.Contains('?') || line.Contains('*')) return false;
+        // Told what to say, she says it.
+        if (Regex.IsMatch(message, @"\b(say|tell|repeat|call|answer|reply|ask|greet|introduce)\b", RegexOptions.IgnoreCase)) return false;
+        static string[] Words(string t) => [.. Regex.Matches(t.ToLowerInvariant(), @"[\p{L}']+").Select(m => m.Value).Where(w => !Small.Contains($" {w} ")).Select(Stem)];
+        static string Stem(string w)
+        {
+            w = Regex.Replace(w, @"('s|ing|ed|es|s|e)$", string.Empty);
+            return w.Length > 3 && w[^1] == w[^2] ? w[..^1] : w;
+        }
+        var hers = Words(line);
+        var yours = Words(message + " " + did).ToHashSet();
+        return hers.Length is > 0 and <= 4 && hers.Count(yours.Contains) * 10 >= hers.Length * 6;
+    }
+
+    /// <summary>Something that goes with any order, for when all she had was your own words back.</summary>
+    public string Instead(int bratty, IReadOnlyList<string> recent)
+    {
+        string[] all = bratty switch
+        {
+            < 38 => ["hehe, was hoping you'd ask", "like this?", "am i doing it right?", "eek, everyone's gonna look", "don't laugh ok", "i've been practicing", "u always pick the good ones", "tell me if it looks silly", "this one makes me blush a bit", "say if u want more"],
+            < 63 => ["was hoping you'd ask lol", "watch and learn", "u have good taste", "ok but watch this", "rate it out of ten", "bet u can't look away", "this is my moment", "try to keep up lol", "10/10 idea btw", "don't blink"],
+            _ => ["took u long enough to ask", "u better be watching", "try not to stare", "that'll cost u a snack", "you're welcome in advance", "admit it, u love this", "only cause i felt like it anyway", "no applause? rude", "u owe me one lol", "obviously i'm the best at this"],
+        };
+        var fresh = all.Where(a => !recent.TakeLast(12).Contains(a, StringComparer.OrdinalIgnoreCase)).ToArray();
+        return fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : all[random.Next(all.Length)];
     }
 
     private static string Opening(string line) => string.Join(' ', line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)).Trim(',', '.', '!', '?', '~').ToLowerInvariant();

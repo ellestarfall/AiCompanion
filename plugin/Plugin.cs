@@ -102,7 +102,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.24.2";
+    private const string Version = "0.24.3";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -185,7 +185,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     public Plugin()
     {
         config = PluginInterface.GetPluginConfig() as Config ?? new Config();
-        config.Version = 2;
+        // Learned in a corner between two seats, which put her too far back on every seat since.
+        if (config.Version < 3) config.HipsForward = 0;
+        config.Version = 3;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -1520,8 +1522,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (CompanionActor.Hips((Character*)player.Address) is { } hips)
         {
             var up = d.Y + hips.Up;
-            var front = forward + hips.Forward;
-            SeatLog($"   your hips compared to the seat: up={up:F3} forward={front:F3}\n");
+            // Along a corner the game puts you in between two seats, so how far you are from this one says nothing. On a seat itself you're right at it.
+            var front = hips.Forward;
+            SeatLog($"   your hips compared to the seat: up={up:F3} forward={front:F3}, {forward:F3} away from it\n");
             // Anything else means it matched the wrong seat.
             if (MathF.Abs(up) < 0.4f && MathF.Abs(front) < 0.4f) (config.HipsUp, config.HipsForward) = (up, front);
         }
