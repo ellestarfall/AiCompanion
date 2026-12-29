@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace AiCompanion;
+
+/// <summary>When she joins in with people dancing, and when she's done. Has no game code in it.</summary>
+public sealed class DanceFloor(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private float seen, gone, after;
+
+    /// <summary>She's dancing because of the others, or on her way to it.</summary>
+    public bool Joined { get; private set; }
+
+    /// <summary>She was told to stop, or did something else. She leaves it at that until everyone's done.</summary>
+    public bool SittingOut { get; private set; }
+
+    public enum Step { Nothing, Join, Stop }
+
+    /// <param name="you">You're dancing.</param>
+    /// <param name="friends">How many of your party around you are.</param>
+    /// <param name="others">How many other people around you are.</param>
+    /// <param name="free">She has nothing better to do.</param>
+    /// <param name="still">She's really dancing, or about to.</param>
+    public Step Update(bool you, int friends, int others, bool free, bool still, float dt)
+    {
+        // One stranger dancing by themselves is no party. Once she's in, anyone is reason enough to go on.
+        var on = you || friends > 0 || others >= (Joined ? 1 : 3);
+        if (!on)
+        {
+            // Between two songs, or changing to another dance, isn't the end of it.
+            if ((gone += dt) < 3f) return Step.Nothing;
+            var was = Joined;
+            Joined = SittingOut = false;
+            seen = after = 0;
+            return was ? Step.Stop : Step.Nothing;
+        }
+        gone = 0;
+        if (Joined)
+        {
+            if (!still) { Joined = false; SittingOut = true; }
+            return Step.Nothing;
+        }
+        if (SittingOut) return Step.Nothing;
+        // Watches for a moment first. Sooner if it's you, and later if it's only people she doesn't know.
+        if (after == 0) after = 2f + (float)random.NextDouble() * 3f;
+        seen += dt * (you ? 1f : friends > 0 ? 0.6f : 0.3f);
+        if (seen < after || !free) return Step.Nothing;
+        Joined = true;
+        return Step.Join;
+    }
+
+    /// <summary>Which dance: more often one that's a mod, and more often one she doesn't have to change anything for.</summary>
+    /// <param name="yours">The dance you're doing, if it's known.</param>
+    /// <param name="modded">Dances with a mod on them, and whether that's on for her already.</param>
+    /// <param name="last">What she did last time.</param>
+    public (string Dance, string? Mod) Pick(string? yours, IReadOnlyList<(string Dance, string Mod, bool Hers)> modded, string last)
+    {
+        var fresh = modded.Where(m => m.Mod != last).ToList();
+        if (fresh.Count == 0) fresh = [.. modded];
+        if (fresh.Count == 0) return (yours ?? "dance", null);
+        float Weight((string Dance, string Mod, bool Hers) m) => (m.Hers ? 2f : 1f) * (m.Dance == yours ? 3f : 1f);
+        var roll = (float)random.NextDouble() * fresh.Sum(Weight);
+        foreach (var m in fresh)
+            if ((roll -= Weight(m)) <= 0) return (m.Dance, m.Mod);
+        return (fresh[^1].Dance, fresh[^1].Mod);
+    }
+}
+
+/// <summary>What she does while you fight. Only for show: she hits nothing and nobody else sees it. Has no game code in it.</summary>
+public sealed class Support(int seed = 0)
+{
+    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
+    private float next = 4f, celebrate = -1f, comfort = -1f;
+    private uint biggest;
+    private bool bossUp, wasDown;
+
+    public enum Act { Nothing, Ability, Cheer, Celebrate, Comfort }
+
+    private float Between(float a, float b) => a + (float)random.NextDouble() * (b - a);
+
+    /// <param name="fighting">You're in combat.</param>
+    /// <param name="boss">The health of the biggest enemy fighting here, or null if there's none that big.</param>
+    /// <param name="down">You're knocked out.</param>
+    /// <param name="fighter">Her job is one that fights.</param>
+    /// <param name="free">She's standing still with nothing else to do.</param>
+    public Act Update(bool fighting, (uint Health, uint Most)? boss, bool down, bool fighter, bool free, float dt)
+    {
+        if (boss is { } b)
+        {
+            if (b.Health > 0) { bossUp = true; biggest = Math.Max(biggest, b.Most); }
+            else if (bossUp && b.Most >= biggest) { bossUp = false; biggest = 0; celebrate = Between(1f, 2.2f); }
+        }
+        // Everyone's down or it got away: nothing to celebrate.
+        else if (!fighting) { bossUp = false; biggest = 0; }
+
+        if (down && !wasDown) comfort = Between(1f, 2f);
+        wasDown = down;
+
+        if (celebrate > 0 && (celebrate -= dt) <= 0) { if (!free) { celebrate = 0.3f; if ((late += dt) > 1f) { celebrate = -1f; late = 0; } } else { late = 0; next = 8f; return Act.Celebrate; } }
+        if (comfort > 0 && (comfort -= dt) <= 0) { if (free) return Act.Comfort; comfort = -1f; }
+        if (!fighting || down) { next = MathF.Max(next, 2.5f); return Act.Nothing; }
+        if ((next -= dt) > 0 || !free) return Act.Nothing;
+        next = fighter ? Between(7f, 16f) : Between(12f, 26f);
+        // Even a fighter cheers you on now and then.
+        return fighter && random.NextDouble() < 0.85 ? Act.Ability : Act.Cheer;
+    }
+    private float late;
+}
+
+/// <summary>Sorts out what's worth doing when she's in the middle of something. Has no game code in it.</summary>
+public static class Steps
+{
+    /// <summary>Little things she might do while chatting, that aren't worth ending a dance or a pose for.</summary>
+    public static bool Gesture(Wish wish) => wish is Wish.Emote or Wish.Wave or Wish.Hug or Wish.Laugh or Wish.Bow or Wish.Cheer or Wish.Nod or Wish.Blush or Wish.Comfort or Wish.Jump or Wish.Spin or Wish.LookAtMe or Wish.LookAway or Wish.NextPose or Wish.Turn;
+
+    /// <summary>Did they ask for this emote themselves, or did the AI come up with it?</summary>
+    public static bool Asked(string emote, string message)
+        => emote.ToLowerInvariant().Split(' ', '-').Any(w => w.Length > 2 && w is not ("the" or "for" or "and") && System.Text.RegularExpressions.Regex.IsMatch(message, $@"\b{System.Text.RegularExpressions.Regex.Escape(w.Length > 4 ? w[..^1] : w)}", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+    /// <summary>Turning on a mod already plays what's in it. Another emote right after that, which nobody asked for, would only replace it.</summary>
+    public static List<Answer> AfterMod(List<Answer> steps, string message)
+    {
+        var at = steps.FindIndex(s => s.Wish is Wish.ModOn or Wish.ModPlay);
+        return at < 0 ? steps : [.. steps.Where((s, i) => i <= at || s.Wish != Wish.Emote || Asked(s.Emote, message))];
+    }
+}

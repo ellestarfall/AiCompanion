@@ -73,7 +73,7 @@ internal sealed unsafe class Reactions(IDataManager data)
     /// <summary>Set for one update when she stops: how to get out of it.</summary>
     public ushort Outro { get; private set; }
     private ushort leaving;
-    private float wait, busy, danceTime, joinAfter = 2f;
+    private float wait, busy;
     private readonly Dictionary<(ushort, int), ushort> seated = new();
 
     /// <summary>True while she's in the middle of an emote.</summary>
@@ -83,10 +83,10 @@ internal sealed unsafe class Reactions(IDataManager data)
     public bool Acting;
     private float patience;
 
-    /// <summary>A dance she's joining in with, or zero.</summary>
+    /// <summary>What she's keeping up right now, like a dance, or zero.</summary>
     public ushort Dance { get; private set; }
 
-    public void Reset() { next = Dance = Outro = leaving = 0; Held = null; Committed = false; busy = danceTime = 0; before.Clear(); }
+    public void Reset() { next = Dance = Outro = leaving = 0; Held = null; Committed = false; busy = 0; before.Clear(); }
 
     /// <summary>Has her laugh, so you can hear her voice.</summary>
     public void Laughing()
@@ -104,7 +104,6 @@ internal sealed unsafe class Reactions(IDataManager data)
         beckoned = false;
         (before, playing) = (playing, before);
         playing.Clear();
-        ushort dance = 0;
         var toHer = her.Position - at;
         toHer.Y = 0;
         var distance = toHer.Length();
@@ -115,7 +114,6 @@ internal sealed unsafe class Reactions(IDataManager data)
         {
             if (id == 0 || !playing.Add(id)) continue;
             var name = Name(id);
-            if (name.StartsWith("dance") && name.EndsWith("_loop")) dance = id;
             // Beckoning works from across the room, as long as it isn't meant for someone else.
             if (name == "comeon" && !before.Contains(id) && (targeted || !targetsOther)) beckoned = true;
             if (before.Contains(id) || !aimed || Held != null || !her.Still || Busy || !Answers.TryGetValue(name, out var options)) continue;
@@ -125,10 +123,7 @@ internal sealed unsafe class Reactions(IDataManager data)
             if (her.Standing) her.FacePlayer();
         }
 
-        // Joins a dance after watching for a moment, and stops when you do.
-        danceTime = dance != 0 && distance < 8f ? danceTime + dt : 0;
-        if (danceTime <= 0) joinAfter = 1.5f + random.NextSingle() * 2f;
-        Dance = danceTime > joinAfter && her.Still && her.Standing && (Dance != 0 || !Busy) ? dance : (ushort)0;
+        Dance = 0;
         Outro = leaving;
         leaving = 0;
         if (Held is { } held)
@@ -153,6 +148,31 @@ internal sealed unsafe class Reactions(IDataManager data)
         Committed = true; // Finishes it before she follows you again.
         busy = 0.6f; // After that, Acting says when it's over.
         return play;
+    }
+
+    // Dances that don't say so in their name.
+    private static readonly HashSet<string> AlsoDances = ["songbird", "moonlift", "bee's knees", "side step", "get fantasy", "lali-ho", "popoto step", "box step", "heel toe", "goobbue do", "crimson lotus", "ritual prayer", "senor sabotender", "lali hop", "flame dance", "hum", "little ladies' dance"];
+
+    /// <summary>Is this emote a dance that goes on until you stop?</summary>
+    public bool IsDance(string emote)
+    {
+        if (dances.TryGetValue(emote, out var known)) return known;
+        return dances[emote] = ByName.TryGetValue(emote, out var id) && Repeats(id) && (emote.Contains("dance") || AlsoDances.Contains(emote) || Called(id).Contains("dance"));
+    }
+    private readonly Dictionary<string, bool> dances = [];
+    private readonly Dictionary<ushort, string?> danceOf = [];
+
+    /// <summary>The dance somebody's doing, by its name, or null. A modded one goes by the emote it's on.</summary>
+    public string? DanceOf(Character* who)
+    {
+        if (who == null) return null;
+        foreach (var id in who->Timeline.TimelineSequencer.TimelineIds)
+        {
+            if (id == 0) continue;
+            if (!danceOf.TryGetValue(id, out var dance)) danceOf[id] = dance = Repeats(id) ? EmotesWith(id).FirstOrDefault(IsDance) : null;
+            if (dance != null) return dance;
+        }
+        return null;
     }
 
     /// <summary>Every full-body emote in the game by its name, lowercase.</summary>

@@ -1076,7 +1076,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         DoTricks(dt);
         FollowGround(dt);
         if (falling) { PickAnimation(dt); return; }
-        if (Standing) KeepClear();
+        if (Standing) KeepClear(dt);
         if (!moving && speed < 0.1f && !falling && landing <= 0 && Standing && spinLeft <= 0 && (!visiting || visit == null && askedToFace)) LookAtPlayer(dt);
         else if (visit == null) { turning = false; turnRate = 0; }
         CheckStuck(distance, dt);
@@ -1523,7 +1523,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     }
 
     /// <summary>Keeps her shoulders out of walls she's standing or walking next to.</summary>
-    private void KeepClear()
+    private void KeepClear(float dt)
     {
         const float body = 0.32f;
         var push = Vector3.Zero;
@@ -1536,7 +1536,8 @@ public sealed class Follower(IWorld world, int seed = 0)
         }
         var size = push.Length();
         if (size < 0.01f) return;
-        push = push / size * MathF.Min(size, 0.1f);
+        // Eased out over a moment. All at once, it looks like she's being shoved.
+        push = push / size * MathF.Min(size * (1f - MathF.Exp(-10f * dt)) + 0.05f * dt, 1.6f * dt);
         if (!world.Hit(from, Vector3.Normalize(push), push.Length() + 0.1f, out _)) Position += push;
     }
 
@@ -1613,7 +1614,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     {
         // Going somewhere of her own, your pace doesn't matter.
         var playerSpeed = visit != null || seat != null || outing != null ? 0f : playerVelocity.Length();
-        var want = 0f;
+        var want = wantSpeed = 0f;
         var direction = toGoal;
         if (moving && toGoal.Length() > 0.01f)
         {
@@ -1626,12 +1627,14 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (outing is { Jog: false }) want = MathF.Min(want, 2.3f);
             // Told to only walk: never faster than that, however far behind she gets. If you walk too, just enough to keep up.
             if (WalkOnly) want = MathF.Min(want, playerSpeed is > 0.6f and < 2.9f && remaining > 0.4f ? 3f : WalkSpeed);
+            wantSpeed = want;
             // When keeping pace beside the player, look ahead rather than at her own feet.
             if (Mode == "beside") direction += playerVelocity * 0.45f;
         }
 
         if (want > 0 && direction.Length() > 0.05f)
         {
+            direction = AroundWalls(direction, toGoal.Length(), dt);
             var off = WrapAngle(MathF.Atan2(direction.X, direction.Z) - Rotation);
             // Quick pivots when slow, wider curves at speed.
             var rate = speed < 1.5f ? 9f : 6.5f;
@@ -1646,10 +1649,18 @@ public sealed class Follower(IWorld world, int seed = 0)
         var step = MathF.Min(speed * dt, moving && playerSpeed < 0.6f ? MathF.Max(0.001f, remaining) : float.MaxValue);
         var ahead = new Vector3(MathF.Sin(Rotation), 0, MathF.Cos(Rotation));
         var straight = toGoal.Length() > 0.05f ? Vector3.Normalize(toGoal) : ahead;
-        // Near a wall, give up the curve and go straight for the (visible) goal.
-        foreach (var dir in moving ? new[] { ahead, straight } : new[] { ahead })
+        // Up against something she slides along it, towards where she's going, a bit slower the more it's in the way.
+        var bend = WrapAngle(MathF.Atan2(straight.X, straight.Z) - Rotation) >= 0 ? 1f : -1f;
+        var cliff = moving && (TooSteep(Feet(Position), straight) || TooSteep(Feet(Position), ahead));
+        foreach (var angle in moving ? Slides : AheadOnly)
         {
-            var next = Position + dir * step;
+            var dir = angle == Straight ? straight : angle == 0 ? ahead : new Vector3(MathF.Sin(Rotation + bend * angle), 0, MathF.Cos(Rotation + bend * angle));
+            // Only ever nearer to where she's going, or she'd slide off in the wrong direction.
+            // Not on a cliff either: that's not a wall to get past, and going up it at an angle would be cheating.
+            if (angle is not (0 or Straight) && (cliff || Vector3.Dot(dir, straight) < 0.1f)) continue;
+            // The further sideways, the slower: at a run it would look like she's being thrown aside.
+            var turnTo = MathF.Abs(WrapAngle(MathF.Atan2(dir.X, dir.Z) - Rotation));
+            var next = Position + dir * step * MathF.Max(0.3f, MathF.Cos(turnTo));
             var probe = Position + dir * (step + 0.3f);
             var here = Feet(Position);
             var there = Feet(probe);
@@ -1660,6 +1671,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (!falling && Mode == "beside" && (!world.Ground(probe, out var g) || g < Position.Y - 0.8f)) continue;
             Position = next;
             blockedTime = 0;
+            if (turnTo > 0.5f) speed = MathF.Max(MathF.Min(speed, 2.4f), speed - 20f * dt);
             return;
         }
         // Squeezes through a tight gap you went through, as long as there's nothing dead ahead.
@@ -1675,6 +1687,48 @@ public sealed class Follower(IWorld world, int seed = 0)
         speed = MathF.Min(speed, 0.8f);
         blockedTime += dt;
         if (!moving) speed = 0;
+    }
+
+    private const float Straight = 9f;
+    private static readonly float[] Slides = [0f, 0.3f, -0.3f, 0.6f, -0.6f, 0.9f, -0.9f, 1.2f, Straight], AheadOnly = [0f];
+    private float leaning, leanFor, lean, wantSpeed, gaitFor;
+
+    /// <summary>
+    /// Sees a corner or a crate coming and curves past it, rather than walking up against it first.
+    /// Keeps to the side it picked for a moment, so she doesn't waver between the two.
+    /// </summary>
+    private Vector3 AroundWalls(Vector3 direction, float far, float dt)
+    {
+        leanFor -= dt;
+        // Never further than where she's going: that can be right up against something.
+        var reach = MathF.Min(Math.Clamp(speed * 0.22f, 0.45f, 1.1f), far);
+        if (falling || reach < 0.3f) { leaning = lean = 0; return direction; }
+        var here = Feet(Position);
+        var to = MathF.Atan2(direction.X, direction.Z);
+        bool Free(float angle)
+        {
+            var there = Feet(Position + new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle)) * reach);
+            // Something to step or jump onto isn't in the way.
+            if (MathF.Abs(there.Y - here.Y) > StepHeight) there.Y = here.Y;
+            return !world.Blocked(here, there);
+        }
+        var wanted = 0f;
+        if (Free(to) || TooSteep(here, direction / direction.Length())) { if (leanFor <= 0) leaning = 0; }
+        else
+        {
+            var first = leaning != 0 ? leaning : WrapAngle(Rotation - to) >= 0 ? 1f : -1f;
+            foreach (var way in leanFor > 0 ? new[] { first } : new[] { first, -first })
+            {
+                foreach (var turn in new[] { 0.35f, 0.7f, 1.05f, 1.4f })
+                    if (Free(to + way * turn)) { wanted = way * turn; break; }
+                if (wanted == 0) continue;
+                if (way != leaning) { leaning = way; leanFor = 0.6f; }
+                break;
+            }
+        }
+        // Eases into it and out of it again, so it's one curve and not a zigzag.
+        lean += Math.Clamp(wanted - lean, -5f * dt, 5f * dt);
+        return new Vector3(MathF.Sin(to + lean), 0, MathF.Cos(to + lean)) * direction.Length();
     }
 
     /// <summary>One jump or drop, worked out in full before she leaves the ground.</summary>
@@ -1869,12 +1923,13 @@ public sealed class Follower(IWorld world, int seed = 0)
             route = world.Route(Position, playerGround);
         }
         // No help from there? She feels her own way round, to the next bit of your path or straight to you.
-        if (stuckTime > 2.5f && route == null && (noProgress += dt) > 0.5f && Mode == "trail" && !falling)
+        if (stuckTime > 1.2f && route == null && (noProgress += dt) > 0.5f && Mode == "trail" && !falling)
         {
             noProgress = -1.5f;
             // Never aims for your exact spot, since you're standing on it.
             var at = trail.FindIndex(c => Flat(c - Position).Length() is > 1.5f and < 12f && Flat(c - playerGround).Length() > 0.8f);
-            var next = at >= 0 ? trail[at] : playerGround + Vector3.Normalize(Flat(Position - playerGround) + new Vector3(0.001f, 0, 0)) * 1f;
+            // Too far to feel her way there in one go: then a good bit of it.
+            var next = at >= 0 ? trail[at] : Flat(playerGround - Position).Length() > 14f ? Position + Vector3.Normalize(Flat((trail.Count > 0 && Flat(trail[0] - Position).Length() > 1.5f ? trail[0] : playerGround) - Position)) * 9f : playerGround + Vector3.Normalize(Flat(Position - playerGround) + new Vector3(0.001f, 0, 0)) * 1f;
             if (Flat(next - Position).Length() < 20f && world.Ground(next, out var y) && FindWayRound(Feet(Position), next with { Y = y }, out var way, 800))
             {
                 if (at >= 0) trail.RemoveRange(0, at + 1); else trail.Clear();
@@ -1884,8 +1939,8 @@ public sealed class Follower(IWorld world, int seed = 0)
                 return;
             }
         }
-        // The very last resort, after trying everything for a good while.
-        if (stuckTime > 15f && Vector3.Distance(Position, playerGround) > distance)
+        // The very last resort, after trying everything for a good while. With you far off nobody sees her do it, so it doesn't have to be that long.
+        if (stuckTime > (Flat(playerGround - Position).Length() > 18f ? 5f : 15f) && Vector3.Distance(Position, playerGround) > distance)
             CatchUp(distance);
     }
 
@@ -1915,7 +1970,17 @@ public sealed class Follower(IWorld world, int seed = 0)
             Playback = Math.Clamp(MathF.Abs(turnRate) / TurnSpeed, 0.7f, 1f);
             return;
         }
-        Gait = speed < 0.25f ? Gait.Idle : speed > (Gait == Gait.Run ? 3f : 3.6f) ? Gait.Run : Gait.Walk;
+        // Straight into a run and straight out of it, without a few steps of walking in between,
+        // and never back and forth between the two just because she's going at a pace in the middle.
+        gaitFor += dt;
+        var was = Gait;
+        // Pushing against something without getting anywhere: she stands there, instead of walking on the spot.
+        if (blockedTime > 0.35f) Gait = Gait.Idle;
+        else if (speed < 0.25f || !moving && (was == Gait.Run && speed < 1.2f || was == Gait.Idle) || was == Gait.Idle && gaitFor < 0.2f && speed < 1.4f) Gait = Gait.Idle;
+        else if (was == Gait.Run) Gait = moving && speed < 3f && wantSpeed < 3f && gaitFor > 0.4f && (WalkOnly || playerVelocity.Length() > 0.6f) ? Gait.Walk : Gait.Run;
+        else if (was == Gait.Walk) Gait = moving && speed > 3.6f && gaitFor > 0.3f ? Gait.Run : Gait.Walk;
+        else Gait = moving && wantSpeed > 4.2f || speed > 3.6f ? Gait.Run : Gait.Walk;
+        if (Gait != was) gaitFor = 0;
         Playback = Gait switch
         {
             Gait.Walk => Math.Clamp(speed / 2.4f, 0.65f, 1.4f),

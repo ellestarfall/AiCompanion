@@ -59,6 +59,43 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
 
     public string Problem { get; private set; } = string.Empty;
 
+    private Action<int, Guid, string, bool>? heard;
+    private long changedByHer;
+    private volatile bool touched;
+    private Guid hersNow;
+
+    /// <summary>Starts listening for mods being changed in Penumbra itself. Only listens, nothing is changed.</summary>
+    public void Listen()
+    {
+        // Comes for every collection there is. The first number says what kind of change it was.
+        heard = (_, collection, _, _) => { if (collection == hersNow && Environment.TickCount64 - changedByHer > 1500) touched = true; };
+        try { plugins.GetIpcSubscriber<int, Guid, string, bool, object?>("Penumbra.ModSettingChanged").Subscribe(heard); }
+        catch (Exception e) { heard = null; log.Warning(e, "Can't tell when mods are changed in Penumbra."); }
+    }
+
+    public void StopListening()
+    {
+        if (heard == null) return;
+        try { plugins.GetIpcSubscriber<int, Guid, string, bool, object?>("Penumbra.ModSettingChanged").Unsubscribe(heard); } catch (Exception e) { log.Debug(e, "Couldn't stop listening to Penumbra."); }
+        heard = null;
+    }
+
+    /// <summary>Somebody changed a mod of hers in Penumbra since this was last asked.</summary>
+    public bool ChangedOutside(int her)
+    {
+        try { hersNow = Collection(her); } catch (Exception) { hersNow = Guid.Empty; }
+        var was = touched;
+        touched = false;
+        return was && hersNow != Guid.Empty;
+    }
+
+    /// <summary>She has a collection to herself, so her mods can be changed without changing anyone else's.</summary>
+    public bool Own(int her, IEnumerable<int> others)
+    {
+        try { return Collection(her) is var hers && hers != Guid.Empty && others.All(o => Collection(o) != hers); }
+        catch (Exception) { return false; }
+    }
+
     private Dictionary<string, string> authors = [];
     private System.Threading.Tasks.Task? reading;
 
@@ -129,6 +166,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
     public Result Set(int her, IEnumerable<int> others, string who, string folder, string name, bool on, bool remember = true)
     {
         Problem = string.Empty;
+        changedByHer = Environment.TickCount64;
         try
         {
             var hers = Collection(her);

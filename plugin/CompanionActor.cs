@@ -39,6 +39,9 @@ internal sealed unsafe class CompanionActor
     // Her relaxed poses push an emote aside right after it starts, so she stands or sits plainly underneath until it's over.
     private bool plain;
 
+    /// <summary>She can't be targeted right now.</summary>
+    public bool OutOfReach;
+
     /// <summary>Says which animations start over by themselves, so she only does those once.</summary>
     public Func<ushort, bool>? Repeats;
 
@@ -152,7 +155,9 @@ internal sealed unsafe class CompanionActor
         if (chara == null) return false;
 
         framesAlive++;
-        chara->GameObject.TargetableStatus |= ObjectTargetableFlags.IsTargetable;
+        // Not while you're fighting, or she'd get in the way when you're picking a target.
+        if (OutOfReach) chara->GameObject.TargetableStatus &= ~ObjectTargetableFlags.IsTargetable;
+        else chara->GameObject.TargetableStatus |= ObjectTargetableFlags.IsTargetable;
 
         if (chara->Level != 1 || chara->Health != health) GiveStats(chara);
         if (act.Voice != 0) chara->Vfx.VoiceId = act.Voice;

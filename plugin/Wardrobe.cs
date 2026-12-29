@@ -32,13 +32,15 @@ public sealed class Swapped
 public sealed class LastLook
 {
     public string Who = string.Empty, Look = string.Empty;
+    /// <summary>The last one with clothes on, for when she's told to get dressed again.</summary>
+    public string Clothed = string.Empty;
 }
 
 /// <summary>
 /// Dresses her through Glamourer. Only ever by her own slot in the object list, so nobody else's look is touched,
 /// and no saved design or setting is changed.
 /// </summary>
-internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, List<TakenOff> off, List<LastLook> looks, Action save)
+internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, List<TakenOff> off, List<LastLook> looks, Func<ulong, bool> unseen, Action save)
 {
     private static readonly Dictionary<string, byte> Places = new()
     {
@@ -153,8 +155,11 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
         try
         {
             if (Look(her) is not { } look || look["Equipment"] == null) return;
+            var clothed = looks.FirstOrDefault(l => l.Who == who)?.Clothed ?? string.Empty;
+            // A top, or a dress. Invisible clothes don't count as being dressed.
+            if (look["Equipment"]?["Body"]?["ItemId"]?.Value<ulong>() is { } top && !Nothing(top) && !unseen(top)) clothed = look["Equipment"]!.ToString(Newtonsoft.Json.Formatting.None);
             looks.RemoveAll(l => l.Who == who);
-            looks.Add(new LastLook { Who = who, Look = look.ToString(Newtonsoft.Json.Formatting.None) });
+            looks.Add(new LastLook { Who = who, Look = look.ToString(Newtonsoft.Json.Formatting.None), Clothed = clothed });
         }
         catch (Exception e) { log.Debug(e, "Couldn't note what she's wearing."); }
     }
@@ -212,6 +217,39 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
         if (done.Count > 0) save();
         return done;
     }, null);
+
+    /// <summary>
+    /// Fills the places where she has nothing on with what she had there when she was last dressed. For when she's bare because
+    /// of an outfit, so there's nothing she took off herself.
+    /// </summary>
+    public List<string> DressAgain(int her, string who, string[] places) => Try(() =>
+    {
+        var done = new List<string>();
+        if (looks.FirstOrDefault(l => l.Who == who)?.Clothed is not { Length: > 0 } text || Look(her)?["Equipment"] is not JObject now) return done;
+        var then = JObject.Parse(text);
+        foreach (var place in new[] { "Head", "Body", "Hands", "Legs", "Feet" })
+        {
+            if (places.Length > 0 && !places.Contains(place)) continue;
+            if (now[place]?["ItemId"]?.Value<ulong>() is not { } worn || !(Nothing(worn) || unseen(worn))) continue;
+            if (then[place]?["ItemId"]?.Value<ulong>() is not { } item || Nothing(item)) continue;
+            var result = Set(her, place, item, [then[place]!["Stain"]?.Value<byte>() ?? 0, then[place]!["Stain2"]?.Value<byte>() ?? 0]);
+            if (result > 1) { Problem = $"SetItem {place} said {result}"; continue; }
+            done.Add(place);
+        }
+        return done;
+    }, []);
+
+    /// <summary>Everything about her look in short: what she has on, and what her body is made of. To notice when it's changed from outside.</summary>
+    public (string Clothes, string Body)? Signature(int her)
+    {
+        try
+        {
+            if (her < 0 || Look(her) is not { } look || look["Equipment"] is not JObject worn) return null;
+            var body = look["Customize"] is JObject c ? string.Join(',', new[] { "Race", "Clan", "Gender", "BodyType", "Face" }.Select(k => c[k]?["Value"]?.ToString() ?? "-")) + (look["Customize"]?["ModelId"]?.ToString() ?? string.Empty) : string.Empty;
+            return (string.Join(',', Places.Keys.Select(p => $"{worn[p]?["ItemId"]}/{worn[p]?["Stain"]}/{worn[p]?["Stain2"]}")) + look["Bonus"]?.ToString(Newtonsoft.Json.Formatting.None) + worn["Hat"]?["Show"], body);
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't look at her for changes."); return null; }
+    }
 
     /// <summary>Puts back what she took off: some places, or everything if none are named.</summary>
     public List<string>? PutBack(int her, string who, string[] places) => Try<List<string>?>(() =>

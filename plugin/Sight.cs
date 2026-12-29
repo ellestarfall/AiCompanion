@@ -72,18 +72,21 @@ internal sealed unsafe class Sight
     }
 
     /// <summary>The places where what's on the screen isn't what she's supposed to be wearing.</summary>
-    public string[] Differs(Character* chara, IReadOnlyDictionary<string, (ulong Item, byte Dye)> worn)
+    /// <returns>Null when she can't be seen yet, so there's nothing to compare.</returns>
+    public string[]? Differs(Character* chara, IReadOnlyDictionary<string, (ulong Item, byte Dye)> worn)
     {
         var human = Seen(chara);
-        if (human == null || !pieces.IsCompletedSuccessfully) return [];
+        if (human == null || !pieces.IsCompletedSuccessfully) return null;
         var wrong = new List<string>();
         foreach (var (part, name, model) in new[] { (Part.Head, "Head", human->Head), (Part.Body, "Body", human->Top), (Part.Hands, "Hands", human->Arms), (Part.Legs, "Legs", human->Legs), (Part.Feet, "Feet", human->Feet) })
         {
             if (!worn.TryGetValue(name, out var should)) continue;
             // Low numbers are the bare body. Anything that isn't a real item can't be compared.
             if (should.Item == 0) { if (Find(part, model) is { Nothing: false }) wrong.Add(name); }
-            else if (should.Item <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)should.Item, out var item) && (ushort)item.ModelMain != model.Id) wrong.Add(name);
+            else if (should.Item <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)should.Item, out var item) && ((ushort)item.ModelMain != model.Id || (byte)(item.ModelMain >> 16) != (byte)model.Variant)) wrong.Add(name);
         }
+        foreach (var (name, model) in new[] { ("Ears", human->Ear), ("Neck", human->Neck), ("Wrists", human->Wrist), ("RFinger", human->RFinger), ("LFinger", human->LFinger) })
+            if (worn.TryGetValue(name, out var should) && should.Item is > 0 and <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)should.Item, out var item) && (ushort)item.ModelMain != model.Id) wrong.Add(name);
         return [.. wrong];
     }
 
@@ -134,6 +137,10 @@ internal sealed unsafe class Sight
             See(Part.Legs, human->Legs, "bottoms", top?.CoversLegs == true);
             See(Part.Feet, human->Feet, "shoes", top?.CoversFeet == true || Get(Part.Legs, human->Legs)?.CoversFeet == true);
             See(Part.Neck, human->Neck, null, false);
+            // Too small to make out on others, but she knows what she's put on herself.
+            foreach (var place in new[] { "Ears", "Wrists", "RFinger", "LFinger" })
+                if (worn != null && worn.TryGetValue(place, out var on) && on.Item is > 0 and <= uint.MaxValue && data.GetExcelSheet<Item>().TryGetRow((uint)on.Item, out var small) && small.Name.ExtractText() is { Length: > 0 } named && !wears.Contains(named))
+                    wears.Add(named);
         }
         return Shades.Line(kind, body.Height, skin, hair, streaks, eyes, wears, bare);
 
