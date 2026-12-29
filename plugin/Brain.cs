@@ -254,6 +254,30 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         return ([], null, null);
     }
 
+    /// <summary>Takes a rule apart. Null if the AI couldn't be reached.</summary>
+    public async Task<string?> TakeApart(Keys keys, string message, string? before)
+    {
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            over.CancelAfter(TimeSpan.FromSeconds(12));
+            var text = $"{(before is { Length: > 0 } ? $"The message before: {before}\n" : string.Empty)}The message: {message}";
+            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            {
+                var ask = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = AiCompanion.Rules.Question }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
+                }.ToJsonString();
+                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, AiCompanion.Rules.Question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                if (result.Thought is { Say: { Length: > 0 } line }) return line;
+            }
+        }
+        catch (OperationCanceledException) { }
+        return null;
+    }
+
     /// <summary>Looks through the kept chat first, and then answers with what's there.</summary>
     public async Task<Thought> AskAbout(Archive archive, Func<string, string> called, Action<string> log, Keys keys, string name, string player, string scene, int bratty, string message, string emotes, int room)
     {

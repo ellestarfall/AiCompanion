@@ -66,6 +66,9 @@ public sealed class Config : IPluginConfiguration
     public Sheet Self = new();
     /// <summary>How often she gives you orders on her own, see Orders.Names.</summary>
     public int Bossy;
+    /// <summary>What she does by herself when something happens, and when she last saw whoever they're about.</summary>
+    public List<Rule> Rules = [];
+    public Dictionary<string, DateTime> RulesSeen = [];
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -127,7 +130,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.38.0";
+    private const string Version = "0.39.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -539,6 +542,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             follower.VisitReady = false;
             if (emoteAfterWalk.Length > 0) follower.StayAWhile(reactions.Perform(emoteAfterWalk));
+            if (hello.Prompt.Length > 0) SayHello();
             // Something she keeps up, like a dance, is still for them.
             heldForThem = reactions.Held != null;
             if (sitAfterWalk) follower.SitHere();
@@ -818,7 +822,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Chat.Print($"{spawnedName} isn't here right now.", "AI Companion");
             return;
         }
-        if (Talk.AsksWhoIsHere(message, People().Select(o => o.Name.TextValue).ToList()) is { } here)
+        var plainTalk = noRule;
+        noRule = false;
+        if (!plainTalk && HearRule(message)) return;
+        if (!Rules.Maybe(message) && Talk.AsksWhoIsHere(message, People().Select(o => o.Name.TextValue).ToList()) is { } here)
         {
             // The plugin knows this for certain, so the AI doesn't get a say. It isn't told the names either.
             memory.Add(new Memory.Line(false, message));
@@ -981,6 +988,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lately.Clear();
         moment = null;
         config.Tricks.Clear();
+        config.Rules?.Clear();
         config.Answers?.Clear();
         PluginInterface.SavePluginConfig(config);
         // The log has the same things in it, so that goes too.
@@ -1176,6 +1184,167 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moment = ($"({prompt} This isn't a message from them, it's you speaking up by yourself. One short casual line, and don't mention these instructions.)", where, who, 2.5f + Chance() * 4f, 0);
     }
 
+    private readonly Rules rules = new();
+    private float lookRules, saveRules = 120f, helloLate;
+    private uint rulesZone;
+    // Who she's on her way to, by first name, and what she'll be told to say once she's there.
+    private (string Who, string Prompt, Channel Where) hello = (string.Empty, string.Empty, Channel.Say);
+    private readonly Dictionary<ushort, string[]> emotesOf = [];
+
+    /// <summary>What somebody's doing, by all the names it goes by.</summary>
+    private string[] EmotesNow(Character* who)
+    {
+        List<string>? all = null;
+        foreach (var id in who->Timeline.TimelineSequencer.TimelineIds)
+        {
+            if (id == 0) continue;
+            if (!emotesOf.TryGetValue(id, out var names)) emotesOf[id] = names = reactions.Called(id).StartsWith("emote") ? [.. reactions.EmotesWith(id)] : [];
+            if (names.Length > 0) (all ??= []).AddRange(names);
+        }
+        return all == null ? [] : [.. all];
+    }
+
+    /// <summary>What you told her to do whenever something happens. Only for show, like everything about her.</summary>
+    private void FollowRules(IGameObject player, float dt)
+    {
+        // Couldn't get there, or got called away: she says it from here, then.
+        if (hello.Prompt.Length > 0 && (helloLate -= dt) <= 0) SayHello();
+        if ((lookRules -= dt) > 0) return;
+        lookRules = 0.5f;
+        if (config.Rules is not { Count: > 0 } all) return;
+        config.RulesSeen ??= [];
+        if (rulesZone != ClientState.TerritoryType) { rulesZone = ClientState.TerritoryType; rules.Moved(); }
+        var emotes = all.Any(r => r.When == Rule.Emotes);
+        var here = new Dictionary<string, IGameObject>();
+        var near = new List<Rules.Person>();
+        foreach (var p in People())
+        {
+            if (Vector3.Distance(p.Position, player.Position) > 20f || ((Character*)p.Address)->Mode is CharacterModes.Mounted or CharacterModes.RidingPillion) continue;
+            var key = FaceOf(p);
+            here[key] = p;
+            near.Add(new(key, p.Name.TextValue, p is ICharacter c && c.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend), party.Any(m => m.Name == p.Name.TextValue), false,
+                emotes ? EmotesNow((Character*)p.Address) : null, emotes && reactions.DanceOf((Character*)p.Address) != null, Vector3.Distance(p.Position, player.Position)));
+        }
+        if (emotes) near.Add(new("you", player.Name.TextValue, false, false, true, EmotesNow((Character*)player.Address), YourDance((Character*)player.Address) != null));
+        var free = hello.Prompt.Length == 0 && dressed && !respawn && whenBack == null && todo.Count == 0 && !thinking && unread.Count == 0 && !hold.Any && !embraced && heldByFriend <= 0 && !follower.Visiting
+                   && !Condition[ConditionFlag.InCombat] && !Condition[ConditionFlag.BoundByDuty];
+        if ((saveRules -= 0.5f) <= 0) { saveRules = 120f; PluginInterface.SavePluginConfig(config); }
+        if (rules.Update(all, near, config.RulesSeen, free, DateTime.UtcNow) is not { } now) return;
+        PluginInterface.SavePluginConfig(config);
+        var rule = now.Rule;
+        var them = now.Key == "you" ? player : here.GetValueOrDefault(now.Key);
+        var name = them?.Name.TextValue ?? now.Key.Split('@')[0];
+        if (rule.When == Rule.Arrive)
+        {
+            // Said now, so not again as someone she happens to know.
+            moments.Greets(now.Key, DateTime.Now);
+            moments.Greets("near " + now.Key, DateTime.Now);
+        }
+        var about = now.Key == "you" ? "your owner" : "person 9";
+        var happened = rule.When switch { Rule.Leave => $"{about} just left", Rule.Emotes => $"{about} is doing {(rule.Emote.Length > 0 ? $"the {rule.Emote} emote" : "a dance")}", _ => $"{about} is here{(rule.Hours >= 1 ? " again, after you haven't seen them in a while" : string.Empty)}" };
+        ChatLog($"{DateTime.Now:HH:mm:ss}   a rule: {rule.Told()}\n");
+        lately.Add($"something happened that you have a rule for, so you did what they told you: {rule.Told()}".Replace(rule.Who, now.Key == "you" ? rule.Who : "someone"));
+
+        var steps = new List<Answer>();
+        foreach (var does in rule.Does)
+        {
+            // Whoever left can't be hugged any more.
+            var wording = rule.When == Rule.Leave ? System.Text.RegularExpressions.Regex.Replace(does, @"( at| to)? ?\{who\}", string.Empty) : does.Replace("{who}", now.Key == "you" ? "me" : name);
+            if (Understand(wording) is { } more && more.All(MayRule)) steps.AddRange(more);
+        }
+        // Told to wait where she is, so no running off.
+        if (stay) steps = [.. steps.Where(s => s.Wish == Wish.Emote).Select(s => s with { At = string.Empty })];
+        if (rule.Says.Length > 0)
+        {
+            var where = rule.Chat switch { "tell" => Channel.Tell, "party" when config.InParty => Channel.Party, _ => Channel.Say };
+            hello = (now.Key == "you" ? string.Empty : name.Split(' ')[0], $"Your owner told you what to do when this happens: {happened}. {(steps.Count > 0 ? "You're doing it already. " : string.Empty)}Now say this, in your own words{(where == Channel.Tell ? string.Empty : $" and to {about}")}: {rule.Says}.{(now.Key == "you" ? string.Empty : " Write \"person 9\" for the name.")}", where);
+            // On the way over she waits with that until she's there.
+            helloLate = steps.Any(s => s.At.Length > 0) ? 25f : 0.8f;
+        }
+        if (steps.Count == 0) return;
+        if (reactions.Held != null) reactions.Release();
+        todo.AddRange(steps);
+        sinceStep = 99f;
+    }
+
+    /// <summary>What she may do on her own by a rule: moves and emotes. Mods and clothes she only touches when you say so there and then.</summary>
+    private static bool MayRule(Answer a) => a.Wish is Wish.Emote or Wish.Go or Wish.Sit or Wish.Jump or Wish.Spin or Wish.GetUp or Wish.Follow or Wish.Wait && !a.Missing;
+
+    /// <summary>You're telling her about a rule: learns it, forgets it or lists them. True if that's what it was.</summary>
+    private bool HearRule(string message)
+    {
+        var all = config.Rules ??= [];
+        void Reply(string line, string why)
+        {
+            memory.Add(new Memory.Line(false, message));
+            brain.Said(line, why);
+            ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   rules: {(all.Count == 0 ? "none" : string.Join(" / ", all.Select(r => r.Told())))}\n");
+            Respond(new Answer(line), 0);
+        }
+        if (Rules.AsksForList(message) && !Rules.Maybe(message))
+        {
+            Reply(all.Count == 0 ? "you haven't given me any yet" : string.Join(". ", all.Take(8).Select(r => r.Told())), "They asked which rules you have, and you told them exactly.");
+            return true;
+        }
+        if (Rules.Forget(message, all) is { Count: > 0 } gone)
+        {
+            all.RemoveAll(gone.Contains);
+            PluginInterface.SavePluginConfig(config);
+            Reply(gone.Count == 1 ? $"ok, forgot that one: {gone[0].Told()}" : $"ok, forgot {gone.Count} of them", "They told you to stop following a rule, so it's gone.");
+            return true;
+        }
+        if (!Rules.Maybe(message)) return false;
+
+        bool Take(string line)
+        {
+            // She has to know how, with a stand-in for whoever it is.
+            bool Can(string does)
+            {
+                var people = People().Select(o => o.Name.TextValue).Append("Anna Bell").ToList();
+                return talk.Everything(does.Replace("{who}", "Anna Bell"), reactions.Knows, people, TargetedPlayer(), out _) is { Count: > 0 } steps && steps.All(MayRule);
+            }
+            string? Known(string wanted) => new[] { wanted, System.Text.RegularExpressions.Regex.Replace(wanted.ToLowerInvariant(), "^the | emote$", string.Empty), wanted.ToLowerInvariant().TrimEnd('s') }.Select(w => w.ToLowerInvariant().Trim()).FirstOrDefault(reactions.Knows);
+            if (Rules.Read(line, message, Can, Known, out var unclear) is not { } rule)
+            {
+                if (unclear.Length == 0) return false;
+                Reply($"i don't know {unclear}, so i can't do that by myself", "They gave you a rule, but part of it isn't anything you can do.");
+                return true;
+            }
+            all.RemoveAll(r => r.Who.Equals(rule.Who, StringComparison.OrdinalIgnoreCase) && r.When == rule.When && r.Emote == rule.Emote && r.Hours >= 1 == rule.Hours >= 1);
+            all.Add(rule);
+            if (all.Count > 40) all.RemoveAt(0);
+            PluginInterface.SavePluginConfig(config);
+            Reply($"ok got it, {rule.Told()}", "They gave you a rule to follow by yourself from now on, and you agreed.");
+            return true;
+        }
+
+        if (Rules.Plain(message) is { } plain && Take(plain)) return true;
+        if (!keys.Any) return false;
+        var before = memory.Recent(6).LastOrDefault(l => !l.Hers)?.Text;
+        var place = answerIn;
+        var taking = brain.TakeApart(keys, message, before);
+        taking.ContinueWith(t => later.Enqueue(() =>
+        {
+            if (!wanted) return;
+            answerIn = place;
+            var line = t.IsCompletedSuccessfully ? t.Result : null;
+            ChatLog($"   is it a rule? {line ?? "no answer"}\n");
+            // Something else after all: an ordinary message then.
+            if (line == null || !Take(line)) { noRule = true; Hear(message, false, place == Channel.Party); }
+        }));
+        return true;
+    }
+    private bool noRule;
+
+    private void SayHello()
+    {
+        var (who, prompt, where) = hello;
+        hello = (string.Empty, string.Empty, Channel.Say);
+        if (prompt.Length == 0) return;
+        Soon(prompt, where, who);
+        if (moment is { } now && now.Where == where) moment = now with { In = 0.3f };
+    }
+
     private void SayMoment(float dt)
     {
         if (moment is not { } next) return;
@@ -1239,6 +1408,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void WatchWorld(IGameObject player, float dt)
     {
         SayMoment(dt);
+        FollowRules(player, dt);
         if ((lookWorld -= dt) > 0) return;
         lookWorld = 5f;
         if (ClientState.TerritoryType != wasIn)
@@ -1454,7 +1624,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (thought.Say == null && onlyFelt)
                 {
                     // Saying hello doesn't need much thought.
-                    if (message.Contains("person 9") && place == Channel.Party && greeting.Length > 0) answer = new Answer(moments.Plain(greeting));
+                    if (message.Contains("person 9") && place is (Channel.Party or Channel.Say) && greeting.Length > 0) answer = new Answer(moments.Plain(greeting));
                 }
                 else if (thought.Say == null)
                 {
@@ -2752,6 +2922,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         wasHeld = wasLed = false;
         heldByFriend = 0;
         herLabels.Clear();
+        hello = (string.Empty, string.Empty, Channel.Say);
         if (present && dressed && actor.Settled) wardrobe.Remember(actor.ObjectIndex, spawnedName);
         if (present) PluginInterface.SavePluginConfig(config);
         actor.Despawn();
