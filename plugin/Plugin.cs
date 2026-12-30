@@ -66,6 +66,8 @@ public sealed class Config : IPluginConfiguration
     public Sheet Self = new();
     /// <summary>How often she gives you orders on her own, see Orders.Names.</summary>
     public int Bossy;
+    /// <summary>When she last went through her notes for what makes her who she is.</summary>
+    public DateTime CoreAt;
     /// <summary>What she does by herself when something happens, and when she last saw whoever they're about.</summary>
     public List<Rule> Rules = [];
     public Dictionary<string, DateTime> RulesSeen = [];
@@ -130,7 +132,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.41.1";
+    private const string Version = "0.42.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -332,6 +334,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Watch(dt);
             watchdog.Took(System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
             KeepChat(dt);
+            KeepCore(dt);
         }
         catch (Exception e)
         {
@@ -1011,6 +1014,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moment = null;
         config.Tricks.Clear();
         config.Rules?.Clear();
+        config.CoreAt = default;
+        // What she put there came from her memory, so it goes too. What you wrote stays.
+        if (config.Self is { } mind) foreach (var part in Sheet.Parts) mind[part.Letter] = string.Join('\n', mind.Lines(part.Letter).Where(l => !mind.IsHers(l)));
+        config.Self?.Hers?.Clear();
+        config.Self?.Gone?.Clear();
         config.Answers?.Clear();
         PluginInterface.SavePluginConfig(config);
         // The log has the same things in it, so that goes too.
@@ -3159,24 +3167,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (ImGui.Begin("Her Mind###AiCompanionMind", ref mindOpen))
         {
             var self = config.Self ??= new();
-            var tall = MathF.Max(50f, (ImGui.GetContentRegionAvail().Y - 5 * ImGui.GetTextLineHeightWithSpacing() - ImGui.GetFrameHeightWithSpacing() - 40f) / 5f);
             ImGui.SetNextItemWidth(160f);
             config.Bossy = Math.Clamp(config.Bossy, 0, Orders.Names.Length - 1);
             if (ImGui.Combo("Gives You Orders", ref config.Bossy, Orders.Names, Orders.Names.Length)) PluginInterface.SavePluginConfig(config);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("How often she messages you on her own to tell you what to do");
-            void Part(string label, ref string text, string tip)
-            {
-                ImGui.TextUnformatted(label);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
-                text ??= string.Empty;
-                ImGui.InputTextMultiline($"##{label}", ref text, Sheet.Longest, new Vector2(-1, tall));
-                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-            }
-            Part("Personality", ref self.Personality, "What she's like: shy, sarcastic, clingy");
-            Part("Behavior", ref self.Behavior, "How she acts, and what she always or never does");
-            Part("Likes", ref self.Likes, "What she likes");
-            Part("Dislikes", ref self.Dislikes, "What she doesn't like");
-            Part("Anything Else", ref self.Other, "Her past, how she talks, what she calls you");
+            DrawMind(self);
         }
         ImGui.End();
     }
@@ -3279,6 +3274,125 @@ public sealed unsafe class Plugin : IDalamudPlugin
             else ImGui.TextDisabled(code);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
         }
+    }
+
+    private char mindPart = 'P';
+    // The line that's being edited, by its place, or one past the end for a new one.
+    private int mindLine = -1;
+    private string mindText = string.Empty;
+    private bool mindFocus;
+
+    /// <summary>One tab for each part. Every line is shown whole, and a click on it opens it for editing.</summary>
+    private void DrawMind(Sheet self)
+    {
+        if (!ImGui.BeginTabBar("##mind")) return;
+        foreach (var (letter, name, tip, _) in Sheet.Parts)
+        {
+            var lines = self.Lines(letter);
+            var open = ImGui.BeginTabItem($"{name}{(lines.Count > 0 ? $" ({lines.Count})" : string.Empty)}###mind{letter}");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+            if (!open) continue;
+            if (mindPart != letter) (mindPart, mindLine) = (letter, -1);
+            if (ImGui.BeginChild("##lines", Vector2.Zero, false))
+            {
+                for (var i = 0; i <= lines.Count; i++)
+                {
+                    ImGui.PushID(i);
+                    var width = ImGui.GetContentRegionAvail().X;
+                    if (mindLine == i) { if (EditLine(self, letter, i, width)) { ImGui.PopID(); break; } }
+                    else if (i == lines.Count)
+                    {
+                        if (ImGui.Button("Add")) (mindLine, mindText, mindFocus) = (i, string.Empty, true);
+                    }
+                    else
+                    {
+                        ImGui.PushTextWrapPos(0);
+                        ImGui.TextUnformatted(lines[i]);
+                        ImGui.PopTextWrapPos();
+                        if (ImGui.IsItemHovered()) ImGui.SetTooltip(self.IsHers(lines[i]) ? "She added this. Click to edit" : "Click to edit");
+                        if (ImGui.IsItemClicked()) (mindLine, mindText, mindFocus) = (i, Wrapped(lines[i], width - 30f), true);
+                        ImGui.Separator();
+                    }
+                    ImGui.PopID();
+                }
+            }
+            ImGui.EndChild();
+            ImGui.EndTabItem();
+        }
+        ImGui.EndTabBar();
+    }
+
+    /// <returns>True once it's done.</returns>
+    private bool EditLine(Sheet self, char part, int line, float width)
+    {
+        if (mindFocus) { ImGui.SetKeyboardFocusHere(); mindFocus = false; }
+        var rows = Math.Clamp(mindText.Count(c => c == '\n') + 2, 3, 12);
+        ImGui.InputTextMultiline("##edit", ref mindText, 1000, new Vector2(width, rows * ImGui.GetTextLineHeight() + 8f));
+        var save = ImGui.Button("Save");
+        ImGui.SameLine();
+        var cancel = ImGui.Button("Cancel");
+        var remove = false;
+        if (line < self.Lines(part).Count)
+        {
+            ImGui.SameLine();
+            remove = ImGui.Button("Remove");
+        }
+        if (save || remove) Forget(self.Change(part, line, remove ? string.Empty : mindText));
+        if (save || cancel || remove) mindLine = -1;
+        return save || cancel || remove;
+    }
+
+    /// <summary>You changed something she had put there, so the notes behind it don't hold any more either.</summary>
+    private void Forget(List<string> notes)
+    {
+        foreach (var n in notes) memory.Drop(n);
+        PluginInterface.SavePluginConfig(config);
+    }
+
+    /// <summary>With line breaks where it would run out of the box. They're only for editing, and go again when it's saved.</summary>
+    private static string Wrapped(string text, float width)
+    {
+        var rows = new List<string>();
+        var row = string.Empty;
+        foreach (var word in text.Split(' '))
+        {
+            if (row.Length > 0 && ImGui.CalcTextSize($"{row} {word}").X > width) { rows.Add(row); row = word; }
+            else row = row.Length == 0 ? word : $"{row} {word}";
+        }
+        rows.Add(row);
+        return string.Join('\n', rows);
+    }
+
+    private float coreIn = 60f;
+    private bool coring;
+
+    /// <summary>Now and then she goes through what she remembers and adds the few most important things to her mind. Without a word about it.</summary>
+    private void KeepCore(float dt)
+    {
+        if ((coreIn -= dt) > 0) return;
+        coreIn = 60f;
+        if (coring || !keys.Any || !present || thinking || mindLine >= 0) return;
+        var self = config.Self ??= new();
+        var (fresh, big) = memory.NewSince(config.CoreAt);
+        if (fresh == 0 || Sheet.Parts.All(p => self.Room(p.Letter) == 0)) return;
+        // The first time as soon as there's something to go by. After that when enough has come together, or something big.
+        var since = DateTime.Now - config.CoreAt;
+        if (config.CoreAt == default ? fresh < 5 : !(big && since.TotalMinutes > 10 || fresh >= 6 && since.TotalHours > 1 || since.TotalHours > 24 && fresh >= 2)) return;
+        var notes = memory.Notes.Where(Sheet.Fits).TakeLast(150).ToList();
+        config.CoreAt = DateTime.Now;
+        if (notes.Count == 0) return;
+        coring = true;
+        var wipes = memory.Wipes;
+        brain.Core(keys, self.Question(spawnedName.Split(' ')[0], Objects.LocalPlayer?.Name.TextValue.Split(' ')[0] ?? "them"), notes).ContinueWith(t => later.Enqueue(() =>
+        {
+            coring = false;
+            if (memory.Wipes != wipes) return;
+            // Not while you're typing in there. Then it's for the next time.
+            if (!t.IsCompletedSuccessfully || t.Result == null || mindLine >= 0) { config.CoreAt = default; coreIn = 600f; return; }
+            var added = self.Add(t.Result, notes);
+            PluginInterface.SavePluginConfig(config);
+            ChatLog($"{DateTime.Now:HH:mm:ss}   her mind: {added} added\n");
+        }));
     }
 
     private void DrawWindow()

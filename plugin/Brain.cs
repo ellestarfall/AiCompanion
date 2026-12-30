@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace AiCompanion;
 
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
-public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2);
+public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "");
 
 /// <summary>The AI services she can use.</summary>
 public enum Service { Google, Groq, Meta }
@@ -252,6 +252,30 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         catch (OperationCanceledException) { }
         // Then it's looked for as you put it.
         return ([], null, null);
+    }
+
+    /// <summary>Goes through her notes for the few things that make her who she is. Null if the AI couldn't be reached.</summary>
+    public async Task<string?> Core(Keys keys, string question, IReadOnlyList<string> notes)
+    {
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            over.CancelAfter(TimeSpan.FromSeconds(60));
+            var text = string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}"));
+            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            {
+                var ask = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = question }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 3000 },
+                }.ToJsonString();
+                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                if (result.Thought is { All: { Length: > 0 } all }) return all;
+            }
+        }
+        catch (OperationCanceledException) { }
+        return null;
     }
 
     /// <summary>Takes a rule apart. Null if the AI couldn't be reached.</summary>
@@ -599,6 +623,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             if (IsJunk(say)) return null;
             var thought = new Thought(say, Tidy(answer?["do"] is JsonArray steps ? string.Join("; ", steps.Take(5).Select(s => s?.ToString())) : answer?["do"]?.ToString() ?? string.Empty), string.Empty,
                 Tidy(answer?["remember"]?.ToString() ?? string.Empty), int.TryParse(answer?["forget"]?.ToString(), out var forget) ? forget : 0, Matters: int.TryParse(answer?["matters"]?.ToString(), out var matters) ? matters : 2, Meant: Tidy(answer?["think"]?.ToString() ?? string.Empty) + (answer?["asked"] is JsonArray { Count: > 0 } asked ? $" | asked: {string.Join("; ", asked.Take(6).Select(a => a?.ToString()))}" : string.Empty), Scene: bool.TryParse(answer?["roleplay"]?.ToString(), out var scene) ? scene : null);
+            // Uncut, for when it's a list and not something she says.
+            thought = thought with { All = Regex.Replace(answer?["say"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
             // Doing something without a word is an answer too.
             return say.Length == 0 && thought.Do.Length == 0 ? null : thought;
         }

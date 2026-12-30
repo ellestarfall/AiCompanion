@@ -92,6 +92,16 @@ public sealed class Memory
         }
     }
 
+    /// <summary>How many notes are newer than this, and whether one of them really matters.</summary>
+    public (int Count, bool Big) NewSince(DateTime when)
+    {
+        lock (gate)
+        {
+            var fresh = notes.Select(n => weights.GetValueOrDefault(n)).Where(w => when == default || w != null && w.When > when).ToList();
+            return (fresh.Count, fresh.Any(w => w is { Matters: 3 }));
+        }
+    }
+
     /// <summary>Drops one note by its text, so a list that changed in the meantime can't lose the wrong one.</summary>
     public void Drop(string note) { lock (gate) { if (notes.Remove(note)) Save(); } }
 
