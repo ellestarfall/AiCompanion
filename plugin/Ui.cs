@@ -159,6 +159,7 @@ internal static unsafe class Ui
         ImGui.SetNextWindowSize(size * Scale, ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(560, 430) * Scale, new Vector2(1200, 1200) * Scale);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        Move(id);
         var shown = ImGui.Begin(id, ref open, ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.PopStyleVar();
         if (shown)
@@ -174,7 +175,7 @@ internal static unsafe class Ui
             }
             Paper(at, whole);
             var draw = ImGui.GetWindowDrawList();
-            Drag(at, new Vector2(whole.X - S(smaller != null ? 128 : 54), S(56)));
+            Drag(id, at, new Vector2(whole.X - S(smaller != null ? 128 : 54), S(56)));
 
             // Her name at the top of the column, and how she is right under it.
             using (Heading?.Invoke()) { draw.AddText(at + new Vector2(S(24), S(20)), C(Text), Short(name, S(SideWidth - 36))); headingHeight = ImGui.GetTextLineHeight(); }
@@ -264,12 +265,13 @@ internal static unsafe class Ui
         Style();
         ImGui.SetNextWindowSizeConstraints(new Vector2(S(width), 0), new Vector2(S(width), S(600)));
         if (corner is { } to) { ImGui.SetNextWindowPos(to, ImGuiCond.Always, new Vector2(1, 0)); corner = null; }
+        Move(id);
         if (ImGui.Begin(id, ref open, ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize))
         {
             var at = ImGui.GetWindowPos();
             Paper(at, ImGui.GetWindowSize());
             var draw = ImGui.GetWindowDrawList();
-            Drag(at, new Vector2(S(width - 82), S(44)));
+            Drag(id, at, new Vector2(S(width - 82), S(44)));
             using (Heading?.Invoke()) draw.AddText(at + new Vector2(S(16), S(12)), C(Text), Short(name, S(width - 100)));
             if (Corner(draw, new Vector2(S(width - 40), S(9)), Sign.Close)) open = false;
             if (Corner(draw, new Vector2(S(width - 74), S(9)), Sign.Bigger)) { corner = at + new Vector2(S(width), 0); bigger(); }
@@ -281,12 +283,24 @@ internal static unsafe class Ui
         Unstyle();
     }
 
+    // Which window is being moved, and where in it the mouse has hold of it.
+    private static (string Id, Vector2 At)? held;
+
+    /// <summary>Moves the window along with the mouse. Before it's begun, so all of it is drawn in the same spot.</summary>
+    private static void Move(string id)
+    {
+        if (held is not { } h || h.Id != id) return;
+        if (ImGui.IsMouseDown(ImGuiMouseButton.Left)) ImGui.SetNextWindowPos(ImGui.GetMousePos() - h.At);
+        else held = null;
+    }
+
     /// <summary>The top of the window, to move it by.</summary>
-    private static void Drag(Vector2 at, Vector2 size)
+    private static void Drag(string id, Vector2 at, Vector2 size)
     {
         ImGui.SetCursorPos(Vector2.Zero);
         ImGui.InvisibleButton("##drag", size);
-        if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 0f)) ImGui.SetWindowPos(at + ImGui.GetIO().MouseDelta);
+        if (ImGui.IsItemActivated()) held = (id, ImGui.GetMousePos() - at);
+        else if (held?.Id == id && !ImGui.IsItemActive()) held = null;
     }
 
     private static string Short(string text, float width)
