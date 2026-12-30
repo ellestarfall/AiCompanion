@@ -27,7 +27,7 @@ public sealed class Focus
     /// <param name="Look">What she looks at from there, or null for <paramref name="Facing"/>.</param>
     /// <param name="Leash">How far you can go before she comes along.</param>
     /// <param name="Quiet">She doesn't say anything if she can't get there.</param>
-    public sealed record Spot(Vector3 You, Vector3? Look, float Facing, float Leash, bool Dance, bool Quiet) { public bool Arrived; }
+    public sealed record Spot(Vector3 You, Vector3? Look, float Facing, float Leash, bool Dance, bool Quiet) { public bool Arrived { get; set; } }
 
     /// <summary>What she's doing, apart from things that are over in a moment.</summary>
     public Activity Main { get; private set; }
@@ -97,6 +97,9 @@ public sealed class Focus
 
     /// <summary>Called off: she was called, taken by the hand, or it isn't going on any more.</summary>
     public void Drop() { Paused = null; quiet = waiting = 0; }
+
+    /// <summary>From before a reload.</summary>
+    public void Load(Activity main, Activity? paused, Activity? left, Spot? bound) { (Main, Paused, Left, Bound) = (main, paused, left, bound); samePlace = true; }
 
     public void Clear() { Drop(); Main = default; Left = null; Bound = null; }
 

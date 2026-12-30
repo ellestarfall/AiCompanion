@@ -27,32 +27,6 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 
 namespace AiCompanion;
 
-/// <summary>Where she was and what she was doing, so she can carry on after going away for a moment.</summary>
-[Serializable]
-public sealed class Doing
-{
-    public DateTime When;
-    public uint Zone;
-    public float X, Y, Z, Facing;
-    /// <summary>What she's keeping up is a mod's own animation instead of an emote: its number.</summary>
-    public ushort Loop;
-    /// <summary>The mod whose pose she's in.</summary>
-    public string Posed = string.Empty;
-    public bool Stay, Sitting, Turned;
-    /// <summary>The seat she's on, and which way it faces.</summary>
-    public float[]? Seat;
-    /// <summary>A dance or the like that she's keeping up.</summary>
-    public string Emote = string.Empty;
-    public bool Holds, HoldsSeated;
-    public int HoldsNumber;
-    public ulong Aim;
-    /// <summary>What she'd found out people go through there, like the water in a bath.</summary>
-    public float[][]? Through;
-
-    [Newtonsoft.Json.JsonIgnore] public List<Answer> Todo = [];
-    [Newtonsoft.Json.JsonIgnore] public Vector3 At => new(X, Y, Z);
-}
-
 [Serializable]
 public sealed class Config : IPluginConfiguration
 {
@@ -112,7 +86,11 @@ public sealed class Config : IPluginConfiguration
     public int Job = Jobs.Usual;
     /// <summary>Spots you've given a name.</summary>
     public List<NamedSpot> Spots = [];
-    /// <summary>What she was in the middle of when the plugin was turned off, or null if she wasn't out.</summary>
+    /// <summary>What she's learned from being corrected.</summary>
+    public List<Learned> Learned = [];
+    /// <summary>What people go through in an area, like the water in a bath, by the area's number.</summary>
+    public Dictionary<uint, float[][]> Through = [];
+    /// <summary>From older versions. It's in the snapshot now.</summary>
     public Doing? Last;
     /// <summary>How far behind you she keeps, or zero for the usual.</summary>
     public float FollowGap;
@@ -138,7 +116,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.47.0";
+    private const string Version = "0.48.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -209,7 +187,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly ConcurrentQueue<Action> later = new();
     private readonly Memory memory;
     private readonly Brain brain;
-    private readonly List<string> unread = [];
+    /// <summary>What she hasn't answered yet, with where it was said. Each place gets its own answer.</summary>
+    private readonly List<(string Text, Channel Where, Errand? Errand, bool Felt)> unread = [];
     private Keys keys;
     private string geminiInput, groqInput, museInput, aiStatus = string.Empty;
     private bool thinking;
@@ -283,11 +262,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
         UseSync();
-        if (config.Last is { } last)
+        if ((Snapshot.Load(NowPath) ?? (config.Last is { } older ? new Snapshot { When = older.When, Doing = older } : null)) is { } then)
         {
-            wanted = true;
-            // After a longer break she just comes out next to you.
-            if (DateTime.UtcNow - last.When < TimeSpan.FromMinutes(30)) back = last;
+            // What happened stays true, however long it's been. The rest is only for a short break.
+            lately.Load(then.Lately);
+            deeds.Load(then.Deeds);
+            (lastDance, didDance) = (then.LastDance ?? string.Empty, (then.DidDance ?? string.Empty, Environment.TickCount64));
+            if (then.Doing is { } last)
+            {
+                wanted = true;
+                // After a longer break she just comes out next to you.
+                if (DateTime.UtcNow - last.When < TimeSpan.FromMinutes(30))
+                {
+                    back = last;
+                    focus.Load(then.Main, then.Paused, then.Left, then.Bound);
+                    if (then.NoDancing) dancing.Told(true);
+                    foreach (var scene in then.Scenes ?? []) if (Enum.TryParse<Channel>(scene, out var where)) Scenes(where).Resume();
+                }
+            }
             config.Last = null;
         }
         partyRows = new PartyRows(Lifecycle, GameGui, Log, Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "party-log.txt"));
@@ -399,10 +391,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private static readonly ConditionFlag[] HideFriends = [ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.BoundByDuty, ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78];
 
-    /// <param name="later">For after a break, rather than the next moment. A spot in the circle isn't somewhere she was told to stay.</param>
-    private Doing Now(bool later = false) => new()
+    private Doing Now() => new()
     {
-        When = DateTime.UtcNow, Zone = ClientState.TerritoryType, X = follower.Position.X, Y = follower.Position.Y, Z = follower.Position.Z, Facing = follower.Rotation, Stay = stay && !(later && focus.Bound != null),
+        When = DateTime.UtcNow, Zone = ClientState.TerritoryType, X = follower.Position.X, Y = follower.Position.Y, Z = follower.Position.Z, Facing = follower.Rotation, Stay = stay,
         Sitting = follower.Seated && !follower.InChair, Turned = follower.Parked, Seat = follower.OnSeatNow is { } seat ? [seat.At.X, seat.At.Y, seat.At.Z, seat.Facing] : null,
         Emote = reactions.Held is { } h && reactions.Knows(h.Name) ? h.Name : string.Empty, Loop = reactions.Held is { } own && !reactions.Knows(own.Name) ? own.Loop : (ushort)0, Posed = reactions.Held is { } named && !reactions.Knows(named.Name) ? named.Name : posedBy, Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Aim = aim, Through = GameWorld.Learned,
     };
@@ -411,7 +402,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if (!wanted)
         {
-            if (present) Remove("Not spawned");
+            if (present) { Remove("Not spawned"); SaveNow(); }
             // Spawned again later, she starts out with you.
             stay = false;
             post = null;
@@ -475,7 +466,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     watchedZone = ClientState.TerritoryType;
                     world.NewPlace();
-                    foreach (var line in world.Remind(same.Through, same.Seat == null ? same.At : player.Position)) ChatLog($"   {line}\n");
+                    foreach (var line in world.Remind(same.Through is { Length: > 0 } ? same.Through : config.Through?.GetValueOrDefault(ClientState.TerritoryType), same.Seat == null ? same.At : player.Position)) ChatLog($"   {line}\n");
                 }
                 follower.Reset(same.At, same.Facing, player.Position);
                 stay = same.Stay;
@@ -516,7 +507,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
                             && o.Address != player.Address && o.Address != actor.Address
                             && (Vector3.Distance(o.Position, player.Position) < 5f || Vector3.Distance(o.Position, follower.Position) < 5f))
                 .Select(o => o.Position).ToList();
-            if (watchedZone != ClientState.TerritoryType) { watchedZone = ClientState.TerritoryType; world.NewPlace(); }
+            if (watchedZone != ClientState.TerritoryType)
+            {
+                watchedZone = ClientState.TerritoryType;
+                world.NewPlace();
+                foreach (var line in world.Remind(config.Through?.GetValueOrDefault(ClientState.TerritoryType), player.Position)) ChatLog($"   {line}\n");
+            }
             // You and other real people show her what can be walked through. Not someone on a chair or bed, or in the air.
             if (!Condition.Any(OnlyWithYou))
                 foreach (var o in Objects.Where(o => o.ObjectKind == ObjectKind.Pc && o.ObjectIndex < 200 && Vector3.Distance(o.Position, player.Position) < 8f))
@@ -581,7 +577,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         WatchWorld(player, dt);
         JoinIn(native, player, dt);
         KeepFocus(player, dt);
+        KeepDeeds(dt);
         OnHerOwn(player, dt);
+        if ((saveNow -= dt) <= 0) { saveNow = 10f; SaveNow(); }
         var emote = reactions.Update(native, player.Position, targeted, Targets.Target != null && !targeted, follower, dt, out var beckoned);
         if (beckoned && reactions.Held is not { Planted: true })
         {
@@ -602,6 +600,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (follower.VisitReady)
         {
             follower.VisitReady = false;
+            reached = true;
             if (emoteAfterWalk.Length > 0) follower.StayAWhile(reactions.Perform(emoteAfterWalk));
             if (hello.Prompt.Length > 0) SayHello();
             // Something she keeps up, like a dance, is still for them.
@@ -627,6 +626,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             follower.NoWayThere = false;
             // Then she goes on where she is.
+            deeds.Fail("you couldn't find a way there");
             if (focus.Bound is { Quiet: true }) focus.Bound = null;
             else Trouble("i can't find a way in there", "You couldn't find a way to walk to that place.");
             focus.Bound = null;
@@ -639,6 +639,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             checkClothes = 1f;
             clothesTried = false;
             unseen = 0;
+            putBack = 0;
+            lookForChanges = 0;
             mods.Prepare(mods.All().Where(m => Mods.Dances(m.Value)).Select(m => m.Key));
             ChatLog($"   back in what she had on: {wardrobe.WearLast(actor.ObjectIndex, spawnedName)}\n");
             if (modsRestored.Add(spawnedName) && mods.Restore(actor.ObjectIndex, Others(), spawnedName)) Redraw();
@@ -675,12 +677,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (follower.NoRoom)
         {
             follower.NoRoom = false;
+            deeds.Fail("people or things fill every free spot there");
             // Once is enough.
             if (Environment.TickCount64 - complained > 120000)
             {
                 complained = Environment.TickCount64;
                 var line = talk.NoRoom(spawnedName);
-                brain.Said(line, "You tried to go where they asked, but people or things fill every free spot there.");
+                brain.Said(line, "You tried to go where they asked, but people or things fill every free spot there.", Mark(answerIn));
                 Say(line, 0.6f);
             }
         }
@@ -752,6 +755,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Without an AI to ask there's nothing to look things up with, so nothing's kept then: someone may only have this to see a friend's companion.
         if (keys.Any && ChannelOf(message.LogKind) is { } channel && !(channel == "tell" && spawnedName.Length > 0 && message.Sender.TextValue.Contains(spawnedName)))
             archive.Add(DateTime.Now, channel, message.Sender.TextValue, message.Message.TextValue);
+        if (message.LogKind is XivChatType.Say or XivChatType.Yell or XivChatType.Party or XivChatType.CrossParty or XivChatType.CustomEmote && Objects.LocalPlayer is { } self && !message.Sender.TextValue.Contains(self.Name.TextValue) && message.Sender.TextValue is { Length: > 0 } speaker && !speaker.Contains(spawnedName.Length > 0 ? spawnedName : "\0"))
+            later.Enqueue(() => { if (People().FirstOrDefault(p => speaker.Contains(p.Name.TextValue)) is { } who && Vector3.Distance(who.Position, follower.Position) < (TieOf(who) == Tie.Stranger ? 5f : 15f)) reasons.Heard(who.GameObjectId); });
         if (message.LogKind == XivChatType.TellIncoming && spawnedName.Length > 0 && !message.Sender.TextValue.Contains(spawnedName))
             chat.SomeoneElseWrote();
         if (message.LogKind is not (XivChatType.Party or XivChatType.CrossParty) || !present || !config.InParty || Objects.LocalPlayer is not { } you) return;
@@ -763,6 +768,32 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (text == ownLine.Text && Environment.TickCount64 - ownLine.At < 3000) { ownLine = default; return; }
         later.Enqueue(() => PartyLine(text));
     }
+
+    /// <summary>Everything about this moment, in one file.</summary>
+    private static string NowPath => Path.Combine(PluginInterface.GetPluginConfigDirectory(), "now.json");
+    private float saveNow = 10f;
+    private int savingNow;
+    private readonly Deeds deeds = new();
+
+    private void SaveNow(bool atOnce = false)
+    {
+        var doing = !wanted ? null : present ? Now() : post is { } waits ? new Doing { When = DateTime.UtcNow, Zone = waits.Zone, X = waits.At.X, Y = waits.At.Y, Z = waits.At.Z, Facing = waits.Facing, Stay = stay } : new Doing();
+        if (present && GameWorld.Learned is { Length: > 0 } floors) (config.Through ??= [])[ClientState.TerritoryType] = floors;
+        var taken = DateTime.UtcNow;
+        var text = new Snapshot
+        {
+            When = taken, Doing = doing, Main = focus.Main, Paused = focus.Paused, Left = focus.Left, Bound = focus.Bound, Lately = lately.All, Deeds = deeds.All,
+            LastDance = lastDance, DidDance = didDance.Name, NoDancing = dancing.Refused, Scenes = [.. scenes.Where(s => s.Value.On).Select(s => s.Key.ToString())],
+        }.Text();
+        if (atOnce) { Snapshot.Save(NowPath, text, taken); return; }
+        if (System.Threading.Interlocked.Exchange(ref savingNow, 1) == 1) return;
+        System.Threading.Tasks.Task.Run(() => { Snapshot.Save(NowPath, text, taken); System.Threading.Interlocked.Exchange(ref savingNow, 0); });
+    }
+
+    // Each place has its own conversation, and its own scene.
+    private readonly Dictionary<Channel, Roleplay> scenes = [];
+    private Roleplay Scenes(Channel where) => scenes.TryGetValue(where, out var had) ? had : scenes[where] = new Roleplay();
+    private static string? Mark(Channel where) => where switch { Channel.Party => "party", Channel.Say => "say", _ => null };
 
     private readonly PartyRows partyRows;
     // Your own line that was put in the chat from here. It isn't new when it comes by.
@@ -780,7 +811,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>You said something in the party. She answers when you say her name or have her targeted.</summary>
     private void PartyLine(string text)
     {
-        if (PartyTalk.ForHer(HerName(text), spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address)) is not { } hers) return;
+        if (PartyTalk.ForHer(HerName(text), spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address), [.. party.Select(m => m.Name).Where(n => n != Objects.LocalPlayer?.Name.TextValue), .. pretends.Select(x => x.Name).Where(n => n != spawnedName)]) is not { } hers) return;
         Hear(hers, false, true);
     }
 
@@ -892,6 +923,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.LastWords != default && DateTime.UtcNow - config.LastWords > TimeSpan.FromMinutes(10)) silence = (DateTime.UtcNow - config.LastWords, DateTime.UtcNow);
         (config.LastWords, config.Unanswered) = (DateTime.UtcNow, 0);
         reaching.Again();
+        reasons.Talked();
         herIdea = false;
         if (show) Show(XivChatType.TellOutgoing, spawnedName, message);
         if (!wanted)
@@ -905,14 +937,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!Rules.Maybe(message) && Talk.AsksWhoIsHere(message, People().Select(o => o.Name.TextValue).ToList()) is { } here)
         {
             // The plugin knows this for certain, so the AI doesn't get a say. It isn't told the names either.
-            memory.Add(new Memory.Line(false, message));
+            memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
             brain.Said(here.Count == 0 ? "I don't see them." : "I can see them.", "You looked around and told them exactly who is near.");
             Respond(new Answer(WhoIsHere(here)), 0);
             return;
         }
         if (Lesson(message) is { } learned)
         {
-            memory.Add(new Memory.Line(false, message));
+            memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
             brain.Said(learned, "They were teaching you phrases, or asking about the ones you know.");
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   tricks: {string.Join(" / ", config.Tricks.Select(t => $"{t.Phrase} -> {t.Does}"))}\n");
             Respond(new Answer(learned), 0);
@@ -924,7 +956,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             PluginInterface.SavePluginConfig(config);
             answerIn = aloud ? Channel.Say : Channel.Tell;
             var reply = aloud ? "can u hear me now" : "back to whispering then";
-            memory.Add(new Memory.Line(false, message));
+            memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
             brain.Said(reply, aloud ? "They told you to talk out loud in say chat from now on, so you do." : "They told you to go back to private messages, so you do.");
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   talks {(aloud ? "out loud" : "in tells")} from now on\n");
             Respond(new Answer(reply), 0);
@@ -942,7 +974,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             if (wants.Only && exact != null)
             {
-                memory.Add(new Memory.Line(false, message));
+                memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
                 brain.Said(exact, wants.Loud ? "They told you to say exactly this out loud, so you did." : "They told you to say exactly this in party chat, so you did.");
                 ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   {(wants.Loud ? "said out loud" : "passed on to the party")}\n");
                 var usual = answerIn;
@@ -955,7 +987,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         if (Tricks.Answer(Roleplay.Spoken(message), config.Answers ??= []) is { } taught)
         {
-            memory.Add(new Memory.Line(false, message));
+            memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
             brain.Said(taught.Does, "They taught you to answer exactly this.");
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   a taught answer\n");
             Respond(new Answer(taught.Does), 0);
@@ -982,12 +1014,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 sinceStep = 99f;
             }));
         }
-        unread.Add(message);
+        unread.Add((message, answerIn, errand, false));
         if (!thinking) Think();
     }
 
     private bool alreadyDoing;
-    private readonly Roleplay roleplay = new();
     private int room;
 
     /// <summary>What a request comes down to, or null if she can't do all of it.</summary>
@@ -1052,8 +1083,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Without the AI she still hears you, so it's kept for when the AI is back.</summary>
     private void Keep(string message, string reply)
     {
-        memory.Add(new Memory.Line(false, message));
-        brain.Said(reply, "A quick reply while you were distracted.");
+        memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
+        brain.Said(reply, "A quick reply while you were distracted.", Mark(answerIn));
     }
 
     private void WipeMemory()
@@ -1064,6 +1095,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moments.Greeted.Clear();
         archive.Clear();
         lately.Clear();
+        deeds.Clear();
+        config.Learned?.Clear();
         moment = null;
         config.Tricks.Clear();
         config.Rules?.Clear();
@@ -1362,7 +1395,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var all = config.Rules ??= [];
         void Reply(string line, string why)
         {
-            memory.Add(new Memory.Line(false, message));
+            memory.Add(new Memory.Line(false, message, Place: Mark(answerIn)));
             brain.Said(line, why);
             ChatLog($"{DateTime.Now:HH:mm:ss} you: {message}\n   rules: {(all.Count == 0 ? "none" : string.Join(" / ", all.Select(r => r.Told())))}\n");
             Respond(new Answer(line), 0);
@@ -1454,8 +1487,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         answerIn = next.Where;
         errand = null;
-        felt = true;
-        unread.Add(next.Prompt);
+        unread.Add((next.Prompt, answerIn, null, true));
         Think();
     }
 
@@ -1506,6 +1538,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (wasIn != 0)
             {
                 lately.Add($"you two came to {PlaceName()}");
+                reasons.Happened();
+                (circleSeen, lookCircle) = (false, 3f);
+                gone.Clear();
                 if (!Condition[ConditionFlag.BoundByDuty] && moments.Remarks(0.2, DateTime.Now)) Soon($"You two just came to {PlaceName()}. Say something about being here: what you think of it, what you'd like to do here, or what it reminds you of.", Channel.Tell);
             }
             wasIn = ClientState.TerritoryType;
@@ -1614,6 +1649,44 @@ public sealed unsafe class Plugin : IDalamudPlugin
         };
     }
 
+    /// <summary>How close somebody is to you two.</summary>
+    private Tie TieOf(IGameObject p)
+        => party.Any(m => m.Name == p.Name.TextValue) ? Tie.Party : p is ICharacter c && c.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? Tie.Friend : faces.Knows(FaceOf(p), DateTime.Now).Length > 0 ? Tie.Known : Tie.Stranger;
+
+    private readonly Dictionary<ulong, float> gone = [];
+    private bool circleSeen;
+    private float lookCircle;
+
+    /// <summary>Keeps up with who's with you: whoever you know that turns up, or leaves.</summary>
+    private void KeepCircle(IGameObject player, float dt)
+    {
+        foreach (var id in gone.Keys.ToList()) gone[id] += dt;
+        if ((lookCircle -= dt) > 0) return;
+        lookCircle = 1f;
+        foreach (var p in People().Where(p => Vector3.Distance(p.Position, player.Position) < 18f))
+        {
+            var tie = TieOf(p);
+            if (tie == Tie.Stranger) continue;
+            // Around the corner for a minute isn't turning up again.
+            if ((!gone.TryGetValue(p.GameObjectId, out var away) || away > 180f) && circleSeen)
+            {
+                reasons.Arrived(p.GameObjectId, tie);
+                if (tie >= Tie.Friend) lately.Add("a friend of theirs turned up");
+            }
+            gone[p.GameObjectId] = 0;
+        }
+        circleSeen = true;
+    }
+
+    /// <summary>Who you're together with, in a sentence.</summary>
+    private string Company(List<IGameObject> near)
+    {
+        var with = near.Select((p, i) => (P: p, I: i + 1)).Where(x => TieOf(x.P) >= Tie.Friend).Select(x => $"person {x.I}").ToList();
+        var strangers = near.Count(p => TieOf(p) == Tie.Stranger);
+        return (with.Count == 0 ? " None of their friends are here, it's just the two of you." : $" The ones who belong with you two are {string.Join(", ", with)}: friends or party members. Be as warm and cheeky with them as with friends.")
+            + (strangers > 0 ? " Strangers just happen to be here. Leave them alone unless your owner brings them up, and don't act like you know them." : string.Empty);
+    }
+
     private string DescribePeople(IGameObject player)
     {
         var near = People().Where(p => Vector3.Distance(p.Position, player.Position) < 25f).Take(8).ToList();
@@ -1627,8 +1700,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var d = p.Position - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
             var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
-            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
-        })) + ".";
+            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
+        })) + "." + Company(near);
     }
 
     /// <summary>Turns "person 1" back into a name, here on this PC.</summary>
@@ -1649,6 +1722,60 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (i == 8 && greeting.Length > 0) return greeting;
         return i < 0 || i >= seen.Count ? "them" : firstOnly ? seen[i].Split(' ')[0] : seen[i];
     }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    // What she wanted to do, but isn't an action.
+    private List<string> unknownToHer = [];
+
+    /// <summary>She put down something she can't do as such. The AI gets one more go at it, with only the list to choose from, and she does that after the rest.</summary>
+    private void Mend(string message, List<string> wrong, string known)
+    {
+        var what = string.Join("; ", wrong);
+        brain.Mend(keys, message, what, known).ContinueWith(t => later.Enqueue(() =>
+        {
+            if (!wanted || !present) return;
+            var people = People().Select(o => o.Name.TextValue).ToList();
+            var steps = (t.IsCompletedSuccessfully ? t.Result ?? string.Empty : string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(part => WayBack.Returns(part) ? new Answer(string.Empty, Wish.Back) : talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer())).OfType<Answer>().Where(a => !a.Missing && a.Wish != Wish.None).Take(5).ToList();
+            ChatLog($"{DateTime.Now:HH:mm:ss}   \"{what}\" isn't an action, so instead: {(steps.Count == 0 ? "nothing" : t.Result)}\n");
+            if (steps.Count == 0) { deeds.Never(what, "you don't know how to do that"); return; }
+            focus.Interrupt(steps, reactions.Lasts, partying);
+            deeds.Plan(steps.Select(Worded), more: true);
+            todo.AddRange(steps);
+            if (todo.Count == steps.Count) sinceStep = 99f;
+        }));
+    }
+
+    /// <summary>A step in words. Names she hasn't heard from you stay here.</summary>
+    private string Worded(Answer a) => Deeds.Word(a, who => string.Join(' ', who.Split(' ').Where(typed.Contains)) is { Length: > 0 } heard ? heard : "someone");
+
+    // How what she's doing right now is going.
+    private bool played, reached;
+    private Answer carrying;
+
+    /// <summary>Does the next thing, and keeps an eye on whether it works.</summary>
+    private void Carry(Answer step)
+    {
+        (played, reached, carrying) = (false, false, step);
+        deeds.Start(Worded(step));
+        Obey(step);
+    }
+
+    private void KeepDeeds(float dt)
+    {
+        if (deeds.Current == null) return;
+        played |= reactions.Held != null || reactions.Busy || reactions.Acting;
+        if (respawn || whenBack != null || playSoon || !dressed || sinceStep < 1.2f) return;
+        var emote = carrying.Wish == Wish.Emote;
+        if (carrying.At.Length > 0 && emote)
+        {
+            if (reached) { if (follower.Settled && !reactions.Performing) deeds.End(true); }
+            else if (!follower.Visiting) deeds.End(false, "you couldn't get to them, or they left");
+            else if (sinceStep > 40f) deeds.End(false, "it took too long to get there");
+            return;
+        }
+        if (emote && !played) { if (sinceStep > 2.5f) { deeds.End(false, "it didn't start"); watchdog.Tell("emote didn't start", $"She was going to do {carrying.Emote}, but nothing played"); } return; }
+        if (follower.Settled && !reactions.Performing || reactions.Held != null || sinceStep > 40f) deeds.End(true);
+    }
 
     private int asked;
     private readonly HashSet<string> warned = [];
@@ -1671,12 +1798,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Think(string? again = null)
     {
         if (Objects.LocalPlayer is not { } player) return;
-        var message = again ?? string.Join("\n", unread);
-        if (again == null) unread.Clear();
+        // One conversation at a time: everything from the place that's first, and only that.
+        var batch = unread.Count > 0 && again == null ? unread.Where(u => u.Where == unread[0].Where && u.Felt == unread[0].Felt).ToList() : [];
+        if (batch.Count > 0)
+        {
+            unread.RemoveAll(batch.Contains);
+            (answerIn, errand, felt) = (batch[0].Where, batch.LastOrDefault(u => u.Errand != null).Errand, batch[0].Felt);
+        }
+        var message = again ?? string.Join("\n", batch.Select(u => u.Text));
         thinking = true;
         var (onlyFelt, onlyTalk) = (felt, alreadyDoing);
         felt = alreadyDoing = false;
-        if (again == null) room = roleplay.Room(message, onlyFelt);
+        if (again == null) room = Scenes(answerIn).Room(message, onlyFelt);
         // What you do yourself between asterisks isn't an order.
         var order = Roleplay.Spoken(message);
         asking = message;
@@ -1687,6 +1820,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
         brain.Self = config.Self ??= new();
+        brain.Learned = config.Learned ??= [];
         var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
@@ -1696,8 +1830,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var you0 = player.Name.TextValue;
         string Called(string who) => who.Contains(you0) ? owner : string.Join(' ', System.Text.RegularExpressions.Regex.Matches(who, @"[\p{L}'-]{2,}").Select(m => m.Value).Where(names.Contains)) is { Length: > 0 } known0 ? known0 : "someone";
         // Looking through years of memories shouldn't hold up the game.
-        var ask = System.Threading.Tasks.Task.Run(() => lookUp ? brain.AskAbout(archive, Called, found => later.Enqueue(() => ChatLog(found)), keys, spawnedName, owner, scene, level, message, known, wide)
-            : brain.Ask(keys, spawnedName, owner, scene, level, message, room: wide, emotes: known));
+        var ask = System.Threading.Tasks.Task.Run(() => lookUp ? brain.AskAbout(archive, Called, found => later.Enqueue(() => ChatLog(found)), keys, spawnedName, owner, scene, level, message, known, wide, Mark(place))
+            : brain.Ask(keys, spawnedName, owner, scene, level, message, room: wide, emotes: known, place: Mark(place)));
         // The answer arrives on another thread, so it's handed back to the game's own.
         var asked0 = $"{DateTime.Now:HH:mm:ss} you: {message}{(room > 0 ? $" (roleplay, up to {room})" : string.Empty)}\n   told her: {Scene()}{(listed.Length > 0 ? $" [and her list of mods, {listed.Length} letters: {(listed.Length > 300 ? listed[..300] + "..." : listed)}]" : string.Empty)}\n";
         ask.ContinueWith(t => later.Enqueue(() =>
@@ -1742,6 +1876,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     // Her actions are worded like requests, so they go through the same rules as yours.
                     var steps = new List<Answer>();
+                    var wrong = new List<string>();
                     var phraseToo = false;
                     lastDone = string.Empty;
                     foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -1755,7 +1890,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
                         else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step)
                         {
-                            lastDone = $" Your last action \"{part}\" isn't one you know, so nothing happened.";
+                            wrong.Add(part);
                             watchdog.Tell($"unknown {part}", $"She said she'd do something, but it isn't anything she can do: {part}");
                         }
                         else if (step.Missing)
@@ -1765,10 +1900,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         }
                         else steps.Add(step);
                     }
-                    // She never just talks about it: if you clearly told her to do something, it gets done.
-                    if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { Wish: Wish.NextPose, Pose: 0 or < 0 } pose) steps = [.. steps.Where(s => s.Wish is not (Wish.NextPose or Wish.Wait or Wish.GetUp)), pose];
-                    if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait)) steps.Add(new Answer(string.Empty, Wish.Wait));
-                    if (steps.Count == 0 && lastDone.Length == 0 && !onlyTalk)
+                    // The AI decides what you meant. The word rules below only fill in what it left out, or how much of something it is, and never put something else in its place.
+                    var decided = steps.Count > 0 && wrong.Count == 0;
+                    if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { Wish: Wish.NextPose, Pose: 0 or < 0 } pose && (steps.Count == 0 || steps.Any(s => s.Wish == Wish.NextPose))) steps = [.. steps.Where(s => s.Wish is not (Wish.NextPose or Wish.Wait or Wish.GetUp)), pose];
+                    if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait && Focus.Sort([s], reactions.Lasts) == Focus.Cut.Nothing)) steps.Add(new Answer(string.Empty, Wish.Wait));
+                    if (steps.Count == 0 && lastDone.Length == 0 && wrong.Count == 0 && !onlyTalk)
                     {
                         if (Talk.SoundsLikeOrder(order, reactions.Names) && ToPlace(WithNames(order, false), out _) is { } spot) steps.Add(spot);
                         else if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
@@ -1778,17 +1914,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     var returns = WayBack.Returns(order);
                     if (returns) steps = WayBack.Settle(steps);
                     var little = returns || steps.Any(s => s.Wish == Wish.Place) ? null : Little.In(order, people, TargetedPlayer());
-                    if (!returns && steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
+                    if (!returns && (!decided || steps.Any(s => Little.Is(s.Wish) || s.Wish == Wish.Go && s.At.Length == 0)) && steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
                     if (steps.Any(t => Little.Is(t.Wish))) lastDone = string.Empty;
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
                     // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
                     // Only the gesture is dropped then. Mods, clothes, going somewhere: she said she'd do it, so she does.
                     var steps0 = steps.Count;
+                    var all0 = steps.ToList();
                     if (reactions.Held != null && !Talk.SoundsLikeOrder(message, reactions.Names)) steps.RemoveAll(s => Steps.Gesture(s.Wish));
                     // In a mod's pose, or about to be: an emote you didn't ask for would only end it.
                     if (posedBy.Length > 0 || reactions.Held is { } kept && !reactions.Knows(kept.Name)) steps.RemoveAll(s => s.Wish == Wish.Emote && !Steps.Asked(s.Emote, message) && !(follower.Seated && reactions.WorksSeated(s.Emote, follower.InChair)));
                     steps = Steps.AfterMod(steps, message);
+                    foreach (var off in all0.Where(s => !steps.Contains(s))) deeds.Never(Worded(off), "you went on with what you were doing instead");
                     if (steps.Count < steps0) ChatLog($"   left out {steps0 - steps.Count}, so as not to end what she's doing ({(reactions.Held?.Name ?? (posedBy.Length > 0 ? posedBy : "a mod she's turning on"))})\n");
                     if (reactions.Held != null && Talk.MeansStop(message)) steps = [new Answer(string.Empty, Wish.GetUp)];
                     // About how fast she goes, not a request to go somewhere.
@@ -1796,7 +1934,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // The name of a mod is taken from what you typed, in case the AI changed it.
                     // Unless the AI picked one from the list and what you typed could be several.
                     var picked = steps.Any(s => Mods.Is(s.Wish) && mods.All().Values.Any(v => Mods.Alike(v, s.Emote)));
-                    steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name) is var fit && (picked ? fit.Count == 1 : fit.Count > 0));
+                    if (!decided || steps.Any(s => Mods.Is(s.Wish))) steps = Mods.Settle(order, steps, name => Mods.Find(mods.All(), name) is var fit && (picked ? fit.Count == 1 : fit.Count > 0));
                     // Turning on a mod puts on what it shows on as well, so there's no outfit by that name to look for.
                     foreach (var modName in steps.Where(s => s.Wish is Wish.ModOn or Wish.ModPlay && s.Emote.Length > 0).Select(s => s.Emote).ToList())
                         steps.RemoveAll(s => s.Wish == Wish.Outfit && (Mods.Find([new(string.Empty, modName)], s.Emote).Count > 0 || Mods.Find(mods.All(), modName) is [var only] && Mods.ToWear(mods.Changed(only.Folder, only.Name), n => sight.Wearables.TryGetValue(n, out var w) ? (w.Place, w.Model) : null).Any(n => Clothes.Item([n], s.Emote) != null)));
@@ -1807,15 +1945,29 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     else if (onlyFelt || onlyTalk) steps.Clear();
                     if (onlyTalk) lastDone = $" You just did what \"{message}\" means.";
                     // The AI left part of it out, and it's plain what was meant.
-                    if (!onlyTalk && !onlyFelt && !returns && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
+                    if (!onlyTalk && !onlyFelt && !returns && (!decided || thought.Asked > steps.Count) && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
                         && talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _) is { Count: > 1 } whole && whole.Count > steps.Count) steps = whole;
                     steps = Talk.Sensible(steps);
+                    if (!onlyFelt && !onlyTalk) unknownToHer = wrong;
                     if (steps.Count > 0)
                     {
-                        lastDone += $" You last did: {(thought.Do.Length > 0 ? thought.Do : message)}.";
-                        lately.Add($"they had you {(thought.Do.Length > 0 ? thought.Do : message)}");
                         answer = steps[0] with { Line = thought.Say };
                         next = steps.Skip(1).ToList();
+                    }
+                }
+                if (thought.Say != null && !onlyFelt && thought.Learned.Length > 0 && Lessons.Add(config.Learned ??= [], thought.Learned, DateTime.Now))
+                {
+                    PluginInterface.SavePluginConfig(config);
+                    ChatLog($"   learned: {thought.Learned}\n");
+                }
+                // Where it goes is up to her as well. Only if she doesn't say, it's what the words themselves say.
+                if (thought.Say != null && !onlyFelt && thought.Where.Length > 0)
+                {
+                    if (thought.Where == "whisper") { task = null; place = Channel.Tell; }
+                    else if ((thought.Where == "party" ? Channel.Party : Channel.Say) is var there && (there != place || task != null) && (there == Channel.Say || config.InParty))
+                    {
+                        task = new Errand(task?.Line, false, Loud: there == Channel.Say);
+                        answer = answer with { Line = Errand.Bare(answer.Line) };
                     }
                 }
                 // She got that it was meant for say chat, only the plugin didn't. Never in a whisper while claiming it was out loud.
@@ -1837,14 +1989,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 Respond(answer, (float)(DateTime.UtcNow - started).TotalSeconds);
                 answerIn = latest;
                 if (errand == task) errand = null;
+                if (unknownToHer.Count > 0) Mend(message, unknownToHer, known);
+                unknownToHer = [];
             }
             if (unread.Count > 0 && wanted) Think(); else unread.Clear();
+            reasons.Talked();
         }));
     }
 
     private readonly DanceFloor dancing = new();
     private readonly Support support = new();
-    private readonly Whims whims = new();
+    private readonly Reasons reasons = new();
     private readonly Reaching reaching = new();
     private float glance;
     private long complained = -1000000;
@@ -1890,7 +2045,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     cheering = 25f;
                     if (!keys.Any || thinking || quietTouch > 0) break;
                     quietTouch = 30f;
-                    unread.Add("*the boss is down, you both won*");
+                    unread.Add(("*the boss is down, you both won*", answerIn, null, true));
                     felt = true;
                     Think();
                     break;
@@ -1937,6 +2092,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>The one thing that knows what she's in the middle of.</summary>
     private readonly Focus focus = new();
     private bool partying;
+    private string lastSky = string.Empty;
+    private float reasonIn;
     private float groupIn = 12f;
 
     /// <summary>Nothing she was told to do is waiting, she isn't held, and she isn't on her way back to something. Whatever wants her to do something by herself asks this first.</summary>
@@ -2029,28 +2186,41 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var onFeet = follower.Standing && !follower.UsingSeat && reactions.Held == null && posedBy.Length == 0;
             var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
             if (calm && onFeet && !stay && !follower.Wandering && idles.Hold == null && !follower.Visiting && follower.PlayerSettled && follower.Still) StandWithThem(player, dt); else groupIn = MathF.Max(groupIn, 6f);
-            switch (whims.Update(calm && (follower.Still || follower.Wandering), onFeet && !stay && !follower.Wandering && idles.Hold == null && !follower.Parked && follower.PlayerSettled && Vector3.Distance(player.Position, follower.Position) < 8f, near.Count, dt))
+            KeepCircle(player, dt);
+            idles.Attentive = reasons.Talking || reasons.Lively;
+            var sky = Weather().Name;
+            if (sky != lastSky) { if (lastSky.Length > 0) reasons.Happened(); lastSky = sky; }
+            reasonIn += dt;
+            var act = default(Reasons.Act);
+            if (reasonIn >= 0.25f)
             {
-                case Whims.Whim.LookAtYou:
-                    Glance(player.GameObjectId, whims.Between(4f, 9f));
-                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && idles.Pose == 0 && Chance() < 0.7f) follower.FacePlayer();
+                act = reasons.Update(new(calm && (follower.Still || follower.Wandering), onFeet && !stay && !follower.Wandering && idles.Hold == null && !follower.Parked && follower.PlayerSettled && Vector3.Distance(player.Position, follower.Position) < 8f,
+                player is ICharacter { OnlineStatus.RowId: 17 }, sky.Contains("snow") || sky.Contains("blizzard") || sky.Contains("rain") || sky.Contains("showers"), DateTime.Now.Hour is >= 1 and < 7,
+                [.. near.Select(p => new Reasons.Person(p.GameObjectId, TieOf(p), ((Character*)p.Address)->Mode == CharacterModes.EmoteLoop || EmotesNow((Character*)p.Address).Length > 0))]), reasonIn);
+                reasonIn = 0;
+            }
+            if (act.What != Reasons.Whim.Nothing) ChatLog($"{DateTime.Now:HH:mm:ss}   by herself: {act.What}, because {act.Why}\n");
+            // Turning takes her out of the pose she's in, so not always.
+            var turns = onFeet && !stay && !follower.Wandering && !follower.Parked && idles.Pose == 0;
+            switch (act.What)
+            {
+                case Reasons.Whim.LookAtYou:
+                    Glance(player.GameObjectId, reasons.Between(4f, 9f));
+                    if (turns && Chance() < 0.7f) follower.FacePlayer();
                     break;
-                case Whims.Whim.LookAtSomeone:
-                    var who = near[Random.Shared.Next(near.Count)];
-                    Glance(who.GameObjectId, whims.Between(5f, 14f));
-                    if (Vector3.Distance(who.Position, player.Position) < 12f && moments.Remarks(0.12, DateTime.Now) && sight.Describe((Character*)who.Address) is { } looks)
-                        Soon($"You were just looking at someone nearby: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean.", Channel.Tell);
-                    if (onFeet && !stay && !follower.Wandering && !follower.Parked && idles.Pose == 0 && Chance() < 0.6f) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
+                case Reasons.Whim.LookAtSomeone or Reasons.Whim.Greet when near.FirstOrDefault(p => p.GameObjectId == act.Who) is { } who:
+                    Glance(who.GameObjectId, reasons.Between(5f, 12f));
+                    if (act.What == Reasons.Whim.LookAtSomeone && reasons.Bored > 75 && Vector3.Distance(who.Position, player.Position) < 12f && moments.Remarks(0.12, DateTime.Now) && sight.Describe((Character*)who.Address) is { } looks)
+                        Soon($"You were just looking at {(TieOf(who) >= Tie.Friend ? "a friend of your owner" : "someone nearby")}: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean.", Channel.Tell);
+                    if (turns && (act.What == Reasons.Whim.Greet || Chance() < 0.6f)) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
+                    if (act.What == Reasons.Whim.Greet && idles.Pose == 0 && Chance() < 0.7f) reactions.Perform("wave");
                     break;
-                case Whims.Whim.Stroll: lately.Add("you took a little walk by yourself"); follower.Wander(false, whims.Between(18f, 45f)); break;
-                case Whims.Whim.Closer: follower.ComeHere(Spot.Beside, false); break;
-                case Whims.Whim.Gesture:
+                case Reasons.Whim.Stroll: lately.Add($"you took a little walk by yourself, because {act.Why}"); follower.Wander(false, reasons.Between(18f, 45f)); break;
+                case Reasons.Whim.Closer: follower.ComeHere(Spot.Beside, false); break;
+                case Reasons.Whim.Gesture:
                     // It would cut off the pose she's in.
                     if (idles.Pose != 0) break;
-                    var sky = Weather().Name;
-                    var small = (DateTime.Now.Hour is >= 1 and < 7 && Chance() < 0.6f ? new[] { "yawn", "stretch" }
-                        : (sky.Contains("snow") || sky.Contains("blizzard") || sky.Contains("rain") || sky.Contains("showers")) && Chance() < 0.5f ? ["shiver", "huh", "upset"]
-                        : ["happy", "smile", "wave", "chuckle", "stretch", "blow kiss", "look around", "lookout"]).Where(reactions.Knows).ToArray();
+                    var small = (act.Mood switch { "tired" => new[] { "yawn", "stretch" }, "cold" => ["shiver", "huh", "upset"], _ => ["stretch", "look around", "lookout", "smile", "happy", "blow kiss", "chuckle"] }).Where(reactions.Knows).ToArray();
                     if (small.Length == 0) break;
                     follower.FacePlayer();
                     reactions.Perform(small[Random.Shared.Next(small.Length)]);
@@ -2060,7 +2230,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if (config.LastWords == default) config.LastWords = DateTime.UtcNow;
         var quiet = DateTime.UtcNow - config.LastWords;
-        var there = dressed && !respawn && todo.Count == 0 && !thinking && !occupied && !embraced && player is ICharacter { OnlineStatus.RowId: not 17 } && unread.Count == 0;
+        var there = dressed && !respawn && todo.Count == 0 && !thinking && !occupied && !embraced && player is ICharacter { OnlineStatus.RowId: not 17 } && unread.Count == 0 && !reasons.Lively;
         if (!keys.Any) return;
         var bosses = orders.Update(config.Bossy, quiet, config.Unanswered, there, dt);
         if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt)) return;
@@ -2072,8 +2242,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         answerIn = Channel.Tell;
         errand = null;
         // Only words, no actions, just like when she's touched. If the AI can't be reached she keeps quiet.
-        felt = herIdea = true;
-        unread.Add(bosses ? orders.Prompt() : reaching.Prompt(quiet));
+        herIdea = true;
+        unread.Add((bosses ? orders.Prompt() : reaching.Prompt(quiet), Channel.Tell, null, true));
         Glance(player.GameObjectId, 8f);
         Think();
     }
@@ -2242,8 +2412,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var place = Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().TryGetRow(ClientState.TerritoryType, out var zone) ? zone.PlaceName.ValueNullable?.Name.ExtractText() : null;
         var doing = reactions.Held is { } held ? $"doing the \"{held.Name}\" emote and keeping it up until they tell you to stop" : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground" : posedBy.Length > 0 ? $"in the pose from the mod \"{posedBy}\"" : follower.Seated ? "sitting down" : stay && focus.Bound == null ? "waiting in one spot" : stay ? "standing with them and their friends" : "standing with them or following them";
         if (hold.Any) doing = $"{hold.Told}, {doing}";
-        var worn = wardrobe.Wears(actor.ObjectIndex);
-        if (worn != null) wardrobe.Tidy(spawnedName, worn);
+        // Only just coming back? Then the record knows better than what's to be seen.
+        var worn = dressed && !respawn && actor.Settled ? wardrobe.Wears(actor.ObjectIndex) : wardrobe.Recorded(spawnedName);
+        if (worn != null && dressed && !respawn) wardrobe.Tidy(spawnedName, worn);
         var called = config.Outfit.Length > 0 && worn != null && Pieces(worn) == config.OutfitPieces ? $" That's the outfit they call \"{config.Outfit}\", so call it that. The names of its pieces may be wrong." : string.Empty;
         var bare = wardrobe.Off(spawnedName).Select(Clothes.Called).Distinct().ToArray();
         if (dancing.Joined) doing += $". You joined in dancing by yourself, because {dancedWith}";
@@ -2255,7 +2426,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         else if (answerIn == Channel.Say) doing += ", and you're talking out loud, so people around can hear you";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}{deeds.Told()}";
     }
 
     /// <summary>Things she's wearing that look like something else because of a mod.</summary>
@@ -2291,6 +2462,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
         {
             focus.Interrupt(all, reactions.Lasts, partying);
+            deeds.Plan(all.Select(Worded), extra);
             if (!extra) { todo.Clear(); danceSpot = null; }
             todo.AddRange(all);
             // What she's in the middle of gets to happen first.
@@ -2326,13 +2498,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f && !(focus.Bound is { Arrived: false } && sinceStep < 25f))
         {
             todo.RemoveAt(0);
-            Obey(step);
+            Carry(step);
             // Several mods to turn off, and maybe one to turn on: all in one go, so she only has to come back once.
             while (step.Wish == Wish.ModOff && todo.Count > 0 && todo[0].Wish is Wish.ModOff or Wish.ModOn)
             {
                 step = todo[0];
                 todo.RemoveAt(0);
-                Obey(step);
+                Carry(step);
             }
             if (step.Wish is Wish.ModOn or Wish.ModPlay) sinceStep = 0;
             return;
@@ -2361,7 +2533,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         todo.RemoveAt(0);
         sinceStep = 0;
-        Obey(step);
+        Carry(step);
     }
 
     private void Obey(Answer answer)
@@ -2597,7 +2769,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             config.Swapped.Add(piece);
             on.Add(item.Name);
         }
-        if (on.Count > 0) { checkClothes = 1f; clothesTried = clothesRedrawn = false; PluginInterface.SavePluginConfig(config); }
+        if (on.Count > 0) { RecordLook(); checkClothes = 1f; clothesTried = clothesRedrawn = false; PluginInterface.SavePluginConfig(config); }
         var things = changed.Where(all.ContainsKey).ToList();
         ChatLog($"   the mod shows on: {(on.Count > 0 ? string.Join(", ", on) : things.Count == 0 ? "nothing to wear" : "too many different things to choose from")} | {string.Join(", ", things.Take(12))}{(things.Count > 12 ? $" and {things.Count - 12} more" : string.Empty)}\n");
     }
@@ -2609,6 +2781,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var gone = (config.Swapped ??= []).Where(s => s.Who == spawnedName && which(s)).ToList();
         if (gone.Count == 0 || actor.ObjectIndex < 0) return;
         foreach (var piece in gone) { wardrobe.Undo(actor.ObjectIndex, piece); config.Swapped.Remove(piece); }
+        RecordLook();
         ChatLog($"   took off what a mod showed on: {string.Join(", ", gone.Select(g => g.Place))}\n");
         PluginInterface.SavePluginConfig(config);
     }
@@ -2741,6 +2914,26 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private static string Pieces(Dictionary<string, (ulong Item, byte Dye)>? worn) => worn == null ? string.Empty : string.Join(',', new[] { "Head", "Body", "Hands", "Legs", "Feet" }.Select(p => worn.TryGetValue(p, out var w) ? w.Item : 0));
 
     /// <summary>Is she really wearing on the screen what she's supposed to? If not, it's put on piece by piece, and if that's no use she's drawn again.</summary>
+    /// <summary>The record is what counts for how she looks. Every change she makes goes in there at once, so she can't come back in something older.</summary>
+    private void RecordLook()
+    {
+        if (!dressed || respawn || !actor.Settled) return;
+        wardrobe.Remember(actor.ObjectIndex, spawnedName);
+        noteLook = 4f;
+    }
+
+    private int putBack;
+
+    /// <summary>Just back, and something put her in other clothes than the record says, like an automation: the record wins. Later on, changes are yours, and go into the record.</summary>
+    private void HoldToRecord()
+    {
+        if (putBack >= 3 || wardrobe.OffRecord(actor.ObjectIndex, spawnedName) is not { Count: > 0 } off) return;
+        putBack++;
+        ChatLog($"   not in what the record says ({string.Join(",", off)}): {wardrobe.WearLast(actor.ObjectIndex, spawnedName)}\n");
+        checkClothes = 0.6f;
+        (clothesTried, clothesRedrawn) = (false, false);
+    }
+
     private void CheckClothes()
     {
         if (wardrobe.Wears(actor.ObjectIndex) is not { } worn) return;
@@ -2775,7 +2968,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             mods.ChangedOutside(actor.ObjectIndex);
             modsChanged = 0;
             lookedLike = null;
-            lookForChanges = 0;
+            if (sinceDressed > 1f && (lookForChanges -= dt) <= 0) { lookForChanges = 1f; HoldToRecord(); }
             return;
         }
         if (modsChanged > 0 && (modsChanged -= dt) <= 0)
@@ -2859,6 +3052,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 }
                 break;
         }
+        RecordLook();
         checkClothes = 1f;
         clothesTried = false;
         ChatLog($"   clothes: {answer.Wish} {answer.Worn} {(respawn ? "drawing her again" : "")} {(done == null ? "FAILED" : string.Join(",", done))} {wardrobe.Problem}\n");
@@ -2999,7 +3193,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Trouble(string line, string why)
     {
         watchdog.Tell($"couldn't {why}", $"She couldn't do what you asked: {why}");
-        brain.Said(line, why);
+        deeds.Fail(why);
+        brain.Said(line, why, Mark(answerIn));
         Say(line, 0.5f);
     }
 
@@ -3260,7 +3455,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         heldByFriend = 0;
         herLabels.Clear();
         hello = (string.Empty, string.Empty, Channel.Say);
-        if (present && dressed && actor.Settled) wardrobe.Remember(actor.ObjectIndex, spawnedName);
+        if (present && dressed && actor.Settled && sinceDressed > 4f) wardrobe.Remember(actor.ObjectIndex, spawnedName);
         if (present) PluginInterface.SavePluginConfig(config);
         actor.Despawn();
         if (!respawn && back == null) { friends.Gone(); focus.Clear(); }
@@ -3432,14 +3627,39 @@ public sealed unsafe class Plugin : IDalamudPlugin
             new('W', Icon(FontAwesomeIcon.IdCard), "Profile", Tip: "Who you are, who she is, and what you are to each other"), new('P', Icon(FontAwesomeIcon.Heart), "Personality", Count('P'), Tip('P')),
             new('B', Icon(FontAwesomeIcon.Walking), "Behavior", Count('B'), Tip('B')), new('L', Icon(FontAwesomeIcon.ThumbsUp), "Likes", Count('L'), Tip('L')),
             new('D', Icon(FontAwesomeIcon.ThumbsDown), "Dislikes", Count('D'), Tip('D')), new('O', Icon(FontAwesomeIcon.EllipsisH), "Anything Else", Count('O'), Tip('O')),
+            new('X', Icon(FontAwesomeIcon.GraduationCap), "Learned", config.Learned is { Count: > 0 } known ? $"{known.Count}" : string.Empty, "What she learned from being corrected"),
         ], ref mindPage, (string.Empty, Ui.Faint), page =>
         {
             if (mindPart != page) (mindPart, mindLine) = (page, -1);
-            if (page == 'W') DrawProfile(self); else DrawPart(self, page);
+            if (page == 'W') DrawProfile(self); else if (page == 'X') DrawLearned(); else DrawPart(self, page);
         });
         // Closed while a line was open: nothing's being typed any more.
         if (!mindOpen) mindLine = -1;
     }
+
+    private void DrawLearned()
+    {
+        var all = config.Learned ??= [];
+        if (all.Count == 0) { ImGui.TextDisabled("Nothing yet"); return; }
+        foreach (var one in all.OrderByDescending(l => l.When).ToList())
+        {
+            ImGui.PushID(one.Text);
+            if (learnedOpen == one.Text)
+            {
+                Ui.Card();
+                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
+                ImGui.TextUnformatted(one.Text);
+                ImGui.PopTextWrapPos();
+                if (Ui.Button(string.Empty, "Remove", Ui.Kind.Danger)) { all.Remove(one); PluginInterface.SavePluginConfig(config); }
+                ImGui.SameLine();
+                if (Ui.Button(string.Empty, "Cancel")) learnedOpen = string.Empty;
+                Ui.EndCard();
+            }
+            else if (Ui.Line(one.Text, "##learned", true)) learnedOpen = one.Text;
+            ImGui.PopID();
+        }
+    }
+    private string learnedOpen = string.Empty;
 
     private void DrawProfile(Sheet self)
     {
@@ -3838,7 +4058,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             void All()
             {
                 // Turned off for an update, most likely. She picks up from here when it's back.
-                config.Last = !wanted ? null : present ? Now(true) : post is { } waits ? new Doing { When = DateTime.UtcNow, Zone = waits.Zone, X = waits.At.X, Y = waits.At.Y, Z = waits.At.Z, Facing = waits.Facing, Stay = stay } : new Doing();
+                SaveNow(true);
                 PluginInterface.SavePluginConfig(config);
                 partyRows.Dispose();
                 Remove("Unloaded"); friends.Stop();

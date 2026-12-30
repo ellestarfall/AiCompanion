@@ -130,14 +130,18 @@ public static class Recall
 /// <summary>What's happened around her in the last while, so she knows more than just this very moment.</summary>
 public sealed class Lately
 {
-    private readonly List<(DateTime When, string What)> all = [];
+    public sealed class Entry { public DateTime When { get; set; } public string What { get; set; } = string.Empty; }
+
+    private readonly List<Entry> all = [];
+    public List<Entry> All => all;
+    public void Load(List<Entry>? saved) { all.Clear(); all.AddRange(saved ?? []); }
 
     public void Add(string what, DateTime? now = null)
     {
         var when = now ?? DateTime.UtcNow;
         // The same again only moves it up.
         all.RemoveAll(a => a.What == what);
-        all.Add((when, what));
+        all.Add(new Entry { When = when, What = what });
         if (all.Count > 30) all.RemoveAt(0);
     }
 

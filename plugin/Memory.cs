@@ -9,7 +9,8 @@ namespace AiCompanion;
 /// <summary>What she keeps between play sessions: short notes, and the end of your last conversation. One small file on this PC.</summary>
 public sealed class Memory
 {
-    public sealed record Line(bool Hers, string Text, DateTime? When = null);
+    /// <param name="Place">Where it was said, if it wasn't a whisper: party or say.</param>
+    public sealed record Line(bool Hers, string Text, DateTime? When = null, string? Place = null);
     /// <summary>A few sentences about a stretch of talk, so she still knows about it when the words themselves are long gone.</summary>
     public sealed record Page(DateTime When, string Text);
     private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null);

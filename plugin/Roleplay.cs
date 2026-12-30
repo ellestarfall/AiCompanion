@@ -14,6 +14,9 @@ public sealed class Roleplay
     /// <summary>You asked for it, so it goes on until you say stop.</summary>
     public bool On { get; private set; }
 
+    /// <summary>From before a reload.</summary>
+    public void Resume() => On = true;
+
     /// <summary>What you typed without the actions, so what you do yourself isn't taken as an order.</summary>
     public static string Spoken(string message) => Regex.Replace(Action.Replace(message, " "), @"\s+", " ").Trim();
 

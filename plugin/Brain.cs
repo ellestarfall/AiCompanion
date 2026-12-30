@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace AiCompanion;
 
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
-public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "");
+public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0);
 
 /// <summary>The AI services she can use.</summary>
 public enum Service { Google, Groq, Meta }
@@ -58,8 +58,15 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     private readonly CancellationTokenSource stop = new();
 
     /// <summary>Something she said without the AI, so she remembers saying it, and why.</summary>
-    public void Said(string line, string why)
-        => memory.Add(new Memory.Line(true, new JsonObject { ["say"] = line, ["do"] = string.Empty, ["why"] = why }.ToJsonString()));
+    /// <param name="place">Where, if it wasn't a whisper: party or say.</param>
+    public void Said(string line, string why, string? place = null)
+        => memory.Add(new Memory.Line(true, new JsonObject { ["say"] = line, ["do"] = string.Empty, ["why"] = why }.ToJsonString(), Place: place));
+
+    /// <summary>What she's learned from being corrected.</summary>
+    public List<Learned> Learned { get; set; } = [];
+
+    /// <summary>A line of yours with where you said it, unless that was a whisper.</summary>
+    private static string Marked(Memory.Line l) => l.Place switch { "party" => $"[in party chat] {l.Text}", "say" => $"[out loud] {l.Text}", _ => l.Text };
 
     // "What do you want to do?" has words from orders in it, but it's a question.
     private static bool Order(string message) => Clothes.In(message, string.Empty) != null || Mods.In(message, string.Empty) != null
@@ -80,11 +87,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         => Persona.Casual(Persona.Serious(message) ? say : Persona.Shorten(Persona.Freshen(room > 0 ? say : Roleplay.Plain(say), spoken), room, Persona.Talking(message, Order(message))));
 
     /// <summary>Older lines of hers in the way she types now, or she'd copy how she used to write.</summary>
-    private static string Loose(string line)
+    private static string Loose(string line, string? place = null)
     {
         try
         {
             if (JsonNode.Parse(line) is not JsonObject said || said["say"]?.ToString() is not { Length: > 0 } say) return line;
+            if (place != null) said["where"] = place;
             said["say"] = Persona.NotForYou(Persona.Casual(say));
             return said.ToJsonString();
         }
@@ -117,8 +125,11 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         That is all you can see. Never name objects, people or obstacles around you that you haven't been told about.
         You also get notes you've kept about them from before. You have many more than you're shown: these are the ones that have to do with this moment. Use these naturally when they fit. Don't list them unless asked.
 
-        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "roleplay": false, "say": "what you type back", "do": ["actions, in order"], "remember": "one new lasting fact, or empty", "matters": 2, "forget": 0}
+        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "roleplay": false, "where": "same", "say": "what you type back", "do": ["actions, in order"], "remember": "one new lasting fact, or empty", "matters": 2, "forget": 0, "learned": ""}
         "think" is only for you, {{player}} never sees it. In under 25 words: what did they just say or ask, who is it about, and what would be a sensible thing to say back. Then "say" has to follow from it.
+        "where" is where your "say" goes. "same" is back to where they talked to you, and that's almost always right. If they want you to say something to others, it's "say" for out loud, which everyone around hears, or "party" for party chat, however they put it: "tell everyone here", "say it out loud", "not in whispers". Then "say" is exactly the line for those people and nothing else. "whisper" is only to them.
+        Whispers, party chat and talking out loud are separate conversations. Lines with [in party chat] or [out loud] in front were said there, everything else was whispered. Answer the one you're in, going by what was said there. What was whispered is only between you two: never bring it up where others read along.
+        "learned": only if they've just told you that you got them wrong, or that they meant something else. Then write down what they mean, so it never happens again: when they say "their words", they mean what you should have understood, as an action the way you'd put it in "do" if it is one. In every other case it's empty. If something you've learned before fits, go by it.
         "asked" is your list to work from, before you write anything else. Take their message apart: "get up, put your shoes on and come sit by me" is three things. Work out what words like "it", "that", "there", "the other one" or "again" stand for from what was said before, and write the real thing down instead: "turn that off" is "turn off the NAME mod". If they correct you, it's what they wanted in the first place. It's [] if they're only talking. Then "do" has something for every one of them that's an action, in the same order, and "say" answers every one that's a question. Don't add any they didn't ask for.
         You're also told what you two talked about longer ago, from your diary and from old messages, and what happened lately. That's your memory: use it when it has to do with what they say, like anyone would, and don't bring it up otherwise. If they ask about something from before and it's not in there or in the notes, say you don't remember instead of guessing.
         Keep straight who is who. In what {{player}} types, "you" and "your" mean you, {{name}}, and "I" and "my" mean {{player}}. In what you type it's the other way round. If they tell you to do something, you're the one doing it and it happens to you: told to put your clothes back on, you're the one who was undressed, not them.
@@ -129,6 +140,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         If they set a rule for later, like "when I do this, you do that" or "always call her that", keep it with "remember" and follow it from then on, exactly as they put it.
         "forget": the number of a note that {{player}} asks you to forget or that is now wrong, otherwise 0.
         "do" is a list, because they may ask for more than one thing: "get up and bow" is ["stand up", "do bow"]. Up to 5 actions, done one after another. It must be [] unless {{player}} asks you to do something, or a small gesture really fits. Only "do" makes you move: saying it does nothing. So never say you're doing something without putting it in "do", and never put in one action while talking about another.
+        You're told what you really did and what didn't work. That's the truth, even if you said something else before. Never say you did, said or wear something unless it's there. If something didn't work, say so and why.
         If they say you got it wrong or didn't move, don't just apologize: put the right action in "do" again, now.
         Allowed in "do", exactly as written:
         {{string.Join(", ", Actions)}}
@@ -164,9 +176,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         while (talk.Count > 1 && talk[0].Hers) talk.RemoveAt(0);
         static JsonObject Turn(string role, string text) => new() { ["role"] = role, ["content"] = text };
         var messages = new JsonArray(Turn("system", rules));
-        foreach (var line in talk.SkipLast(1)) messages.Add(Turn(line.Hers ? "assistant" : "user", line.Hers ? Loose(line.Text) : line.Text));
+        foreach (var line in talk.SkipLast(1)) messages.Add(Turn(line.Hers ? "assistant" : "user", line.Hers ? Loose(line.Text, line.Place) : Marked(line)));
         messages.Add(Turn("system", now));
-        messages.Add(Turn("user", talk[^1].Text));
+        messages.Add(Turn("user", Marked(talk[^1])));
         static JsonObject Kind(string type) => new() { ["type"] = type };
         var sent = new JsonObject
         {
@@ -185,9 +197,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["roleplay"] = Kind("boolean"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["matters"] = Kind("integer"), ["forget"] = Kind("integer"),
+                            ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["roleplay"] = Kind("boolean"), ["where"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["matters"] = Kind("integer"), ["forget"] = Kind("integer"), ["learned"] = Kind("string"),
                         },
-                        ["required"] = new JsonArray("think", "asked", "roleplay", "say", "do", "remember", "matters", "forget"),
+                        ["required"] = new JsonArray("think", "asked", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned"),
                         ["additionalProperties"] = false,
                     },
                 },
@@ -304,14 +316,45 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         return null;
     }
 
+    /// <summary>She put down an action that doesn't exist: which of the real ones comes closest? Empty if none does, null if the AI couldn't be reached.</summary>
+    public async Task<string?> Mend(Keys keys, string message, string wrong, string emotes)
+    {
+        var rules = $$"""
+            A character in an online game was told something, and wanted to do an action that isn't on her list. Find the action or actions on the list that do what was wanted.
+            The list: {{string.Join(", ", Actions)}}
+            Or "do " and one of these emotes: {{emotes}}. To do it at somebody, add "at" and who: "do hug at person 1".
+            Use them exactly as written. If nothing on the list really does it, "do" is [].
+            Answer only with JSON: {"think": "", "asked": [], "roleplay": false, "where": "same", "say": "ok", "do": ["actions, in order"], "remember": "", "matters": 2, "forget": 0, "learned": ""}
+            """;
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            over.CancelAfter(TimeSpan.FromSeconds(10));
+            var text = $"She was told: {message}\nShe wanted to do: {wrong}";
+            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            {
+                var ask = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1000 },
+                }.ToJsonString();
+                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, rules, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                if (result.Thought is { } thought) return thought.Do;
+            }
+        }
+        catch (OperationCanceledException) { }
+        return null;
+    }
+
     /// <summary>Looks through the kept chat first, and then answers with what's there.</summary>
-    public async Task<Thought> AskAbout(Archive archive, Func<string, string> called, Action<string> log, Keys keys, string name, string player, string scene, int bratty, string message, string emotes, int room)
+    public async Task<Thought> AskAbout(Archive archive, Func<string, string> called, Action<string> log, Keys keys, string name, string player, string scene, int bratty, string message, string emotes, int room, string? place = null)
     {
         var (words, from, to) = await Widen(keys, message, DateTime.Now).ConfigureAwait(false);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var found = archive.Find(message, called, DateTime.Now, words, from, to);
         log($"   looked through the chat in {clock.Elapsed.TotalSeconds:F1} s, also for: {string.Join(", ", words)}{(from is { } first ? $" | {first:yyyy-MM-dd} to {to:yyyy-MM-dd}" : string.Empty)}\n{found}\n");
-        return await Ask(keys, name, player, scene + found, bratty, message, emotes, room: room).ConfigureAwait(false);
+        return await Ask(keys, name, player, scene + found, bratty, message, emotes, room: room, place: place).ConfigureAwait(false);
     }
 
     /// <summary>How long that may take.</summary>
@@ -368,9 +411,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     public Task<Thought> Ask(string key, string name, string player, string scene, int bratty, string message, string emotes = "")
         => Ask(new Keys(key), name, player, scene, bratty, message, emotes);
 
-    public async Task<Thought> Ask(Keys keys, string name, string player, string scene, int bratty, string message, string emotes = "", bool retried = false, int room = 0)
+    public async Task<Thought> Ask(Keys keys, string name, string player, string scene, int bratty, string message, string emotes = "", bool retried = false, int room = 0, string? place = null)
     {
-        List<Memory.Line> said = [.. memory.Recent(Remember).Where(l => !l.Hers || !IsJunk(l.Text)), new Memory.Line(false, message)];
+        List<Memory.Line> said = [.. memory.Recent(Remember).Where(l => !l.Hers || !IsJunk(l.Text)), new Memory.Line(false, message, Place: place)];
         var spoken = Lines(said);
         // Who's there by name and what place it is count as well: seeing someone brings back what you know about them.
         var names = string.Join(' ', Regex.Matches(scene, @"person \d \(([^)]+)\)").Select(m => m.Groups[1].Value).Append(Regex.Match(scene, "^you are in ([^,]+),").Groups[1].Value));
@@ -378,14 +421,14 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
         var rules = Rules(name, player, Persona.Character(bratty), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told(name, player), Past(message, said));
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told(name, player) + Lessons.Told(Learned, message), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },
             ["contents"] = new JsonArray([.. said.Select(s => (JsonNode)new JsonObject
             {
                 ["role"] = s.Hers ? "model" : "user",
-                ["parts"] = new JsonArray(new JsonObject { ["text"] = s.Hers ? Loose(s.Text) : s.Text }),
+                ["parts"] = new JsonArray(new JsonObject { ["text"] = s.Hers ? Loose(s.Text, s.Place) : Marked(s) }),
             })]),
             ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 4000 },
         };
@@ -400,14 +443,16 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 ["think"] = Kind("STRING"),
                 ["asked"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
                 ["roleplay"] = Kind("BOOLEAN"),
+                ["where"] = Kind("STRING"),
                 ["say"] = Kind("STRING"),
                 ["do"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
                 ["remember"] = Kind("STRING"),
                 ["matters"] = Kind("INTEGER"),
                 ["forget"] = Kind("INTEGER"),
+                ["learned"] = Kind("STRING"),
             },
             ["required"] = new JsonArray("think", "asked", "roleplay", "say", "do"),
-            ["propertyOrdering"] = new JsonArray("think", "asked", "roleplay", "say", "do", "remember", "matters", "forget"),
+            ["propertyOrdering"] = new JsonArray("think", "asked", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned"),
         };
         var formed = sent.ToJsonString();
         // A little thinking helps her understand, a lot would keep you waiting.
@@ -473,7 +518,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 if (result.Blocked)
                 {
                     // Refused rather than broken. Another model would say the same, so see if it's something from earlier.
-                    if (!retried && memory.DropFailed()) return await Ask(keys, name, player, scene, bratty, message, emotes, true, room).ConfigureAwait(false);
+                    if (!retried && memory.DropFailed()) return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place).ConfigureAwait(false);
                     return new Thought(null, string.Empty, "Google's filter wouldn't take that one", Blocked: true, Detail: result.Detail);
                 }
                 if (result.Thought is not { } thought)
@@ -499,7 +544,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 // For the log: what it was before it got shortened.
                 if (full.Length > thought.Say!.Length + 3) thought = thought with { Detail = $"{thought.Detail} | before shortening: {full}" };
                 if (memory.Wipes != wipes) return thought;
-                memory.Add(new Memory.Line(false, message), new Memory.Line(true, new JsonObject { ["say"] = thought.Say, ["do"] = thought.Do }.ToJsonString()));
+                var said0 = thought.Where switch { "party" or "say" => thought.Where, "whisper" => null, _ => place };
+                memory.Add(new Memory.Line(false, message, Place: place), new Memory.Line(true, new JsonObject { ["say"] = thought.Say, ["do"] = thought.Do }.ToJsonString(), Place: said0));
                 if (thought.Forget > 0 && thought.Forget <= notes.Length) memory.Drop(notes[thought.Forget - 1]);
                 if (thought.Remember.Length > 0) memory.Note(thought.Remember, Recall.Insists(message) ? 3 : thought.Matters);
                 else if (Recall.Insists(message)) memory.Matters();
@@ -625,6 +671,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             if (IsJunk(say)) return null;
             var thought = new Thought(say, Tidy(answer?["do"] is JsonArray steps ? string.Join("; ", steps.Take(5).Select(s => s?.ToString())) : answer?["do"]?.ToString() ?? string.Empty), string.Empty,
                 Tidy(answer?["remember"]?.ToString() ?? string.Empty), int.TryParse(answer?["forget"]?.ToString(), out var forget) ? forget : 0, Matters: int.TryParse(answer?["matters"]?.ToString(), out var matters) ? matters : 2, Meant: Tidy(answer?["think"]?.ToString() ?? string.Empty) + (answer?["asked"] is JsonArray { Count: > 0 } asked ? $" | asked: {string.Join("; ", asked.Take(6).Select(a => a?.ToString()))}" : string.Empty), Scene: bool.TryParse(answer?["roleplay"]?.ToString(), out var scene) ? scene : null);
+            thought = thought with { Where = (answer?["where"]?.ToString() ?? string.Empty).Trim().ToLowerInvariant() is var w && w is "whisper" or "party" or "say" ? w : string.Empty, Learned = Tidy(answer?["learned"]?.ToString() ?? string.Empty), Asked = answer?["asked"] is JsonArray wants ? wants.Count(x => x?.ToString().Trim().Length > 0) : 0 };
             // Uncut, for when it's a list and not something she says.
             thought = thought with { All = Regex.Replace(answer?["say"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
             // Doing something without a word is an answer too.
@@ -641,7 +688,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             try { text = JsonNode.Parse(text)?["say"]?.ToString() ?? string.Empty; }
             catch (JsonException) { return true; }
         }
-        return Regex.IsMatch(text, @"[{}\[\]]|""\s*:|^\W*(think|roleplay|say|do|remember|forget|json|uniqueItems|items|type)\W*:", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(text, @"[{}\[\]]|""\s*:|^\W*(think|roleplay|where|learned|say|do|remember|forget|json|uniqueItems|items|type)\W*:", RegexOptions.IgnoreCase);
     }
 
     // One line, and no longer than a chat message can be.

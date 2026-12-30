@@ -59,7 +59,7 @@ internal static class Ui
     {
         Style();
         ImGui.SetNextWindowSize(size * Scale, ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSizeConstraints(new Vector2(480, 330) * Scale, new Vector2(1100, 1200) * Scale);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(480, 390) * Scale, new Vector2(1100, 1200) * Scale);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         var shown = ImGui.Begin(id, ref open, ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.PopStyleVar();

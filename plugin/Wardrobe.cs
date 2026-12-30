@@ -164,6 +164,32 @@ internal sealed class Wardrobe(IDalamudPluginInterface plugins, IPluginLog log, 
         catch (Exception e) { log.Debug(e, "Couldn't note what she's wearing."); }
     }
 
+    /// <summary>What's written down as her look: the same as <see cref="Wears"/>, but from the record. For while she's only just coming back.</summary>
+    public Dictionary<string, (ulong Item, byte Dye)>? Recorded(string who)
+    {
+        try
+        {
+            if (looks.FirstOrDefault(l => l.Who == who) is not { } last || JObject.Parse(last.Look)["Equipment"] is not JObject worn) return null;
+            var all = new Dictionary<string, (ulong, byte)>();
+            foreach (var place in Places.Keys)
+                if (worn[place] is { } piece && piece["ItemId"]?.Value<ulong>() is { } item) all[place] = (Nothing(item) ? 0 : item, piece["Stain"]?.Value<byte>() ?? 0);
+            if (worn["Hat"]?["Show"]?.Value<bool>() == false) all.Remove("Head");
+            return all;
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't read the record of her look."); return null; }
+    }
+
+    /// <summary>Where Glamourer has her in something else than the record says. Null if there's nothing to compare.</summary>
+    public List<string>? OffRecord(int her, string who)
+    {
+        try
+        {
+            if (looks.FirstOrDefault(l => l.Who == who) is not { } last || Look(her)?["Equipment"] is not JObject now || JObject.Parse(last.Look)["Equipment"] is not JObject then) return null;
+            return [.. Places.Keys.Where(p => new[] { "ItemId", "Stain", "Stain2" }.Any(k => now[p]?[k]?.ToString() != then[p]?[k]?.ToString()))];
+        }
+        catch (Exception e) { log.Debug(e, "Couldn't compare her look to the record."); return null; }
+    }
+
     /// <summary>Puts on what she had on last time. Only clothes: her face and body are left alone.</summary>
     /// <returns>What happened, for the log.</returns>
     public string WearLast(int her, string who) => Try(() =>

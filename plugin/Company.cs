@@ -20,6 +20,8 @@ public sealed class DanceFloor(int seed = 0)
 
     public enum Step { Nothing, Join, Stop }
 
+    public bool Refused => refused;
+
     /// <summary>You told her not to dance, or that she may again.</summary>
     public void Told(bool stop)
     {
@@ -154,42 +156,6 @@ public static class Steps
     {
         var at = steps.FindIndex(s => s.Wish is Wish.ModOn or Wish.ModPlay);
         return at < 0 ? steps : [.. steps.Where((s, i) => i <= at || s.Wish != Wish.Emote || Asked(s.Emote, message))];
-    }
-}
-
-/// <summary>Small things she does because she feels like it. Has no game code in it.</summary>
-public sealed class Whims(int seed = 0)
-{
-    private readonly Random random = seed == 0 ? new Random() : new Random(seed);
-    private float next = 40f, sinceStroll = 120f;
-    private Whim last;
-
-    public enum Whim { Nothing, LookAtYou, LookAtSomeone, Stroll, Closer, Gesture }
-
-    public float Between(float a, float b) => a + (float)random.NextDouble() * (b - a);
-
-    /// <param name="free">Nothing else going on.</param>
-    /// <param name="roams">On her feet, not told to stay put, and you've been standing around for a while.</param>
-    /// <param name="people">How many others are near enough to look at.</param>
-    public Whim Update(bool free, bool roams, int people, float dt)
-    {
-        sinceStroll += dt;
-        // What she was busy with in between shouldn't make it all come at once afterwards.
-        if (!free) { next = MathF.Max(next, 12f); return Whim.Nothing; }
-        if ((next -= dt) > 0) return Whim.Nothing;
-        next = Between(35f, 130f);
-        var could = new List<(Whim What, float Weight)> { (Whim.LookAtYou, 3f) };
-        if (people > 0) could.Add((Whim.LookAtSomeone, 3f));
-        if (roams) could.Add((Whim.Closer, 0.8f));
-        if (roams) could.Add((Whim.Gesture, 0.7f));
-        if (roams && sinceStroll > 300f) could.Add((Whim.Stroll, 2.5f));
-        // Not the same thing twice, unless there's nothing else.
-        if (could.Count > 1) could.RemoveAll(w => w.What == last);
-        var roll = (float)random.NextDouble() * could.Sum(w => w.Weight);
-        var pick = could[^1].What;
-        foreach (var (what, weight) in could) if ((roll -= weight) <= 0) { pick = what; break; }
-        if (pick == Whim.Stroll) { sinceStroll = 0; next += 60f; }
-        return last = pick;
     }
 }
 

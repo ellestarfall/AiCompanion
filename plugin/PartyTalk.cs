@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -8,10 +9,14 @@ public static class PartyTalk
 {
     /// <returns>What you said to her, without her name around it, or null if it's not for her.</returns>
     /// <param name="looking">You have her targeted.</param>
-    public static string? ForHer(string message, string name, bool looking = false)
+    /// <param name="others">The others who read it. A message that starts or ends with one of their names is for them, whoever you're looking at.</param>
+    public static string? ForHer(string message, string name, bool looking = false, IEnumerable<string>? others = null)
     {
         message = message.Trim();
         var first = Regex.Escape(name.Split(' ')[0]);
+        if (looking && !Regex.IsMatch(message, $@"\b{first}\b", RegexOptions.IgnoreCase))
+            foreach (var other in others ?? [])
+                if (other.Split(' ')[0] is { Length: > 1 } called && Regex.IsMatch(message, $@"^\W*(?:(?:hey|hi|hello|ok|okay|yo|lol|haha|yes|no|yeah|and|so) )*{Regex.Escape(called)}\b|\b{Regex.Escape(called)}\W*$", RegexOptions.IgnoreCase)) return null;
         if (message.Length == 0) return null;
         if (first.Length < 2 || !Regex.IsMatch(message, $@"\b{first}\b", RegexOptions.IgnoreCase)) return looking ? message : null;
         // "Tina, sit" and "sit tina": her name isn't part of the order.

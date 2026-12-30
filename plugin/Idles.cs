@@ -50,6 +50,9 @@ public sealed class Idles(int seed = 0)
         return number == 0 ? default : poses[number - 1];
     }
 
+    /// <summary>Something's going on, like a talk. Nobody stretches in the middle of that.</summary>
+    public bool Attentive;
+
     /// <summary>Changes pose right now.</summary>
     public void Next(bool seated)
     {
@@ -101,7 +104,7 @@ public sealed class Idles(int seed = 0)
 
         var roll = random.NextSingle();
         // A stretch or a look around is nice once in a while, not every half minute.
-        if (!seated && fidgetIn <= 0)
+        if (!seated && fidgetIn <= 0 && !Attentive)
         {
             // Out of the pose first, then a moment of just standing there.
             if (Pose != 0)
