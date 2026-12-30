@@ -60,8 +60,9 @@ internal sealed unsafe class PartyRows : IDisposable
     private bool noted;
     private readonly int[] ints = new int[AllInts];
     private readonly nint[] texts = new nint[AllStrings];
-    // The game may hold on to these a little longer, so they're never given back. It's only a few hundred bytes.
-    private readonly byte*[] ours = new byte*[Most * 2];
+    // One for each text. The game looks at where a text is to see whether it's a new one, so another text always has to be somewhere else.
+    // It may hold on to these a little longer, so they're never given back. It's only a few bytes for each name.
+    private readonly Dictionary<string, nint> ours = [];
     private bool patched, broken;
     private readonly List<int> shown = [];
     private string last = string.Empty;
@@ -129,10 +130,10 @@ internal sealed unsafe class PartyRows : IDisposable
 
                 var text = FirstString + row * MemberStrings;
                 for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = 0;
-                var empty = Text(i * 2, string.Empty);
+                var empty = Text(string.Empty);
                 for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = empty;
-                allTexts[text] = Text(i * 2, PartyNames.Slot(count + i + 1));
-                allTexts[text + 1] = Text(i * 2 + 1, PartyNames.Row(yours, who.Name));
+                allTexts[text] = Text(PartyNames.Slot(count + i + 1));
+                allTexts[text + 1] = Text(PartyNames.Row(yours, who.Name));
                 shown.Add(row);
             }
             numbers->PartyListCount = count + beside;
@@ -154,14 +155,14 @@ internal sealed unsafe class PartyRows : IDisposable
         catch (Exception e) { Fail(e); }
     }
 
-    private nint Text(int slot, string text)
+    private nint Text(string text)
     {
-        const int size = 200;
-        if (ours[slot] == null) ours[slot] = (byte*)NativeMemory.AllocZeroed(size);
-        var into = new Span<byte>(ours[slot], size);
-        into.Clear();
-        Encoding.UTF8.GetBytes(text.Length > 60 ? text[..60] : text, into[..(size - 1)]);
-        return (nint)ours[slot];
+        if (text.Length > 60) text = text[..60];
+        if (ours.TryGetValue(text, out var there)) return there;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var made = (byte*)NativeMemory.AllocZeroed((nuint)bytes.Length + 1);
+        bytes.CopyTo(new Span<byte>(made, bytes.Length));
+        return ours[text] = (nint)made;
     }
 
     private void After(AddonEvent type, AddonArgs args) => PutBack();
