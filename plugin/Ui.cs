@@ -212,6 +212,21 @@ internal static class Ui
         return pressed && enabled;
     }
 
+    /// <summary>A switch.</summary>
+    /// <returns>True when it was just clicked.</returns>
+    public static bool Toggle(string id, ref bool on)
+    {
+        var size = new Vector2(S(42), S(22));
+        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + (ImGui.GetFrameHeight() - size.Y) / 2f);
+        var pressed = ImGui.InvisibleButton(id, size);
+        if (pressed) on = !on;
+        var (from, to) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(from, to, C(on ? Accent : ImGui.IsItemHovered() ? Box * 1.35f : Box), size.Y / 2f);
+        draw.AddCircleFilled(new Vector2(on ? to.X - size.Y / 2f : from.X + size.Y / 2f, (from.Y + to.Y) / 2f), size.Y / 2f - S(3), C(on ? OnAccent : Faint));
+        return pressed;
+    }
+
     /// <summary>Only an icon, for small things in a row.</summary>
     public static bool IconButton(string icon, string id)
     {

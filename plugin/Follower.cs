@@ -298,23 +298,22 @@ public sealed class Follower(IWorld world, int seed = 0)
         return found.OrderBy(f => f.Dislike).Select(f => f.At);
     }
 
-    /// <summary>A free spot among people who are dancing: in the group, not on top of anyone. Null if she's in it already, or there's no room.</summary>
-    /// <param name="middle">The middle of the group, for her to face.</param>
-    public Vector3? SpotAmong(IReadOnlyList<Vector3> dancers, out Vector3 middle)
+    /// <summary>Where to dance with these people: a gap in their circle, in front of their line, or somewhere among them. Null if she's fine where she is, or there's no room.</summary>
+    /// <param name="look">Where to face from there.</param>
+    public Vector3? SpotAmong(IReadOnlyList<Dancer> dancers, out Vector3 look, out string why)
     {
-        middle = Position;
-        if (dancers.Count == 0) return null;
-        // Someone far off from the rest shouldn't pull the middle away from everyone.
-        var core = dancers.OrderBy(d => dancers.Sum(o => Flat(o - d).Length())).First();
-        var group = dancers.Where(d => Flat(d - core).Length() < 6f).ToList();
-        var centre = group.Aggregate(Vector3.Zero, (sum, d) => sum + d) / group.Count;
-        middle = centre;
-        var wide = group.Max(d => Flat(d - centre).Length());
-        float Room(Vector3 p) => MathF.Min(Flat(playerGround - p).Length(), Others.Select(o => Flat(o - p).Length()).Append(99f).Min());
-        if (group.Min(d => Flat(d - Position).Length()) < 2f && Flat(Position - centre).Length() < MathF.Max(wide, 1f) + 0.7f && MathF.Abs(Position.Y - centre.Y) < 1f) return null;
-        var from = Position;
-        return group.SelectMany(d => Around(d, [1.1f, 1.4f, 1.8f], centre)).Where(p => Room(p) > 0.85f)
-            .Select(p => ((float Cost, Vector3 At)?)(Flat(p - centre).Length() + Flat(p - from).Length() * 0.15f, p)).OrderBy(p => p!.Value.Cost).FirstOrDefault()?.At;
+        var spots = DanceSpot.Find(dancers, Position, out look, out var shape, out var fine);
+        var middle = look;
+        why = $"{shape}";
+        if (spots.Count == 0 || fine) { why += fine ? ", fine where she is" : string.Empty; return null; }
+        foreach (var spot in spots)
+        {
+            if (Flat(playerGround - spot).Length() < 0.85f || Others.Any(o => Flat(o - spot).Length() < 0.8f)) continue;
+            if (!world.Ground(spot with { Y = middle.Y }, out var y) || MathF.Abs(y - middle.Y) > 0.6f) continue;
+            return spot with { Y = y };
+        }
+        why += ", no room";
+        return null;
     }
 
     private bool PlanPlace(Visit v, Vector3 place)

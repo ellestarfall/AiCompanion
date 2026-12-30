@@ -1,3 +1,4 @@
+using System.Numerics;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -8,15 +9,23 @@ namespace AiCompanion;
 public sealed class DanceFloor(int seed = 0)
 {
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
-    private float seen, gone, after;
+    private float seen, gone, after, rest;
+    private bool refused;
 
     /// <summary>She's dancing because of the others, or on her way to it.</summary>
     public bool Joined { get; private set; }
 
-    /// <summary>She was told to stop, or did something else. She leaves it at that until everyone's done.</summary>
+    /// <summary>She did something else in the meantime. After a few minutes she looks again whether you're still dancing. If she was told to stop, she leaves it at that until everyone's done.</summary>
     public bool SittingOut { get; private set; }
 
     public enum Step { Nothing, Join, Stop }
+
+    /// <summary>You told her not to dance, or that she may again.</summary>
+    public void Told(bool stop)
+    {
+        refused = stop;
+        if (!stop) rest = 0;
+    }
 
     /// <summary>Are most of the people you know dancing? At least two of them. Once she's in, half of them is enough, so one taking a break doesn't end it.</summary>
     public static bool Most(int dancing, int near, bool joined) => joined ? dancing > 0 && dancing * 2 >= near : dancing >= 2 && dancing * 2 > near;
@@ -35,17 +44,23 @@ public sealed class DanceFloor(int seed = 0)
             // Between two songs, or changing to another dance, isn't the end of it.
             if ((gone += dt) < 3f) return Step.Nothing;
             var was = Joined;
-            Joined = SittingOut = false;
+            Joined = SittingOut = refused = false;
             seen = after = 0;
             return was ? Step.Stop : Step.Nothing;
         }
         gone = 0;
         if (Joined)
         {
-            if (!still) { Joined = false; SittingOut = true; }
+            if (!still) { Joined = false; SittingOut = true; rest = 120f + (float)random.NextDouble() * 120f; }
             return Step.Nothing;
         }
-        if (SittingOut) return Step.Nothing;
+        if (refused) return Step.Nothing;
+        if (SittingOut)
+        {
+            if ((rest -= dt) > 0 || !free) return Step.Nothing;
+            SittingOut = false;
+            seen = after = 0;
+        }
         // Watches for a moment first. Sooner if it's you, and later if it's only people she doesn't know.
         if (after == 0) after = 2f + (float)random.NextDouble() * 3f;
         seen += dt * (you ? 1f : friends > 0 ? 0.6f : 0.3f);
@@ -403,4 +418,115 @@ public static class WayBack
     /// <summary>"Continue dancing".</summary>
     public static bool Continues(string message) => System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:continu\w*|keep(?:\s+on)?|carry\s+on|resume|go\s+on|(?:go|get|come)\s+back\s+to)\b(?:\s+(?:with|to|on|the|your|that|same))*\s+danc", Any)
         && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:another|different|other|new)\b.{0,12}\bdanc", Any);
+}
+
+/// <summary>Someone who's dancing: where, and which way they face.</summary>
+public readonly record struct Dancer(Vector3 At, float Facing);
+
+/// <summary>Where to stand among people who are dancing. Has no game code in it.</summary>
+public static class DanceSpot
+{
+    public enum Shape { Nobody, One, Pair, Line, Circle, Crowd }
+
+    private static float Far(Vector3 a, Vector3 b) => new Vector2(a.X - b.X, a.Z - b.Z).Length();
+    private static Vector3 Way(float turn) => new(MathF.Sin(turn), 0, MathF.Cos(turn));
+
+    /// <summary>The good spots, best first, and where to look from there.</summary>
+    /// <param name="from">Where she is now.</param>
+    /// <param name="fine">She's standing well already.</param>
+    public static List<Vector3> Find(IReadOnlyList<Dancer> dancers, Vector3 from, out Vector3 look, out Shape shape, out bool fine)
+    {
+        (look, shape, fine) = (from, Shape.Nobody, false);
+        if (dancers.Count == 0) return [];
+        // Someone far off from the rest doesn't count.
+        var core = dancers.OrderBy(d => dancers.Sum(o => Far(o.At, d.At))).First().At;
+        var group = dancers.Where(d => Far(d.At, core) < 6f).ToList();
+        var middle = group.Aggregate(Vector3.Zero, (sum, d) => sum + d.At) / group.Count;
+        look = middle;
+        var nearest = group.Min(d => Far(d.At, from));
+        var level = MathF.Abs(from.Y - middle.Y) < 1f;
+        var spots = new List<Vector3>();
+        if (group.Count == 1)
+        {
+            shape = Shape.One;
+            // In front of you, where you can see each other.
+            fine = level && nearest is > 0.8f and < 2.4f && Ahead(group[0], from) > 0.2f;
+            foreach (var side in new[] { 0f, 0.5f, -0.5f, 1f, -1f, 1.6f, -1.6f }) spots.Add(group[0].At + Way(group[0].Facing + side) * 1.6f);
+            return spots;
+        }
+
+        // How long and how wide the group is.
+        float xx = 0, zz = 0, xz = 0;
+        foreach (var d in group) { var (x, z) = (d.At.X - middle.X, d.At.Z - middle.Z); xx += x * x; zz += z * z; xz += x * z; }
+        var along = Way(MathF.PI / 2f - 0.5f * MathF.Atan2(2 * xz, xx - zz));
+        var across = new Vector3(along.Z, 0, -along.X);
+        var wide = group.Max(d => MathF.Abs(Vector3.Dot(d.At - middle, across)));
+        var length = group.Max(d => MathF.Abs(Vector3.Dot(d.At - middle, along)));
+        if (group.Count == 2 || wide < MathF.Max(0.6f, length * 0.28f))
+        {
+            shape = group.Count == 2 ? Shape.Pair : Shape.Line;
+            // In front of them, going by which way most of them face. If they face each other, either side will do.
+            var ahead = group.Sum(d => Vector3.Dot(Way(d.Facing), across)) / group.Count;
+            var front = MathF.Abs(ahead) > 0.35f ? MathF.Sign(ahead) : Vector3.Dot(from - middle, across) < 0 ? -1f : 1f;
+            var side = Vector3.Dot(from - middle, across) * front;
+            fine = level && side is > 0.9f and < 2.6f && MathF.Abs(Vector3.Dot(from - middle, along)) < length + 0.6f && nearest > 0.75f;
+            foreach (var away in new[] { 1.7f, 2.1f, 1.4f })
+                foreach (var shift in new[] { 0f, 0.7f, -0.7f, 1.4f, -1.4f })
+                    if (MathF.Abs(shift) <= length + 0.5f) spots.Add(middle + across * (front * away) + along * shift);
+            // No room in front: at the end of the line, then.
+            spots.Add(middle + along * (length + 1.1f));
+            spots.Add(middle - along * (length + 1.1f));
+            return spots;
+        }
+
+        // Nobody in the middle, and everyone about as far from it: a circle. One with a piece missing pulls the average to one side, so the real middle is worked out.
+        if (Ring(group, middle) is { } ring)
+        {
+            shape = Shape.Circle;
+            look = ring.Middle;
+            var turns = group.Select(d => MathF.Atan2(d.At.X - ring.Middle.X, d.At.Z - ring.Middle.Z)).Order().ToList();
+            var gaps = turns.Select((t, i) => (Start: t, Size: i + 1 < turns.Count ? turns[i + 1] - t : turns[0] + MathF.Tau - t)).ToList();
+            fine = level && MathF.Abs(Far(from, ring.Middle) - ring.Radius) < 0.6f && nearest > 0.75f;
+            foreach (var (start, size) in gaps.OrderByDescending(g => g.Size - Far(ring.Middle + Way(g.Start + g.Size / 2f) * ring.Radius, from) * 0.02f))
+            {
+                // In the middle of the gap. If it's a big one, next to someone is good as well.
+                spots.Add(ring.Middle + Way(start + size / 2f) * ring.Radius);
+                var next = 1.3f / MathF.Max(ring.Radius, 0.8f);
+                if (size > next * 2.5f) { spots.Add(ring.Middle + Way(start + next) * ring.Radius); spots.Add(ring.Middle + Way(start + size - next) * ring.Radius); }
+            }
+            // All closed up: right behind the widest gap.
+            foreach (var (start, size) in gaps.OrderByDescending(g => g.Size)) spots.Add(ring.Middle + Way(start + size / 2f) * (ring.Radius + 0.9f));
+            return spots;
+        }
+
+        shape = Shape.Crowd;
+        var reach = group.Max(d => Far(d.At, middle));
+        fine = level && nearest is > 0.75f and < 2f && Far(from, middle) < MathF.Max(reach, 1f) + 0.7f;
+        return [.. group.SelectMany(d => new[] { 1.1f, 1.4f, 1.8f }.SelectMany(r => Enumerable.Range(0, 12).Select(i => d.At + Way(i * MathF.PI / 6f) * r))).OrderBy(p => Far(p, middle) + Far(p, from) * 0.15f)];
+    }
+
+    private static float Ahead(Dancer d, Vector3 at) => Vector3.Dot(Way(d.Facing), Vector3.Normalize(new Vector3(at.X - d.At.X, 0, at.Z - d.At.Z) + new Vector3(0, 0, 0.0001f)));
+
+    /// <summary>The circle that fits best, or null if it isn't much of one.</summary>
+    private static (Vector3 Middle, float Radius)? Ring(List<Dancer> group, Vector3 around)
+    {
+        if (group.Count < 3) return null;
+        double sx = 0, sz = 0, sxx = 0, szz = 0, sxz = 0, sr = 0, sxr = 0, szr = 0, n = group.Count;
+        foreach (var d in group)
+        {
+            double x = d.At.X - around.X, z = d.At.Z - around.Z, r = x * x + z * z;
+            sx += x; sz += z; sxx += x * x; szz += z * z; sxz += x * z; sr += r; sxr += x * r; szr += z * r;
+        }
+        double a = sxx - sx * sx / n, b = sxz - sx * sz / n, e = szz - sz * sz / n, f = (sxr - sx * sr / n) / 2, g = (szr - sz * sr / n) / 2, det = a * e - b * b;
+        if (Math.Abs(det) < 1e-4) return null;
+        var middle = around + new Vector3((float)((f * e - g * b) / det), 0, (float)((a * g - b * f) / det));
+        var far = group.Select(d => Far(d.At, middle)).ToList();
+        var radius = far.Average();
+        if (radius is < 0.9f or > 5.5f || far.Any(r => MathF.Abs(r - radius) > MathF.Max(0.45f, radius * 0.22f))) return null;
+        // Three people always fit on some circle, so it has to go around far enough, or they have to look inward.
+        var turns = group.Select(d => MathF.Atan2(d.At.X - middle.X, d.At.Z - middle.Z)).Order().ToList();
+        var gap = turns.Select((t, i) => i + 1 < turns.Count ? turns[i + 1] - t : turns[0] + MathF.Tau - t).Max();
+        var inward = group.Count(d => Ahead(d, middle) > 0.5f) * 2 > group.Count;
+        return gap < (inward ? 4.6f : 3.4f) ? (middle, radius) : null;
+    }
 }

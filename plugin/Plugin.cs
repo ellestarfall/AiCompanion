@@ -91,6 +91,8 @@ public sealed class Config : IPluginConfiguration
     public string UserKey = string.Empty;
     /// <summary>The codes of friends you added.</summary>
     public List<string> FriendCodes = [];
+    /// <summary>Nothing goes out to friends and nothing comes in, but they stay on the list.</summary>
+    public bool SyncPaused;
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
@@ -136,7 +138,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.45.0";
+    private const string Version = "0.46.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -875,6 +877,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         answerIn = inParty ? Channel.Party : config.Aloud ? Channel.Say : Channel.Tell;
         errand = null;
         asking = message;
+        // Told not to dance: no joining in by herself until everyone's done, unless she's told to after all.
+        if (System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(stop|quit|don'?t|do not|no more|enough)\b.{0,20}\bdanc", System.Text.RegularExpressions.RegexOptions.IgnoreCase) || reactions.Held is { } dances0 && reactions.IsDance(dances0.Name) && Talk.MeansStop(message)) dancing.Told(true);
+        else if (System.Text.RegularExpressions.Regex.IsMatch(message, @"\bdanc", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !message.Contains('?')) dancing.Told(false);
         if (config.LastWords != default && DateTime.UtcNow - config.LastWords > TimeSpan.FromMinutes(10)) silence = (DateTime.UtcNow - config.LastWords, DateTime.UtcNow);
         (config.LastWords, config.Unanswered) = (DateTime.UtcNow, 0);
         reaching.Again();
@@ -1888,8 +1893,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var away = fighting || player is ICharacter { OnlineStatus.RowId: 17 };
         var yours = away ? null : YourDance(you);
         var (company, moving) = (0, new List<string>());
-        var dancers = new List<Vector3>();
-        if (yours != null) dancers.Add(player.Position);
+        var dancers = new List<Dancer>();
+        if (yours != null) dancers.Add(new(player.Position, player.Rotation));
         if (!away)
             foreach (var o in Objects)
             {
@@ -1897,7 +1902,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (!pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) && !pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.PartyMember)
                     && !party.Any(m => m.Name == o.Name.TextValue)) continue;
                 company++;
-                if (reactions.DanceOf((Character*)o.Address) is { } theirs) { moving.Add(theirs); dancers.Add(o.Position); }
+                if (reactions.DanceOf((Character*)o.Address) is { } theirs) { moving.Add(theirs); dancers.Add(new(o.Position, o.Rotation)); }
             }
         if (spotFrom is { } from && (!stay && !follower.Visiting && backFacing == null || Vector3.Distance(player.Position, from) > 7f))
         {
@@ -1922,8 +1927,27 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 ChatLog($"{DateTime.Now:HH:mm:ss}   dances because {dancedWith}\n");
                 StartDancing(yours ?? moving.GroupBy(d => d).MaxBy(g => g.Count())?.Key, near, yours != null, dancers, player.Position);
                 break;
+            case DanceFloor.Step.Nothing when dancing.Joined: KeepPlace(dancers, player.Position); break;
             case DanceFloor.Step.Stop when reactions.Held is { } dance && (reactions.IsDance(dance.Name) || Mods.Alike(dance.Name, lastDance)): reactions.Release(); break;
         }
+    }
+
+    private float placeCheck = 200f;
+
+    /// <summary>Every few minutes she looks whether she still stands well with the others. If they moved on, she goes along, and goes on with the same dance.</summary>
+    private void KeepPlace(List<Dancer> dancers, Vector3 player)
+    {
+        if ((placeCheck -= 0.25f) > 0) return;
+        // Not in the middle of something. Then a little later.
+        if (dancers.Count == 0 || todo.Count > 0 || thinking || respawn || !dressed || reactions.Held is not { } now || !reactions.IsDance(now.Name) || !follower.Settled || embraced || hold.Any || heldByFriend > 0 || stay && danceWith == null) { placeCheck = 15f; return; }
+        placeCheck = 150f + Chance() * 120f;
+        if (follower.SpotAmong(dancers, out var middle, out var why) is not { } spot || Vector3.Distance(spot, follower.Position) is < 1.2f or > 15f) return;
+        ChatLog($"{DateTime.Now:HH:mm:ss}   the dancing moved, {why}: goes {Vector3.Distance(spot, follower.Position):F1} m to stay with them\n");
+        (danceSpot, danceMiddle, dancedFrom) = (spot, middle, player);
+        todo.Add(new Answer(string.Empty, Wish.Go));
+        todo.Add(new Answer(string.Empty, Wish.Emote, Emote: now.Name));
+        sinceStep = 99f;
+        dancePending = 40f;
     }
 
     /// <summary>What she does just because: looks at you or at people, takes a little walk, and writes to you when you've been quiet for long.</summary>
@@ -2086,7 +2110,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private Vector3 danceMiddle;
     private Vector3 dancedFrom;
 
-    private void StartDancing(string? yours, float near, bool you, List<Vector3> dancers, Vector3 player)
+    private void StartDancing(string? yours, float near, bool you, List<Dancer> dancers, Vector3 player)
     {
         var modded = ModdedDances();
         var (dance, mod) = dancing.Pick(yours, modded, lastDance);
@@ -2097,9 +2121,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         List<Answer> steps = [];
         // Over to the others first. If she was told to wait where she is, she dances there.
         var walks = false;
-        if (!stay)
+        if (!stay || danceWith != null)
         {
-            var spot = follower.SpotAmong(dancers, out var middle);
+            var spot = follower.SpotAmong(dancers, out var middle, out var why);
             if (spot is { } there)
             {
                 (danceSpot, danceMiddle, dancedFrom, walks) = (there, middle, player, true);
@@ -2107,7 +2131,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             else if (Vector3.Distance(middle, follower.Position) is > 0.3f and < 4f) follower.Face(MathF.Atan2(middle.X - follower.Position.X, middle.Z - follower.Position.Z));
             else if (near > 2.6f) steps.Add(new Answer(string.Empty, Wish.Go));
-            ChatLog($"   dancing with {dancers.Count}: {(walks ? $"goes {Vector3.Distance(spot!.Value, follower.Position):F1} m to join them" : "close enough already, or no room")}\n");
+            ChatLog($"   dancing with {dancers.Count}, {why}: {(walks ? $"goes {Vector3.Distance(spot!.Value, follower.Position):F1} m to join them" : "stays there")}\n");
         }
         var on = modded.FirstOrDefault(m => m.Mod == mod && m.Dance == dance).Hers;
         if (mod != null && !on && mods.All().Values.Count(n => n == mod) == 1) steps.Add(new Answer(string.Empty, Wish.ModOn, Emote: mod));
@@ -2115,6 +2139,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         todo.AddRange(steps);
         sinceStep = 99f;
         dancePending = walks ? 40f : 25f;
+        placeCheck = 150f + Chance() * 120f;
     }
 
     /// <summary>Her body, the way animation files call it, or a question mark.</summary>
@@ -3474,6 +3499,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Connects if you've added anyone, or tells the server who your friends are now.</summary>
     private void UseSync()
     {
+        if (config.SyncPaused) { friends.Stop(); return; }
         friends.Use(me, config.SyncServer ??= string.Empty, config.FriendCodes);
         if (finding || config.FriendCodes.Count == 0) return;
         finding = true;
@@ -3482,6 +3508,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (found == config.SyncServer) return;
             config.SyncServer = found;
             PluginInterface.SavePluginConfig(config);
+            if (config.SyncPaused) return;
             friends.Use(me, found, config.FriendCodes);
         }), closing.Token));
     }
@@ -3498,6 +3525,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.EndCard();
 
         Ui.Card("Friends");
+        Ui.Row("Sync");
+        var syncs = !config.SyncPaused;
+        if (Ui.Toggle("##sync", ref syncs))
+        {
+            config.SyncPaused = !syncs;
+            PluginInterface.SavePluginConfig(config);
+            later.Enqueue(UseSync);
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(syncs ? "On. Click to pause it, your friends stay on the list" : "Paused. You and your friends don't see each other's companions");
         ImGui.SetNextItemWidth(Ui.Width - 62 * Ui.Scale);
         var entered = ImGui.InputTextWithHint("##friend", "Friend's code", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.SameLine();
@@ -3629,7 +3665,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.Window("AI Companion###AiCompanionMain", new Vector2(600, 420), ref windowOpen, spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion", Version,
         [
             new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
-            new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", online > 0 ? $"{online}" : string.Empty, online > 0 ? $"{online} online" : string.Empty),
+            new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", config.SyncPaused ? "off" : online > 0 ? $"{online}" : string.Empty, config.SyncPaused ? "Paused" : online > 0 ? $"{online} online" : string.Empty),
         ], ref mainPage, (present ? "Here" : wanted ? "On her way" : "Away", present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint), page =>
         {
             switch (page)
