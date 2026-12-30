@@ -319,8 +319,16 @@ public sealed class Moments(int seed = 0)
     /// <summary>"Anna, Bob and Cleo".</summary>
     public static string Names(IReadOnlyList<string> names) => names.Count <= 1 ? string.Concat(names) : $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}";
 
-    /// <summary>For when the AI can't be reached.</summary>
-    public string Plain(string names) => new[] { $"oh hi {names} again", $"hey {names}, good to see u again", $"{names}! hii", $"omg hi {names}", $"heyy {names}, been a bit" }[random.Next(5)];
+    private static readonly string[] Hellos = ["hi {0}, nice to see you again", "hey {0}, good to see you again", "hi {0}! good to see you", "hey {0}, how have you been", "hello again {0}", "hi {0}, nice to have you here"];
+    private int lastHello = -1;
+
+    /// <summary>A plain, friendly hello to someone she's met before. Never the same one twice in a row.</summary>
+    public string Plain(string names)
+    {
+        var at = random.Next(Hellos.Length);
+        if (at == lastHello) at = (at + 1) % Hellos.Length;
+        return string.Format(Hellos[lastHello = at], names);
+    }
 }
 
 /// <summary>The way people really type: a message in two goes, or a typo and then the word again. Has no game code in it.</summary>

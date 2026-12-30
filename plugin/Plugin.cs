@@ -134,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.44.0";
+    private const string Version = "0.44.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1412,11 +1412,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moment = null;
         if (next.Where == Channel.Party && !config.InParty) return;
         if (next.Who.Length > 0 && follower.Standing && follower.Still && reactions.Held == null && posedBy.Length == 0 && !reactions.Busy && Chance() < 0.7f) reactions.Perform(Chance() < 0.75f || !reactions.Knows("greeting") ? "wave" : "greeting");
-        ChatLog($"{DateTime.Now:HH:mm:ss}   speaks up by herself: {next.Prompt}\n");
+        ChatLog($"{DateTime.Now:HH:mm:ss}   speaks up by herself: {(next.Prompt.Length > 0 ? next.Prompt : "says hi in the party")}\n");
         greeting = next.Who;
-        if (!keys.Any)
+        // A hello in the party is just that: short and plain, with nothing for the AI to make up.
+        if (!keys.Any || next.Prompt.Length == 0)
         {
             if (greeting.Length == 0) return;
+            lately.Add("you said hi to someone you know");
             answerIn = next.Where;
             Say(moments.Plain(greeting), 0.5f, true);
             return;
@@ -1439,7 +1441,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var fresh = others.Where(m => (!wasHerParty || !partyWas.Contains(m.Key)) && faces.Knows(m.Key, now).Length > 0 && moments.Greets(m.Key, now)).Take(3).ToList();
             if (fresh.Count > 0) PluginInterface.SavePluginConfig(config);
             if (fresh.Count > 0)
-                Soon($"You're in the party with {(fresh.Count == 1 ? "someone" : "some people")} you've met before: person 9. {char.ToUpper(faces.Knows(fresh[0].Key, now)[0])}{faces.Knows(fresh[0].Key, now)[1..]}. Say hi to person 9 again in party chat, like you'd greet someone you know. Write \"person 9\" for the name{(fresh.Count > 1 ? "s, it stands for all of them" : "")}.", Channel.Party, Moments.Names([.. fresh.Select(f => f.Name.Split(' ')[0])]));
+                moment = (string.Empty, Channel.Party, Moments.Names([.. fresh.Select(f => f.Name.Split(' ')[0])]), 2.5f + Chance() * 4f, 0);
         }
         wasHerParty = config.InParty;
         partyWas = [.. others.Select(m => m.Key)];
