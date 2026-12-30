@@ -257,6 +257,9 @@ public sealed class Talk(int seed = 0)
     /// <summary>
     /// What the AI put down as one action. It doesn't always spell things the way it was told, so the closest emote will do.
     /// </summary>
+    /// <summary>"Slap me", "do bow at me": meant for you, so she turns to you for it, and comes up to you if it takes that.</summary>
+    public static bool AtMe(string wording) => Regex.IsMatch(wording, @"\b(?:at|to|on|for|with|towards?|before) me\b|\b(?:slap|hug|embrace|poke|pet|comfort|soothe|kiss|high five|fist bump|dote) me\b", RegexOptions.IgnoreCase);
+
     public Answer? Action(string wording, Func<string, bool> exists, IEnumerable<string> emotes, IReadOnlyList<string> nearby, string? target)
     {
         if (Named(wording) is { } named) return named;
@@ -267,9 +270,10 @@ public sealed class Talk(int seed = 0)
         last = before;
         // For a gesture, the emote it named beats the general idea.
         var gesture = answer.Wish is Wish.Wave or Wish.Hug or Wish.Laugh or Wish.Bow or Wish.Cheer or Wish.Nod or Wish.Blush or Wish.Comfort;
+        if (answer.Wish == Wish.Emote && answer.At.Length == 0) return answer with { Near = AtMe(wording) };
         if (answer.Wish != Wish.None && !gesture || answer.Missing) return answer;
         var closest = emotes.Where(e => !OnlyWhenAsked.Contains(e) && Has(wording, $@"\b{Regex.Escape(e)}\b")).OrderByDescending(e => e.Length).FirstOrDefault();
-        return closest == null ? gesture ? answer : null : new Answer(string.Empty, Wish.Emote, Emote: closest);
+        return closest == null ? gesture ? answer : null : new Answer(string.Empty, Wish.Emote, Emote: closest, Near: AtMe(wording));
     }
 
     /// <summary>

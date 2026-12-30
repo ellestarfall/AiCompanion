@@ -12,10 +12,9 @@ public sealed class Snapshot
     public DateTime When { get; set; }
     /// <summary>Where she is and what she's doing, or null if she isn't out.</summary>
     public Doing? Doing { get; set; }
-    public Focus.Activity Main { get; set; }
-    public Focus.Activity? Paused { get; set; }
-    public Focus.Activity? Left { get; set; }
-    public Focus.Spot? Bound { get; set; }
+    /// <summary>Where she's to be, whom she's turned to and what she does, and how that was before she was sent off.</summary>
+    public Mind.Life? Wants { get; set; }
+    public Mind.Life? Earlier { get; set; }
     public List<Lately.Entry> Lately { get; set; } = [];
     public List<Deeds.Deed> Deeds { get; set; } = [];
     public string LastDance { get; set; } = string.Empty;
@@ -78,6 +77,8 @@ public sealed class Doing
     public bool Stay, Sitting, Turned;
     /// <summary>She stays because she was told to, and not only for a dance or to stand with the others.</summary>
     public bool Told;
+    /// <summary>Animations of mods that aren't emotes, by the mod's name.</summary>
+    public Dictionary<string, ushort>? Loops;
     /// <summary>The seat she's on, and which way it faces.</summary>
     public float[]? Seat;
     /// <summary>A dance or the like that she's keeping up.</summary>

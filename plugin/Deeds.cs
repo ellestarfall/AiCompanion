@@ -48,6 +48,9 @@ public sealed class Deeds
         Ended?.Invoke(d);
     }
 
+    /// <summary>It was called off. Nobody's fault, so it isn't a failure.</summary>
+    public void Drop(string why) { if (Current is { } d) (d.How, d.Why) = (How.Dropped, why); }
+
     /// <summary>Something went wrong. That's about what she's doing, or what she just did.</summary>
     public void Fail(string why, DateTime? now = null)
     {
@@ -96,8 +99,8 @@ public sealed class Deeds
             Wish.Floor when a.Near => "go to the middle of the circle", Wish.Floor => "move to a better spot to dance", Wish.Back => "go back to your spot", Wish.Follow => "follow them", Wish.Wait => "stay put", Wish.Sit => "sit down", Wish.GetUp => "stand up", Wish.Seat => "sit on a seat", Wish.Wander => "walk around on your own",
             Wish.ModOn => $"turn on the {a.Emote} mod", Wish.ModOff => $"turn off the {a.Emote} mod", Wish.ModPlay => $"play the {a.Emote} mod",
             Wish.Undress => $"take off your {Clothing(a.Worn)}", Wish.Dress => $"put your {Clothing(a.Worn)} back on", Wish.Outfit => a.Emote.Length > 0 ? $"change into {a.Emote}" : "change outfit",
-            Wish.Place => $"go {a.Worn} {a.At}".Replace("  ", " "), Wish.NextPose => "change pose", Wish.Nudge => "move a little", Wish.Turn => "turn", Wish.LookAtMe => "look at them", Wish.LookAway => "turn around", Wish.SameWay => "look the same way", Wish.Party => a.Other ? "leave the party" : "join the party",
-            Wish.Target => "target someone", Wish.Pace => a.Jog ? "run normally" : "only walk", Wish.Keep => "follow at another distance",
+            Wish.Place => $"go {a.Worn} {a.At}".Replace("  ", " "), Wish.NextPose => "change pose", Wish.Nudge when a.At.Length > 0 => $"step closer to {called(a.At)}", Wish.Nudge => "move a little", Wish.Turn => "turn", Wish.LookAtMe => "look at them", Wish.LookAway => "turn around", Wish.SameWay => "look the same way", Wish.Party => a.Other ? "leave the party" : "join the party",
+            Wish.Target when a.Other => "stop looking at them", Wish.Target => a.At.Length > 0 ? $"turn towards {called(a.At)}" : "turn towards them", Wish.Pace => a.Jog ? "run normally" : "only walk", Wish.Keep => "follow at another distance",
             _ => a.Wish.ToString().ToLowerInvariant(),
         };
     }

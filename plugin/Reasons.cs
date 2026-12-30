@@ -15,7 +15,7 @@ public sealed class Reasons(int seed = 0)
 {
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
 
-    public enum Whim { Nothing, LookAtYou, LookAtSomeone, Greet, Stroll, Closer, Gesture }
+    public enum Whim { Nothing, LookAtYou, LookAtSomeone, Greet, Stroll, Closer, Gesture, Visit, Explore, Rest, Dance }
 
     /// <param name="Doing">In the middle of an emote.</param>
     public readonly record struct Person(ulong Id, Tie Tie, bool Doing);
@@ -24,7 +24,10 @@ public sealed class Reasons(int seed = 0)
     /// <param name="Roams">On her feet, not told to stay put, and you're standing around.</param>
     /// <param name="Away">You're away from the keyboard.</param>
     /// <param name="Bad">Rain, snow or the like.</param>
-    public readonly record struct Around(bool Free, bool Roams, bool Away, bool Bad, bool Late, IReadOnlyList<Person> Near);
+    /// <param name="Ignored">For how many seconds you haven't paid her any attention: no word, no emote, not targeted.</param>
+    /// <param name="Things">There's something around worth a closer look.</param>
+    /// <param name="Seats">There's somewhere to sit.</param>
+    public readonly record struct Around(bool Free, bool Roams, bool Away, bool Bad, bool Late, IReadOnlyList<Person> Near, float Ignored = 0, bool Things = false, bool Seats = false);
 
     /// <param name="Mood">For a gesture: greet, cold, tired or bored.</param>
     public readonly record struct Act(Whim What, ulong Who, string Why, string Mood = "");
@@ -111,6 +114,15 @@ public sealed class Reasons(int seed = 0)
             Could(Whim.Closer, 600, a.Away ? 0.3f : 1f, 0, "it's quiet and you want to be closer");
             // With friends around she stays, and so she does if it's only been a minute.
             if (friends.Count(p => p.Tie >= Tie.Friend) == 0 && Bored > (a.Away ? 150 : 300)) Could(Whim.Stroll, strollAfter, a.Away ? 4f : 2f, 0, a.Away ? "they've been away for a while and you got restless" : "you were bored");
+        }
+        // Nobody's minding her, so she finds herself something to do. Not one thing right after the other.
+        if (a.Roams && a.Ignored > 120 && Bored > 90 && Since(Whim.Visit, 200) && Since(Whim.Explore, 200) && Since(Whim.Rest, 240) && Since(Whim.Dance, 300))
+        {
+            var pals = a.Near.Where(p => p.Tie >= Tie.Friend && !p.Doing).ToList();
+            if (pals.Count > 0) Could(Whim.Visit, 420, 4f, pals[random.Next(pals.Count)].Id, "they're busy, so you kept a friend of theirs company");
+            if (a.Things) Could(Whim.Explore, 360, 3f, 0, "nobody needed you, so you had a look around");
+            if (!a.Bad) Could(Whim.Rest, 900, a.Seats ? 2.5f : 1.2f, 0, "you'd been standing around for ages");
+            if (!a.Late && a.Near.Count < 12) Could(Whim.Dance, 1200, 1f, 0, "you were bored and nobody was looking");
         }
         if (could.Count == 0) return None;
         var roll = (float)random.NextDouble() * could.Sum(c => c.Weight);

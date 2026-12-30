@@ -644,6 +644,8 @@ public sealed class Follower(IWorld world, int seed = 0)
 
     /// <summary>Where she's sitting or about to, so she can pick a different one.</summary>
     public Vector3? SeatAt => seat?.At;
+    /// <summary>The seat she's on or on her way to.</summary>
+    public (Vector3 At, float Facing)? SeatGoal => seat is { } s ? (s.At, s.Facing) : null;
 
     /// <summary>Counts how often she couldn't get where she wanted, for the log.</summary>
     public int GaveUp { get; private set; }
@@ -950,6 +952,19 @@ public sealed class Follower(IWorld world, int seed = 0)
         wantRoute = true;
     }
 
+    /// <summary>She's keeping to a side of yours, as asked, until you walk off.</summary>
+    public bool Beckoned => beckoned;
+
+    /// <summary>Stops where she is for a moment. Where she belongs isn't forgotten, that's for whoever stopped her.</summary>
+    public void Halt()
+    {
+        EndVisit();
+        EndOuting();
+        if (seat is { Now: Seat.Step.Walking }) LeaveSeat();
+        shuffle = null;
+        StopParking();
+    }
+
     /// <summary>Forgets about standing anywhere special.</summary>
     public void Relax()
     {
@@ -960,6 +975,36 @@ public sealed class Follower(IWorld world, int seed = 0)
         EndOuting();
         if (seat is { Now: Seat.Step.Walking }) LeaveSeat();
         StopParking();
+    }
+
+    /// <summary>Someone she's been told to face. She keeps turned to them, even if they move, whatever else she's doing on the spot.</summary>
+    public Vector3? Toward;
+    private float? inPlace;
+
+    /// <summary>Turns without stopping what she's keeping up, the way anyone turns while dancing.</summary>
+    public void FaceInPlace(float direction) => inPlace = direction;
+
+    private void Swivel(float dt)
+    {
+        if (Toward is { } them) inPlace = Flat(them - Position).Length() < 0.15f ? null : MathF.Atan2(them.X - Position.X, them.Z - Position.Z);
+        if (inPlace is not { } direction) return;
+        var off = WrapAngle(direction - Rotation);
+        Rotation = WrapAngle(Rotation + Math.Clamp(off * 4f, -TurnSpeed, TurnSpeed) * dt);
+        // Without someone to face, that's it once she's there.
+        if (Toward == null && MathF.Abs(off) < 0.03f) inPlace = null;
+    }
+
+    private void TurnTowards(Vector3 them, float dt)
+    {
+        inPlace = null;
+        var to = Flat(them - Position);
+        var off = to.Length() < 0.15f ? 0 : WrapAngle(MathF.Atan2(to.X, to.Z) - Rotation);
+        facing = false;
+        if (!turning && MathF.Abs(off) < 0.3f || MathF.Abs(off) < 0.05f) { turning = false; turnRate = 0; return; }
+        turning = true;
+        var want = MathF.CopySign(MathF.Min(TurnSpeed, MathF.Sqrt(2f * 10f * MathF.Abs(off))), off);
+        turnRate += Math.Clamp(want - turnRate, -16f * dt, 16f * dt);
+        Rotation = WrapAngle(Rotation + turnRate * dt);
     }
 
     /// <summary>Turns to a direction and stays that way until she moves.</summary>
@@ -1155,6 +1200,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             direct = false;
             if (Frozen && visit != null) EndVisit();
             StopParking();
+            if (Frozen) Swivel(dt);
             PickAnimation(dt);
             return;
         }
@@ -1191,7 +1237,10 @@ public sealed class Follower(IWorld world, int seed = 0)
         FollowGround(dt);
         if (falling) { PickAnimation(dt); return; }
         if (Standing) KeepClear(dt);
-        if (!moving && speed < 0.1f && !falling && landing <= 0 && Standing && spinLeft <= 0 && (!visiting || visit == null && askedToFace)) LookAtPlayer(dt);
+        if (!moving && speed < 0.1f && !falling && landing <= 0 && Standing && spinLeft <= 0 && (!visiting || visit == null && askedToFace))
+        {
+            if (Toward is { } them && !askedToFace) TurnTowards(them, dt); else LookAtPlayer(dt);
+        }
         else if (visit == null) { turning = false; turnRate = 0; }
         CheckStuck(distance, dt);
         PickAnimation(dt);

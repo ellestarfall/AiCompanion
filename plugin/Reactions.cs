@@ -58,14 +58,9 @@ internal sealed unsafe class Reactions(IDataManager data)
         ["act_emot22"] = [HighFive],
     };
 
-    private readonly Random random = new();
     private readonly Dictionary<ushort, string> names = new();
     private HashSet<ushort> playing = [], before = [];
     private ushort next, lastLaugh;
-    private bool answering;
-
-    /// <summary>How many times she's answered an emote or a touch with one of her own.</summary>
-    public int Answered { get; private set; }
 
     /// <summary>An emote with no end of its own, like playing dead or dancing: how it starts, goes on and stops.</summary>
     /// <param name="Planted">Lying down and the like: she stays that way even if you walk off.</param>
@@ -79,26 +74,6 @@ internal sealed unsafe class Reactions(IDataManager data)
     private ushort leaving;
     private float wait, busy;
     private readonly Dictionary<(ushort, int), ushort> seated = new();
-
-    /// <summary>Asked before a reaction cuts in on something: a dance, or being on her way somewhere. She goes back to that afterwards, so whoever answers yes sees to it.</summary>
-    public Func<Focus.Layer, bool>? Breaks;
-
-    /// <summary>Can she react right now? A dance is no reason to ignore somebody, but playing dead or sleeping is.</summary>
-    /// <param name="still">She's standing still. If not, she may be on her way to something that can wait.</param>
-    private bool Reacts(Focus.Layer by, bool still = true)
-    {
-        if (Held is { Planted: true }) return false;
-        // Walking along with you isn't something to stop for, a dance or an errand is.
-        if (Held == null && still && !Busy) return true;
-        if (Breaks?.Invoke(by) != true) return false;
-        var outro = Held?.Outro ?? 0;
-        Held = null;
-        leaving = outro;
-        next = 0;
-        // Stands still for it, instead of walking off in between.
-        Committed = true;
-        return true;
-    }
 
     /// <summary>True while she's in the middle of an emote.</summary>
     public bool Busy => busy > 0 || next != 0 || Acting;
@@ -120,34 +95,29 @@ internal sealed unsafe class Reactions(IDataManager data)
         wait = busy = 0;
     }
 
-    /// <summary>Returns an animation to play right now, or zero.</summary>
-    public ushort Update(Character* player, Vector3 at, bool targeted, bool targetsOther, Follower her, float dt, out bool beckoned)
+    /// <summary>What you've just begun doing at her: an emote she has an answer to, or zero.</summary>
+    /// <param name="targeted">She's your target, so it's meant for her.</param>
+    /// <param name="beckoned">You called her over. That works from across the room, as long as it isn't meant for someone else.</param>
+    public ushort Notice(Character* player, float distance, bool targeted, bool targetsOther, out bool beckoned)
     {
-        busy = MathF.Max(0, busy - dt);
-        if (!Busy) Committed = false;
         beckoned = false;
         (before, playing) = (playing, before);
         playing.Clear();
-        var toHer = her.Position - at;
-        toHer.Y = 0;
-        var distance = toHer.Length();
-        // Only what you do while she's your target is meant for her.
-        var aimed = targeted && distance < 7f;
-
+        ushort found = 0;
         foreach (var id in player->Timeline.TimelineSequencer.TimelineIds)
         {
-            if (id == 0 || !playing.Add(id)) continue;
-            var name = Name(id);
-            // Beckoning works from across the room, as long as it isn't meant for someone else.
-            if (name == "comeon" && !before.Contains(id) && (targeted || !targetsOther)) beckoned = true;
-            if (before.Contains(id) || !aimed || !Answers.TryGetValue(name, out var options) || !Reacts(Focus.Layer.You, her.Still)) continue;
-            next = options[random.Next(options.Length)];
-            answering = true;
-            patience = 2f;
-            wait = 0.7f + random.NextSingle() * 0.9f;
-            if (her.Standing) her.FacePlayer();
+            if (id == 0 || !playing.Add(id) || before.Contains(id)) continue;
+            if (Name(id) == "comeon" && (targeted || !targetsOther)) beckoned = true;
+            if (targeted && distance < 7f && Answerable(id)) found = id;
         }
+        return found;
+    }
 
+    /// <summary>Returns an animation to play right now, or zero.</summary>
+    public ushort Update(Follower her, float dt)
+    {
+        busy = MathF.Max(0, busy - dt);
+        if (!Busy) Committed = false;
         Dance = 0;
         Outro = leaving;
         leaving = 0;
@@ -158,8 +128,8 @@ internal sealed unsafe class Reactions(IDataManager data)
             else if ((patience -= dt) <= 0) Held = null;
         }
 
-        if (next == 0) { answering = false; return 0; }
-        // Something she was told to do waits until she's stopped walking. A reaction just doesn't happen.
+        if (next == 0) return 0;
+        // Waits until she's stopped walking.
         if (!her.Still || !her.Standing && !her.Seated)
         {
             if ((patience -= dt) <= 0) next = 0;
@@ -170,7 +140,6 @@ internal sealed unsafe class Reactions(IDataManager data)
         var play = her.Seated ? SeatedVersion(next, her.InChair ? 3 : 2) : next;
         next = 0;
         if (play == 0) return 0;
-        if (answering) { answering = false; Answered++; }
         Committed = true; // Finishes it before she follows you again.
         busy = 0.6f; // After that, Acting says when it's over.
         return play;
@@ -336,49 +305,35 @@ internal sealed unsafe class Reactions(IDataManager data)
         return found;
     }
 
-    /// <summary>A friend did an emote at her: the same answer you'd get.</summary>
-    /// <returns>Whether she reacts to it.</returns>
-    public bool Answer(ushort id, bool still = true)
+    /// <summary>Her answers to an emote somebody does at her.</summary>
+    public string[] AnswersTo(ushort id) => id != 0 && Answers.TryGetValue(Name(id), out var options) ? [.. options.Distinct().Select(o => $"#{o}")] : [];
+
+    /// <summary>It's a hug, and that wants to be returned up close.</summary>
+    public bool IsHug(ushort id) => Name(id) is "hug" or "wedding_hug";
+
+    /// <summary>An animation by its number, once, the way she is now.</summary>
+    /// <returns>Whether there's a version of it for sitting, if she sits.</returns>
+    public bool Once(ushort id, bool sitting, bool chair)
     {
-        if (!Answers.TryGetValue(Name(id), out var options) || !Reacts(Focus.Layer.Social, still)) return false;
-        next = options[random.Next(options.Length)];
-            answering = true;
-        patience = 2f;
-        wait = 0.6f + random.NextSingle() * 0.8f;
+        if (sitting && SeatedVersion(id, chair ? 3 : 2) == 0) return false;
+        next = id;
+        Committed = true;
+        patience = 4f;
+        wait = busy = 0;
         return true;
     }
 
-    /// <summary>Reacts to being touched, unless she's busy with something.</summary>
-    public void Feel(Touch what)
+    /// <summary>How she takes being touched.</summary>
+    public static string[] AnswersTo(Touch what) => [.. (what switch
     {
-        ushort[] options = what switch
-        {
-            Touch.Slap => [Shocked, Upset, Huh],
-            Touch.Ears or Touch.Poke => [Chuckle, Blush, Huh],
-            Touch.Tail or Touch.Hair => [Shocked, Huh, Upset],
-            Touch.Hug => [Hug],
-            Touch.Kiss => [Blush, Happy],
-            _ => [],
-        };
-        if (options.Length == 0 || !Reacts(Focus.Layer.Social)) return;
-        next = options[random.Next(options.Length)];
-            answering = true;
-        patience = 2f;
-        wait = 0.1f;
-    }
+        Touch.Slap => new[] { Shocked, Upset, Huh },
+        Touch.Ears or Touch.Poke => [Chuckle, Blush, Huh],
+        Touch.Tail or Touch.Hair => [Shocked, Huh, Upset],
+        Touch.Hug => [Hug],
+        Touch.Kiss => [Blush, Happy],
+        _ => [],
+    }).Select(o => $"#{o}")];
 
-    /// <summary>Has her do something for a request.</summary>
-    public void Play(Wish wish)
-    {
-        next = wish switch
-        {
-            Wish.Wave => Wave, Wish.Hug => Hug, Wish.Laugh => Chuckle, Wish.Bow => Bow, Wish.Cheer => Cheer, Wish.Nod => Yes,
-            Wish.Blush => Blush, Wish.Comfort => Comfort, _ => (ushort)0,
-        };
-        Committed = next != 0;
-        patience = 8f;
-        wait = busy = 0;
-    }
 
     /// <summary>The game has separate versions of emotes for sitting on the ground and on chairs. Zero if this one doesn't.</summary>
     private ushort SeatedVersion(ushort standing, int kind)

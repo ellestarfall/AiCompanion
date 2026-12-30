@@ -69,6 +69,14 @@ public static class Little
         if (Has(m, @"\bfollow (me )?(from )?(a )?((bit|little|lot|much) )?(further|farther|far)( (away|back|behind))?\b|\bfollow (me )?(from|at) a distance\b")) return new Answer(string.Empty, Wish.Keep, For: 3.2f);
         if (Has(m, @"\bfollow (me )?(normally|like (normal|usual|before))\b")) return new Answer(string.Empty, Wish.Keep);
 
+        // Closer to somebody else. Without this it would be closer to you.
+        if (Regex.Match(m, @"\b(?:closer|nearer|near|close|up)\b (?:up )?(?:to|towards?) (?:my )?(?<whom>.+)$|\b(?:step|scoot|move|inch|nudge)\b.{0,20}\btowards? (?:my )?(?<whom>.+)$", RegexOptions.IgnoreCase) is { Success: true } nearer && Has(m, @"\b(step|scoot|move|inch|nudge|get|go|come|closer|nearer|dance|stand|walk)\b"))
+        {
+            var whom = nearer.Groups["whom"].Value;
+            if (nearby.SelectMany(n => n.Split(' ').Append(n).Select(c => (Name: n, Called: c))).Where(c => c.Called.Length > 1).OrderByDescending(c => c.Called.Length).FirstOrDefault(c => Has(whom, $@"^{Regex.Escape(c.Called)}\b")).Name is { } them)
+                return new Answer(string.Empty, Wish.Nudge, Spot.Closer, At: them, For: Far(m, 0.5f));
+        }
+
         // Turning on the spot. By default a quarter of a circle.
         if (Regex.Match(m, @"\b(turn|rotate|face|pivot)\b.*\b(?<side>left|right)\b", RegexOptions.IgnoreCase) is { Success: true } turn)
         {

@@ -64,7 +64,9 @@ public sealed class Checks(Action<string, string> tell)
         public Func<string> What = null!;
         public Func<bool> Met = null!;
         public Func<bool> Off = null!;
-        public float Left;
+        public float Left, Within;
+        /// <summary>Does it over, once.</summary>
+        public Action? Again;
     }
 
     private readonly List<Hope> open = [];
@@ -77,11 +79,12 @@ public sealed class Checks(Action<string, string> tell)
 
     /// <summary>From now on this should happen, or something's wrong.</summary>
     /// <param name="off">It doesn't have to happen after all, like when you've told her something else.</param>
-    public void Expect(Area area, string kind, Func<string> what, float within, Func<bool> met, Func<bool> off)
+    /// <param name="again">Before it counts as wrong she gets another go at it.</param>
+    public void Expect(Area area, string kind, Func<string> what, float within, Func<bool> met, Func<bool> off, Action? again = null)
     {
         open.RemoveAll(h => h.Kind == kind);
         if (open.Count > 30) open.RemoveAt(0);
-        open.Add(new Hope { Area = area, Kind = kind, What = what, Met = met, Off = off, Left = within });
+        open.Add(new Hope { Area = area, Kind = kind, What = what, Met = met, Off = off, Left = within, Within = within, Again = again });
     }
 
     public void Fine(Area area) => counts[area] = counts.GetValueOrDefault(area) is var c ? (c.Fine + 1, c.Bad) : default;
@@ -112,7 +115,9 @@ public sealed class Checks(Action<string, string> tell)
         {
             if (h.Met()) { open.Remove(h); Fine(h.Area); }
             else if (h.Off()) open.Remove(h);
-            else if ((h.Left -= dt) <= 0) { open.Remove(h); Bad(h.Area, h.Kind, h.What()); }
+            else if ((h.Left -= dt) > 0) { }
+            else if (h.Again is { } again) { (h.Again, h.Left) = (null, h.Within); again(); }
+            else { open.Remove(h); Bad(h.Area, h.Kind, h.What()); }
         }
 
         var (away, count, due) = (f.Away, f.Steps, f.RuleDue);

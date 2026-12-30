@@ -335,7 +335,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     }
 
     /// <summary>A friend touched your companion with Slappy and Grabby.</summary>
-    public Action<Touch, bool>? OnTouch;
+    public Action<Touch, bool, IGameObject?>? OnTouch;
 
     /// <summary>A friend's companion said something in the party you're both in.</summary>
     public Action<string, string>? OnSay;
@@ -373,7 +373,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     public string? Whose(nint address) => address == 0 ? null : friends.Values.FirstOrDefault(f => f.Placed && f.Actor.Address == address)?.State.Id;
 
     /// <summary>Tells a friend that you touched theirs, so she can react.</summary>
-    public void Touched(string friend, Touch what, bool over) => sync?.Send(new SyncMessage(Id: id, To: friend, Touch: (int)what, Over: over));
+    public void Touched(string friend, Touch what, bool over) => sync?.Send(new SyncMessage(Id: id, To: friend, Touch: (int)what, Over: over, Who: me));
 
     /// <summary>The right-click menu is opening for one of friends' companions.</summary>
     public bool MenuFor(string name)
@@ -471,7 +471,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         }
         else if (m.Touch is { } touch)
         {
-            if (m.To == id && Enum.IsDefined((Touch)touch)) OnTouch?.Invoke((Touch)touch, m.Over);
+            if (m.To == id && Enum.IsDefined((Touch)touch)) OnTouch?.Invoke((Touch)touch, m.Over, m.Id is { } hand ? Find(hand, m.Who) : null);
         }
         else if (m.Id is { } who)
         {
