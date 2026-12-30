@@ -98,6 +98,8 @@ public sealed class Demand
     public float Age { get; set; }
     public float Held { get; set; }
     public int Breaks { get; set; }
+    /// <summary>It was like that before she said it, so there was nothing to obey.</summary>
+    public bool Already { get; set; }
     public bool Reminded { get; set; }
     public string Why { get; set; } = string.Empty;
     public DateTime When { get; set; }
@@ -111,7 +113,7 @@ public sealed class Demand
 /// <summary>Her orders to you: what she asked for, whether you're doing it, and when she should say something about it. Has no game code in it.</summary>
 public sealed class Demands
 {
-    public enum News { None, Good, Did, Free, Late, Broke, Maybe, Gave }
+    public enum News { None, Already, Good, Did, Free, Late, Broke, Maybe, Gave }
 
     public Demand? Open { get; private set; }
     public List<Demand> Past { get; private set; } = [];
@@ -289,6 +291,7 @@ public sealed class Demands
     {
         if (Open is { } last) End(last, Demand.How.Off, "you wanted something else instead");
         (d.Wore, d.Was, d.Said, d.When) = (new(now.Wears), Sign(now), now.Said, when);
+        d.Already = d.Hold <= 0 && d.Needs.All(n => Check(n, d, before ?? now).Ok == true);
         (Open, maybe, odd, off) = (d, before != null ? Sign(before) : d.Was, 0, 0);
         Log?.Invoke($"wants: {d.Words}{(d.Until ? ", until she says so" : d.Hold > 0 ? $", for {d.Hold:F0} s" : string.Empty)}, within {d.Within:F0} s | {string.Join("; ", d.Needs.Select(n => Check(n, d, now)).Select(c => $"{(c.Ok == null ? "can't tell" : c.Ok == true ? "yes" : "no")}, {c.Sees}"))}");
     }
@@ -340,7 +343,7 @@ public sealed class Demands
         if (d.Hold <= 0)
         {
             // Where you are and which way you look has to be so when you do it. What you did, said or put on stays done.
-            if (all.All(x => x.Ok == true || x.N.Seen && x.N.Is is Need.What.Do or Need.What.Say or Need.What.Go or Need.What.Look)) { End(d, Demand.How.Done, string.Empty); return News.Did; }
+            if (all.All(x => x.Ok == true || x.N.Seen && x.N.Is is Need.What.Do or Need.What.Say or Need.What.Go or Need.What.Look)) { End(d, Demand.How.Done, string.Empty); return d.Already ? News.Already : News.Did; }
         }
         else if (d.Now == Demand.How.Open)
         {
@@ -408,6 +411,7 @@ public sealed class Demands
         if (d == null) return string.Empty;
         var what = news switch
         {
+            News.Already => $"You told them: {d.Words}. Then you noticed that it was like that already, before you said it, so there was nothing to obey. Own up to it with a little joke, and don't praise them",
             News.Did => $"You told them: {d.Words}. You look, and they've just done it. Say what you think of that: pleased, smug or grudgingly impressed, whatever suits you",
             // Silence would look like she hadn't noticed.
             News.Good => $"You told them: {d.Words}. You look, and they're doing it now. Let them know you see it, pleased, smug or hard to impress, and that they're to stay like that {(d.Until ? "until you say so" : "for a while")}",

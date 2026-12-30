@@ -40,7 +40,7 @@ public sealed class Config : IPluginConfiguration
     public int Unanswered;
     /// <summary>Who she is, as you wrote it down.</summary>
     public Sheet Self = new();
-    /// <summary>How often she gives you orders on her own, see Orders.Names.</summary>
+    /// <summary>Only read once, for who had her before there were two sliders.</summary>
     public int Bossy;
     /// <summary>Whom she has greeted, and when.</summary>
     public Dictionary<string, DateTime>? Greeted;
@@ -75,8 +75,8 @@ public sealed class Config : IPluginConfiguration
     public string MuseKey = string.Empty;
     /// <summary>The most Muse may cost in a month, in dollars.</summary>
     public float MuseLimit = 10f;
-    /// <summary>Her attitude, from 0 (submissive) to 100 (bratty).</summary>
-    public int Bratty = 50;
+    /// <summary>How she talks, from 0 (sweet) to 100 (bratty), and which of you leads, from 0 (submissive) to 100 (dominant).</summary>
+    public int Bratty = 50, Lead = 45;
     /// <summary>How grown-up she talks, from 0 (clean) to 3.</summary>
     public int Open = Manners.Usual;
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
@@ -122,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.63.5";
+    private const string Version = "0.64.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -236,7 +236,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Some of what she had put there was about you and not her. What you wrote or changed stays.
             config.Self?.Redo();
         }
-        config.Version = 7;
+        freePose = saved is { Version: < 8 };
+        // One slider had both in it, and how often she gives orders was set by itself.
+        if (saved is { Version: < 8 })
+        {
+            var was = Math.Clamp(config.Bratty, 0, 100);
+            config.Lead = was < 15 ? 10 : config.Bossy switch { <= 0 => 45, 1 => 56, 2 => 72, _ => 92 };
+            config.Bratty = was < 38 ? was * 14 / 38 : was;
+        }
+        config.Version = 8;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -456,7 +464,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         When = DateTime.UtcNow, Zone = ClientState.TerritoryType, X = follower.Position.X, Y = follower.Position.Y, Z = follower.Position.Z, Facing = follower.Rotation, Stay = mind.Stays, Told = mind.ToldToStay,
         Sitting = follower.Seated && !follower.InChair, Turned = follower.Parked, Seat = follower.OnSeatNow is { } seat ? [seat.At.X, seat.At.Y, seat.At.Z, seat.Facing] : null,
-        Posed = posedBy, Loops = new(loops), Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Through = GameWorld.Learned,
+        Posed = posedBy, HeldBy = heldBy, Loops = new(loops), Holds = idles.Hold != null, HoldsSeated = idles.Hold?.Seated ?? false, HoldsNumber = idles.Hold?.Number ?? 0, Through = GameWorld.Learned,
     };
 
     private void Tick(float dt)
@@ -539,9 +547,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 }
                 follower.Reset(same.At, same.Facing, player.Position);
                 follower.Resume(same.Seat is { Length: 4 } seat ? (new Vector3(seat[0], seat[1], seat[2]), seat[3]) : null, same.Sitting, false);
-                if (same.Holds) idles.Hold = (same.HoldsSeated, same.HoldsNumber);
+                // One got left over from a mod that's long off again.
+                if (same.Holds && (same.HoldsSeated || !freePose || StandsBy().Count > 0)) idles.Hold = (same.HoldsSeated, same.HoldsNumber);
                 foreach (var (loopName, loop) in same.Loops ?? []) loops[loopName] = loop;
                 posedBy = same.Posed ?? string.Empty;
+                heldBy = same.HeldBy ?? string.Empty;
                 mind.Again();
             }
             // Told to stay somewhere, and it's still the same place: she never left.
@@ -661,6 +671,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         OnHerOwn(player, dt);
         Part("her own ideas");
         WatchOrders(player, dt);
+        // However the mod went off, by her, by you or in Penumbra.
+        if ((checkPose -= dt) <= 0) { checkPose = 5f; if (heldBy.Length > 0 && !playSoon && !respawn && !mods.TurnedOn(spawnedName).Any(m => Mods.Alike(m.Name, heldBy)) && !mods.Listing(actor.ObjectIndex).Any(m => m.On && Mods.Alike(m.Name, heldBy))) LetGoOfPose(); }
         Part("looking after her orders");
         if ((saveNow -= dt) <= 0) { saveNow = 10f; SaveNow(); }
         var emote = reactions.Update(follower, dt);
@@ -1158,6 +1170,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lately.Clear();
         deeds.Clear();
         demands.Load(null, null);
+        if (posedBy.Length == 0 && idles.Hold is { Seated: false }) idles.Hold = null;
         config.Meanings?.Clear();
         demands.Meanings = config.Meanings ??= [];
         config.Learned?.Clear();
@@ -1685,7 +1698,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var all = Objects.Count(o => o.ObjectKind == ObjectKind.Pc && o.ObjectIndex < 200) - 1;
         text.Append(all <= 0 ? " Nobody else is around at all." : all < 8 ? $" It's quiet here, with {all} other player{(all == 1 ? "" : "s")} around." : all < 30 ? $" About {all} other players are around." : $" It's crowded, {all} players or more.");
         var npcs = Objects.Where(o => o.ObjectKind == ObjectKind.EventNpc && Vector3.Distance(o.Position, player.Position) < 12f && o.Name.TextValue.Length > 0).OrderBy(o => Vector3.Distance(o.Position, player.Position)).Select(o => o.Name.TextValue).Distinct().Take(5).ToArray();
-        if (npcs.Length > 0) text.Append($" People who live here, close by: {string.Join(", ", npcs)}.");
+        if (npcs.Length > 0) text.Append($" Locals close by, who work here and aren't players: {string.Join(", ", npcs)}. None of the players below has one of these names.");
         if (player is ICharacter me)
         {
             text.Append($" They're a level {me.Level} {JobName((int)me.ClassJob.RowId).ToLowerInvariant()}, and right now they're {WhatDoing(me)}.");
@@ -1805,7 +1818,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var d = p.Position - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
             var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
-            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you, {HerSide(p.Position)}" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
+            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(p.GameObjectId == remarked.Who && Environment.TickCount64 - remarked.At < 900000 ? ", the one you just made a remark about," : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you, {HerSide(p.Position)}" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
         })) + "." + Company(near);
     }
 
@@ -1870,6 +1883,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (Low() is not { } low) return;
         // The next thing she's told may be just that.
         if (deeds.All.Any(d => d.How == Deeds.How.Waiting && d.What.Contains("mod", StringComparison.Ordinal))) return;
+        idles.Hold = null;
         var by = StandsBy();
         ChatLog($"   still down ({low:F2} upright), by {(by.Count == 0 ? "no mod she turned on" : string.Join(", ", by.Select(m => m.Name)))}\n");
         if (by.Count == 0) { deeds.Fail("a mod that's on for you keeps you down low, and it isn't one you turned on yourself"); return; }
@@ -1884,9 +1898,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Only moving about while she dances on keeps what belongs to the dance.
         if ((step.Wish is Wish.GetUp or Wish.Follow or Wish.Wander || step.Wish is Wish.Go or Wish.Place && step.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget) && !(mind.Dancing && mind.Partying))) UndoMod(s => s.Prop);
         if (step.Wish == Wish.GetUp && mind.Applying == Focus.Layer.Order) soon.Add((follower.Standing && Low() != null ? 0.1f : 2.5f, ReallyUp));
-        if (step.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place or Wish.Floor || step is { Wish: Wish.Emote, At.Length: 0 } && reactions.Lasts(step.Emote)) posedBy = string.Empty;
+        if (step.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place or Wish.Floor || step is { Wish: Wish.Emote, At.Length: 0 } && reactions.Lasts(step.Emote))
+            posedBy = string.Empty;
         // Kneeling lasts until she's asked for something else to do with her legs.
         if (step.Kneel) idles.Hold = (true, KneelPose);
+        // "Get up" is up and about, whatever pose she was in.
+        else if (step.Wish == Wish.GetUp && (heldBy.Length > 0 || Low() != null)) { idles.Hold = null; heldBy = string.Empty; }
         else if (step.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.Floor && idles.Hold is not { Seated: false }) idles.Hold = null;
         // Your word, written down apart from what she makes of it, so the two can be compared.
         if (mind.Applying == Focus.Layer.Order || mind.Applying == Focus.Layer.Rule && step.Wish == Wish.Wait)
@@ -1949,6 +1966,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
         brain.Self = config.Self ??= new();
+        brain.Lead = config.Lead;
         brain.Learned = config.Learned ??= [];
         brain.Attitude = config.Attitude ??= string.Empty;
         var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
@@ -2260,7 +2278,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             var onFeet = follower.Standing && !follower.UsingSeat && mind.Wants.Doing == null && posedBy.Length == 0;
             var near = People().Where(p => Vector3.Distance(p.Position, follower.Position) < 12f).ToList();
-            unminded = reasons.Talking || Targets.Target?.Address == actor.Address || thinking ? 0 : unminded + dt;
+            // Clicking on her is attention. Leaving her targeted for half an hour isn't.
+            targetedFor = Targets.Target?.Address == actor.Address ? targetedFor + dt : 0;
+            unminded = reasons.Talking || targetedFor is > 0 and < 120 || thinking ? 0 : unminded + dt;
             if (mind.OnHerOwn && unminded == 0) mind.Attend();
             if (calm && onFeet && !mind.Stays && !follower.Wandering && idles.Hold == null && follower.PlayerSettled && follower.Still) StandWithThem(player, dt); else groupIn = MathF.Max(groupIn, 6f);
             KeepCircle(player, dt);
@@ -2277,6 +2297,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 unminded, Curious(player) != null, false), reasonIn);
                 reasonIn = 0;
             }
+            // Nothing but looking around for a long time, with nobody needing her: then something holds her back, and it's written down what.
+            dull = act.What is not (Reasons.Whim.Nothing or Reasons.Whim.LookAtYou or Reasons.Whim.LookAtSomeone or Reasons.Whim.Greet) || unminded == 0 || mind.ToldToStay || occupied || mind.Wants.Doing != null || mind.OnHerOwn ? 0 : dull + dt;
+            if (dull > 1200)
+            {
+                dull = 0;
+                checks.Bad(Checks.Area.Moments, "no life of her own", $"Nobody has needed her for 20 minutes, and she only looked around. Free: {mind.Free}, on her feet: {onFeet}, pose held: {idles.Hold}, by a mod: {posedBy}, you're settled: {follower.PlayerSettled}, busy: {reactions.Busy}, turned: {mind.Wants.Turn != null}");
+            }
             if (act.What != Reasons.Whim.Nothing) ChatLog($"{DateTime.Now:HH:mm:ss}   by herself: {act.What}, because {act.Why}\n");
             // Turning takes her out of the pose she's in, so not always.
             var turns = onFeet && !mind.ToldToStay && !follower.Wandering && idles.Pose == 0;
@@ -2289,7 +2316,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 case Reasons.Whim.LookAtYou: Eye(player.GameObjectId, reasons.Between(4f, 9f), 0.7f); break;
                 case Reasons.Whim.LookAtSomeone or Reasons.Whim.Greet when near.FirstOrDefault(p => p.GameObjectId == act.Who) is { } who:
                     if (act.What == Reasons.Whim.LookAtSomeone && reasons.Bored > 75 && Vector3.Distance(who.Position, player.Position) < 12f && moments.Remarks(0.12, DateTime.Now) && sight.Describe((Character*)who.Address) is { } looks)
-                        Soon($"You were just looking at {(TieOf(who) >= Tie.Friend ? "a friend of your owner" : "someone nearby")}: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean.", Channel.Tell);
+                    {
+                        remarked = (who.GameObjectId, Environment.TickCount64);
+                        Soon($"You were just looking at {(TieOf(who) >= Tie.Friend ? "a friend of your owner" : "someone nearby")}: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean. Say who you mean, like \"that lalafell over there\", so they can tell.", Channel.Tell);
+                    }
                     Eye(who.GameObjectId, reasons.Between(5f, 12f), act.What == Reasons.Whim.Greet ? 1f : 0.6f, act.What == Reasons.Whim.Greet && Chance() < 0.7f ? ["wave"] : null);
                     break;
                 case Reasons.Whim.Stroll: lately.Add($"you took a little walk by yourself, because {act.Why}"); mind.Roam(reasons.Between(18f, 45f)); break;
@@ -2324,7 +2354,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!keys.Any) return;
         // One order at a time.
         if (demands.Open != null) there = false;
-        var bosses = orders.Update(config.Bossy, quiet, config.Unanswered, there, dt);
+        var bosses = orders.Update(Orders.Often(Attitude.Of(config.Bratty, config.Lead, config.Self ??= new(), config.Attitude ??= string.Empty).Lead), quiet, config.Unanswered, there, dt);
         if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt)) return;
         reaching.Again();
         config.LastWords = DateTime.UtcNow;
@@ -2341,6 +2371,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     private int saidToHer;
+    // Only right after the update that needs it.
+    private readonly bool freePose;
+    private float targetedFor, dull;
+    private (ulong Who, long At) remarked;
     private (YouNow? You, long At) whenSaid;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> wornWords = [];
     private string lastToHer = string.Empty;
@@ -2722,6 +2756,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private bool playSoon;
     /// <summary>The mod whose way of sitting or standing she's keeping up, if any.</summary>
     private string posedBy = string.Empty;
+    /// <summary>The mod she holds a pose for. It lasts as long as the mod's on, also while she walks, and no longer: left over, it would keep her from ever doing anything by herself.</summary>
+    private string heldBy = string.Empty;
+    private float checkPose;
+
+    private void LetGoOfPose()
+    {
+        ChatLog($"{DateTime.Now:HH:mm:ss}   done holding the pose for {heldBy}\n");
+        if (idles.Hold is { Seated: false }) idles.Hold = null;
+        heldBy = string.Empty;
+    }
 
 
     private readonly HerBody her;
@@ -2893,6 +2937,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             // Only if that's what she's doing. Turning off some other mod is no reason to stop.
             if (reactions.Held is { } doing && (Mods.Alike(doing.Name, hits[0].Name) || mods.Animations(hits[0].Folder, null)?.Keys.Any(k => reactions.Find(k) is var a && a != 0 && (a == doing.Loop || a == doing.Intro)) == true)) mind.StopDoing("its mod is off");
             if (posedBy.Length > 0 && Mods.Alike(posedBy, hits[0].Name)) { posedBy = string.Empty; idles.Hold = null; }
+            if (heldBy.Length > 0 && Mods.Alike(heldBy, hits[0].Name)) LetGoOfPose();
             modsLoaded.Remove(hits[0].Folder);
         }
         var cleared = on && MakeRoom(her, hits[0].Folder, hits[0].Name);
@@ -2970,7 +3015,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     mind.StopDoing("a pose instead");
                     Extra(new Answer(string.Empty, Wish.NextPose, Sit: pose.Seated, Pose: pose.Number, Up: !pose.Seated));
-                    posedBy = name;
+                    posedBy = heldBy = name;
                     return $"pose {pose.Number}{(pose.Seated ? " sitting" : "")}";
                 }
             if (ids.Any(i => i.Key.Contains("event_base_ground") || i.Key.Contains("jmn") || i.Id is 653 or 654)) { mind.Posture(true); posedBy = name; return "sitting on the ground"; }
@@ -2978,7 +3023,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 mind.StopDoing("a pose instead");
                 Extra(new Answer(string.Empty, Wish.NextPose, Pose: 0, Up: true));
-                posedBy = name;
+                posedBy = heldBy = name;
                 return "standing pose";
             }
             if (ids.Any(i => i.Id is 13 or 22 || i.Key.StartsWith("resident/move")))
@@ -3866,15 +3911,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Every line is shown whole, and a click on it opens it for editing.</summary>
     private void DrawPart(Sheet self, char letter)
     {
-        if (letter == 'B')
-        {
-            Ui.Card();
-            Ui.Row("Gives You Orders");
-            config.Bossy = Math.Clamp(config.Bossy, 0, Orders.Names.Length - 1);
-            if (ImGui.Combo("##orders", ref config.Bossy, Orders.Names, Orders.Names.Length)) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("How often she messages you on her own to tell you what to do");
-            Ui.EndCard();
-        }
         var lines = self.Lines(letter);
         for (var i = 0; i <= lines.Count; i++)
         {
@@ -4214,20 +4250,29 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.EndCard();
 
         Ui.Card("How She Talks");
+        var now = Attitude.Of(config.Bratty, config.Lead, config.Self ??= new(), config.Attitude ??= string.Empty);
         Ui.Row("Personality");
-        ImGui.SliderInt("##personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
+        ImGui.SliderInt("##personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty), ImGuiSliderFlags.AlwaysClamp);
+        Moved(now.SassFrom);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is sweet, right is bratty" + Why(now.SassFrom, Persona.Name(now.Sass)));
+        Ui.Row("Role");
+        ImGui.SliderInt("##role", ref config.Lead, 0, 100, Persona.LeadName(config.Lead), ImGuiSliderFlags.AlwaysClamp);
+        Moved(now.LeadFrom);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is dominant\n" + Orders.Often(now.Lead) switch { 0 => "She doesn't give you orders by herself", 1 => "She rarely gives you an order by herself", 2 => "She sometimes gives you an order by herself", _ => "She often gives you orders by herself" } + Why(now.LeadFrom, Persona.LeadName(now.Lead)));
+
         // Your latest word on it, so it goes before what you told her earlier.
-        if (ImGui.IsItemDeactivatedAfterEdit()) { config.Attitude = string.Empty; PluginInterface.SavePluginConfig(config); }
-        if (ImGui.IsItemHovered())
+        void Moved(Attitude.From from)
         {
-            var (level, from) = Attitude.Level(config.Bratty, config.Self ??= new(), config.Attitude ??= string.Empty);
-            ImGui.SetTooltip("Left is submissive, right is bratty" + from switch
-            {
-                Attitude.From.Told => $"\nShe's {Persona.Name(level).ToLowerInvariant()} now, because you told her to be: {config.Attitude}\nMove the slider to take that back",
-                Attitude.From.Page => $"\nWith her Personality page she comes out {Persona.Name(level).ToLowerInvariant()}",
-                _ => string.Empty,
-            });
+            if (!ImGui.IsItemDeactivatedAfterEdit()) return;
+            if (from == Attitude.From.Told) config.Attitude = string.Empty;
+            PluginInterface.SavePluginConfig(config);
         }
+        string Why(Attitude.From from, string name) => from switch
+        {
+            Attitude.From.Told => $"\nShe's {name.ToLowerInvariant()} now, because you told her to be: {config.Attitude}\nMove the slider to take that back",
+            Attitude.From.Page => $"\nWith what's in her mind menu she comes out {name.ToLowerInvariant()}",
+            _ => string.Empty,
+        };
         Ui.Row("Maturity");
         ImGui.SliderInt("##maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
         if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);

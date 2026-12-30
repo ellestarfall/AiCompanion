@@ -77,6 +77,8 @@ public sealed class Doing
     public ushort Loop;
     /// <summary>The mod whose pose she's in.</summary>
     public string Posed = string.Empty;
+    /// <summary>The mod she holds that standing pose for.</summary>
+    public string HeldBy = string.Empty;
     public bool Stay, Sitting, Turned;
     /// <summary>She stays because she was told to, and not only for a dance or to stand with the others.</summary>
     public bool Told;

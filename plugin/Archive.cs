@@ -134,6 +134,8 @@ public sealed class Archive(string folder)
     /// <summary>Is this a question about something that was said in chat?</summary>
     public static bool Asks(string message) => Regex.IsMatch(message,
         @"\b(who|what|when|did|has|have|had|ever|do you remember|remember)\b.*\b(say|said|saying|says|talk(ed|ing)?|mention(ed)?|ask(ed)?|wrote|write|told|tell|announced?|sell(ing)?|recruit(ing)?|looking for)\b|\b(in|on|from) (the |my |our )?(fc|free company|guild|shout|yell|say|party|alliance|linkshell|ls|cwls|novice|nn|world|public) ?(chat|network)?\b|\b(chat ?log|scroll (up|back))\b", RegexOptions.IgnoreCase)
+        // "She isn't in my party" isn't a question about what was said there.
+        && (message.Contains('?') || Regex.IsMatch(message, @"^\W*(?:(?:hey|ok|okay|so|and|wait|hm+|tina|can you|could you|please) )*(?:who|what|whats|what's|when|where|did|didn'?t|has|have|had|does|do|was|were|is|any|anyone|remember|find|search|look|check|show|scroll|read)\b|\b(?:chat ?log|scroll (?:up|back)|remember (?:who|what|when)|who (?:said|asked|told|mentioned))\b", RegexOptions.IgnoreCase))
         // What the two of you said is in her own memory already.
         && !Regex.IsMatch(message, @"\b(did|do|would|can|could|should) (you|u|i|we) (just |ever |really )?(say|mean|tell|ask|talk|mention|write)\b|\b(you|u|i) (just )?(said|told|asked|say)\b|^\W*(tell|ask|say|write)\b", RegexOptions.IgnoreCase);
 

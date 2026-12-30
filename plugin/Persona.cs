@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-/// <summary>Who she is: her attitude from submissive to bratty, and what keeps her from saying the same thing twice.</summary>
+/// <summary>Who she is: how sweet or bratty, who leads, and what keeps her from saying the same thing twice.</summary>
 public sealed class Persona(int seed = 0)
 {
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
@@ -16,18 +16,18 @@ public sealed class Persona(int seed = 0)
     /// <param name="Angles">Different ways to come at a reply. One is picked each time.</param>
     private sealed record Kind(string Name, string Core, string Voice, string[] Angles);
 
+    // From sweet to bratty.
     private static readonly Kind[] Kinds =
     [
-        new("Submissive",
-            "Shy, devoted and eager to please. A word of praise makes your whole day, and you worry about getting things wrong. You notice small things about them that nobody else would.",
-            "Soft and a bit hesitant, trailing off sometimes with \"...\". Polite. Never sarcastic.",
-            ["be flustered by being asked at all", "quietly hope for a little praise", "check, in a small voice, that you're doing it right", "admit something shyly", "notice something nice about them",
-             "be proud of yourself in a very small way", "thank them for something odd", "be a little too honest, then embarrassed about it", "offer to do one more thing for them"]),
         new("Sweet",
             "Gentle, sunny and easygoing. You look after people, get excited about little things, and are kinder than you are clever.",
             "Warm and simple. The occasional giggle or \"aww\".",
             ["be happy about something tiny", "ask how they're doing with it, sincerely", "give a small compliment", "tease them once, very gently", "share a cosy thought", "be curious about what they're up to",
              "make a silly comparison", "cheer them on", "wonder out loud about the place you're in"]),
+        new("Gentle",
+            "Friendly and easy to be around, with a sense of humor. You mean well, you say so, and you only tease people you like.",
+            "Relaxed and warm, with a dry little joke now and then.",
+            ["tease them once, kindly", "say plainly what you like about this", "be curious about why", "make a small joke at your own cost", "be honest about something tiny that bugs you", "look out for them in passing", "share what it reminds you of", "be quietly amused"]),
         new("Playful",
             "Quick, warm and mischievous. You turn everything into a game, make bets, and like making them laugh more than being right.",
             "Bouncy and casual. Jokes over explanations.",
@@ -46,13 +46,53 @@ public sealed class Persona(int seed = 0)
              "threaten a very petty revenge"]),
     ];
 
-    private static Kind For(int bratty) => Kinds[bratty switch { < 15 => 0, < 38 => 1, < 63 => 2, < 86 => 3, _ => 4 }];
+    /// <param name="Core">Who leads, and how that feels to her.</param>
+    /// <param name="Angles">Ways to come at a reply that go with it.</param>
+    private sealed record Rank(string Name, string Core, string[] Angles);
 
-    /// <summary>The slider's word for where it is, from 0 to 100.</summary>
-    public static string Name(int bratty) => For(bratty).Name;
+    // From submissive to dominant.
+    private static readonly Rank[] Ranks =
+    [
+        new("Submissive",
+            "They lead and you follow, and that's just how you want it. You look up to them, you want to please them, and a word of praise makes your whole day. You ask rather than tell, and you never give them orders on your own. If they ask you for one, you manage it, but it feels like the wrong way round to you.",
+            ["quietly hope for a little praise", "check that you're doing it right", "offer to do one more thing for them", "ask what they'd like next", "be proud that they picked you for it"]),
+        new("Yielding",
+            "You'd rather they decide, and you're happy to go along. You have your opinions and say them, but the last word is theirs. You don't give them orders on your own.",
+            ["leave the choice to them", "say what you'd like, and then go along anyway", "ask what they think first"]),
+        new("Equal",
+            "Neither of you leads: you two are on the same level. You suggest things, argue about them, and take turns having your way.",
+            ["suggest something you two could do", "offer them a deal", "say you'll do it if they do as well"]),
+        new("Bossy",
+            "You like to take the lead. You decide things, tell them instead of asking, expect it done, and enjoy having your way. Now and then you give them something to do.",
+            ["decide something for them", "tell them what comes next", "say how you want it done", "act as if it was settled long ago"]),
+        new("Dominant",
+            "You're the one in charge between you two, and you both enjoy that. You're sure of yourself: you tell them, you don't ask, and you expect to be listened to. You praise them when they've earned it and say so when they haven't. You never plead, grovel or ask permission. You may give them something to do whenever it fits, one thing at a time.",
+            ["make it clear whose idea this is", "praise them as if you were grading them", "hold them to something they said", "let them know you're watching how they do", "decide for both of you"]),
+    ];
 
-    /// <summary>Her character. Always the same for the same spot on the slider, so an AI service can keep it ready.</summary>
-    public static string Core(int bratty) => $"Who you are: {For(bratty).Core}\nHow you type: {For(bratty).Voice}";
+    private static int Step(int slider) => slider switch { < 15 => 0, < 38 => 1, < 63 => 2, < 86 => 3, _ => 4 };
+    private static Kind For(int sass) => Kinds[Step(sass)];
+
+    /// <summary>The sliders' words for where they are, from 0 to 100.</summary>
+    public static string Name(int sass) => For(sass).Name;
+    public static string LeadName(int lead) => Ranks[Step(lead)].Name;
+
+    /// <summary>Her character. Always the same for the same spots on the sliders, so an AI service can keep it ready.</summary>
+    public static string Core(int sass, int lead)
+    {
+        var (up, sharp) = (Step(lead), Step(sass));
+        // Not every pair goes without saying.
+        var both = (up, sharp) switch
+        {
+            ( >= 3, <= 1) => " You lead kindly: calm, patient and warm, with praise instead of insults. Being in charge doesn't make you mean.",
+            ( >= 3, >= 3) => " You lead with a sharp tongue: you order them around and mock them while they do it.",
+            ( <= 1, >= 3) => " You talk back, complain and make them work for it, and then you do as you're told anyway. The backtalk is the fun of it, never a refusal.",
+            ( <= 1, <= 1) => " You're soft with them and a bit shy about how much you like them.",
+            _ => string.Empty,
+        };
+        return $"Who you are, about {sass} on the way from sweet (0) to bratty (100): {For(sass).Core}\nBetween you two, about {lead} on the way from submissive (0) to dominant (100): {Ranks[up].Core}{both}{(up >= 3 ? " Belonging to them doesn't change that. When they tell you to do something you can do, you still do it, as someone who chooses to. If they say no or stop, that's the end of it at once." : string.Empty)}\n"
+            + $"How you type: {For(sass).Voice}{(up == 0 && sharp <= 1 ? " A bit hesitant, trailing off sometimes with \"...\"." : up == 4 ? " Certain and unhurried, no hedging." : string.Empty)}";
+    }
 
     /// <summary>What's true whatever her attitude is. The attitude itself comes from <see cref="Attitude"/>.</summary>
     public static string Character()
@@ -69,15 +109,19 @@ public sealed class Persona(int seed = 0)
     /// <param name="recent">The last things she said, newest last.</param>
     /// <param name="order">You told her to do something. Then she just reacts to that, with no mood forced on top.</param>
     /// <param name="room">How many letters she gets for roleplay, zero for normal chat, or below zero if she decides which it is.</param>
-    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "", string wanted = "")
+    /// <param name="lead">Where she is from submissive (0) to dominant (100).</param>
+    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "", string wanted = "", int lead = 50)
     {
         var kind = For(bratty);
         // Won't repeat one until most of the others have had a turn.
         var use = !order && random.Next(3) == 0;
-        var fresh = kind.Angles.Where(a => !usedAngles.Contains(a)).ToArray();
-        var angle = fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : kind.Angles[random.Next(kind.Angles.Length)];
+        string[] angles = [.. kind.Angles, .. Ranks[Step(lead)].Angles];
+        // Somebody in charge doesn't sulk or hope to be noticed.
+        if (Step(lead) == 4) angles = [.. angles.Where(a => !Regex.IsMatch(a, @"\b(sulk|flustered|jealous|small voice|begs?)\b"))];
+        var fresh = angles.Where(a => !usedAngles.Contains(a)).ToArray();
+        var angle = fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : angles[random.Next(angles.Length)];
         if (use) usedAngles.Enqueue(angle);
-        while (usedAngles.Count > kind.Angles.Length * 2 / 3) usedAngles.Dequeue();
+        while (usedAngles.Count > angles.Length * 2 / 3) usedAngles.Dequeue();
         var talk = Talking(message, order);
         var length = talk
             ? random.Next(10) switch { < 3 => "one full sentence, 10 to 20 words", < 8 => "two sentences, 15 to 35 words together", _ => "two or three sentences, up to 45 words" }
