@@ -122,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.63.0";
+    private const string Version = "0.63.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -320,7 +320,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         demands.Meanings = config.Meanings ??= [];
         demands.Log = what => ChatLog($"{DateTime.Now:HH:mm:ss}   order: {what}\n");
         demands.IsEmote = name => reactions.Knows(name);
-        demands.HasMod = what => mods.YoursOn.Any(m => Demands.Named(m, what));
+        demands.HasMod = what => mods.YoursOn.Any(m => Demands.Named(m.Name, what));
         // Tens of thousands of names, so each word is only looked up once, and on the side.
         demands.IsWorn = what =>
         {
@@ -973,6 +973,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         reasons.Talked();
         herIdea = false;
         (saidToHer, lastToHer) = (saidToHer + 1, message);
+        // You may do it before she's even done telling you to.
+        whenSaid = present && Demands.ForHer(message) != message.Trim() && Objects.LocalPlayer is { } asks ? (Seen(asks, false), Environment.TickCount64) : default;
         if (wanted && present)
         {
             var had = answered;
@@ -2329,10 +2331,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     private int saidToHer;
+    private (YouNow? You, long At) whenSaid;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> wornWords = [];
     private string lastToHer = string.Empty;
     private (Vector3 At, long When, float Speed) youWere;
     private float lookOrder;
+    private string lastLooks = string.Empty;
     private (Demands.News What, float Left) tell;
 
     /// <summary>All there is to see of you right now. Whatever she told you to do is checked against this.</summary>
@@ -2360,8 +2364,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
             near.AddRange(Things().Select(t => (t.Name, Vector3.Distance(t.At, player.Position))));
             near.AddRange(People().Take(8).Select((p, i) => ($"person {i + 1}", Vector3.Distance(p.Position, player.Position))));
         }
+        // Something like a pillory hangs on a piece of clothing or jewelry.
+        List<string> props = [];
+        if (demands.Open is { } open)
+        {
+            HashSet<(string, ushort)>? shapes = null;
+            foreach (var m in mods.YoursOn.Where(m => open.Needs.Any(n => n.Of.Length > 0 && Demands.Named(m.Name, n.Of))).Take(6))
+                if (mods.Changed(m.Folder, m.Name).Any(c => sight.Wearables.TryGetValue(c, out var item) && item.Model != 0 && (shapes ??= sight.Shapes(me)).Any(x => x.Item2 == item.Model && (x.Item1 == item.Place || item.Place.Contains("Finger") && x.Item1.Contains("Finger"))))) props.Add(m.Name);
+        }
         return new YouNow
         {
+            Props = [.. props],
             Emotes = [.. EmotesNow(me).Distinct()], Mods = mods.ShowsOnYou(playing), Posture = posture, Pose = pose, Kneeling = posture == "ground" && pose == KneelPose, Dancing = YourDance(me) != null,
             Away = flat, Side = side, Facing = turned || Targets.Target?.Address == actor.Address && actor.Address != 0, Moving = youWere.Speed > 0.4f, HerMoving = !follower.Still,
             Wears = sight.Wears(me) ?? [], Zone = PlaceName(), Near = [.. near], Job = player is ICharacter c ? JobName((int)c.ClassJob.RowId) : string.Empty, Said = saidToHer, LastSaid = lastToHer,
@@ -2398,6 +2411,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var now = Seen(player, demands.Open?.Needs.Any(n => n.Is == Need.What.Go) == true);
         // Fighting, in a duty, loading or away: that goes before any order.
         var busy = !present || Condition[ConditionFlag.InCombat] || Condition[ConditionFlag.BoundByDuty] || Condition[ConditionFlag.BetweenAreas] || Condition[ConditionFlag.OccupiedInCutSceneEvent] || player is ICharacter { OnlineStatus.RowId: 17 };
+        var looks = $"{now.Emote} {string.Join('+', now.Mods)} {string.Join('+', now.Props)} {now.Posture} {now.Pose}";
+        if (looks != lastLooks) { lastLooks = looks; ChatLog($"{DateTime.Now:HH:mm:ss}   you now: {now.Told()}{(now.Props.Length > 0 ? $", wearing {string.Join(" + ", now.Props)}" : string.Empty)}{(busy ? " (busy)" : string.Empty)}\n"); }
         var news = demands.Update(now, busy, MathF.Min(passed, 1f));
         if (news != Demands.News.None)
         {
@@ -2430,7 +2445,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return line;
         }
         if (demands.Read(tells) is not { } order) { ChatLog($"   an order there's nothing to check about: {string.Join(" / ", tells)}\n"); return line; }
-        demands.Give(order, now, DateTime.UtcNow);
+        demands.Give(order, now, DateTime.UtcNow, Environment.TickCount64 - whenSaid.At < 40000 ? whenSaid.You : null);
+        whenSaid = default;
         tell = default;
         // To keep up with her she has to go somewhere.
         if (order.Needs.Any(n => n.Is == Need.What.Follow)) soon.Add((2f, () => { if (demands.Open == order) mind.Roam(Math.Clamp(order.Hold + 10f, 40f, 180f)); }));
@@ -2461,7 +2477,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             var found = lesson.Mod.Length > 0 ? Mods.Find(mods.All(), lesson.Mod) : [];
             // "My dog mod" is the one that's on, and that has to do with that emote.
-            if (found.Count > 1 && found.Where(f => mods.YoursOn.Contains(f.Name)).ToList() is { Count: > 0 } used) found = used;
+            if (found.Count > 1 && found.Where(f => mods.YoursOn.Any(y => y.Folder == f.Folder)).ToList() is { Count: > 0 } used) found = used;
             if (found.Count > 1 && lesson.Emote.Length > 0 && found.Where(f => mods.Changed(f.Folder, f.Name).Contains("Emote: " + lesson.Emote, StringComparer.OrdinalIgnoreCase)).ToList() is { Count: > 0 } fits) found = fits;
             if (lesson.Mod.Length > 0 && found.Count != 1) { deeds.Never($"learn what {lesson.Name} looks like", found.Count == 0 ? "they have no mod by that name" : "more than one mod fits that name"); return found.Count == 0 ? "u don't have a mod called that" : "which mod? more than one fits that"; }
             means = new Meaning { Name = lesson.Name, Emote = lesson.Emote.ToLowerInvariant(), Mod = found.Count == 1 ? found[0].Name : string.Empty };

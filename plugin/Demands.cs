@@ -12,6 +12,8 @@ public sealed record YouNow
     public string[] Emotes { get; init; } = [];
     /// <summary>Your mods whose animation is playing on you right now.</summary>
     public string[] Mods { get; init; } = [];
+    /// <summary>Your mods that show on something you're wearing, as far as they have to do with what she asked for.</summary>
+    public string[] Props { get; init; } = [];
     /// <summary>standing, ground, chair, lying, riding or swimming.</summary>
     public string Posture { get; init; } = "standing";
     public int Pose { get; init; }
@@ -223,7 +225,7 @@ public sealed class Demands
     {
         var known = Meanings.Where(m => Same(m.Name, what)).ToList();
         if (known.Any(m => m.Fits(now))) return true;
-        if (now.Mods.Any(m => Has(m, what)) || now.Emotes.Any(e => Same(e, what))) return true;
+        if (now.Mods.Any(m => Has(m, what)) || now.Props.Any(m => Has(m, what)) || now.Emotes.Any(e => Same(e, what))) return true;
         if (TrickMod(what) is { Length: > 0 } trick && now.Mods.Any(m => m.Equals(trick, StringComparison.OrdinalIgnoreCase))) return true;
         if (known.Count > 0) return false;
         switch (string.Join(' ', Core(what)))
@@ -257,6 +259,7 @@ public sealed class Demands
             {
                 var fits = now.Wears.Where(w => w.Value.Length > 0 && Has(w.Value, n.Of)).Select(w => w.Value).FirstOrDefault();
                 if (fits != null) return (true, $"they wear {fits}");
+                if (now.Props.FirstOrDefault(m => Has(m, n.Of)) is { } prop) return (true, $"they wear what the mod \"{prop}\" shows");
                 var place = Regex.Match(n.Of, @"^(?:a |an |your |some |the |any )?(?<x>hat|headgear|helmet|mask|gloves|shoes|boots|earrings|necklace)$", Any) is { Success: true } m ? Place(m.Groups["x"].Value) : string.Empty;
                 if (place.Length > 0 && now.Wears.TryGetValue(place, out var there)) return (there.Length > 0, there.Length > 0 ? $"they wear {there}" : "there's nothing on there");
                 return (IsWorn(n.Of) ? false : null, Changed(d, now) ? "they've put something else on" : "they wear the same as before");
@@ -264,8 +267,11 @@ public sealed class Demands
             case Need.What.Go:
             {
                 if (now.Zone.Length > 0 && Has(now.Zone, n.Of)) return (true, $"they're in {now.Zone}");
+                // "Get in the pillory" can be a mod or a pose as well as a place.
+                var pose = Doing(n.Of, now);
+                if (pose == true) return (true, $"they're {them}");
                 if (Places.Find(n.Of, [.. now.Near.Select(x => x.Name)]) is { } name && now.Near.First(x => x.Name == name) is var at) return (at.Away <= 4f, $"they're {at.Away:F0} m from it");
-                return (null, $"they're in {now.Zone}");
+                return (pose, pose == false ? $"they're {them}" : $"they're in {now.Zone}, {them}");
             }
             case Need.What.Job: return (Same(now.Job, n.Of), $"they're a {now.Job}");
             case Need.What.Say: return (now.Said > d.Said && (n.Of.Length == 0 || Core(n.Of).Count(w => Words(now.LastSaid).Contains(w)) * 3 >= Core(n.Of).Length * 2), now.Said > d.Said ? "they've said something" : "they haven't said anything since");
@@ -278,12 +284,13 @@ public sealed class Demands
 
     // ---- What happens with it ----
 
-    public void Give(Demand d, YouNow now, DateTime when)
+    /// <param name="before">How you were when you asked for it, if you did. You may be quicker than she is.</param>
+    public void Give(Demand d, YouNow now, DateTime when, YouNow? before = null)
     {
-        if (Open is { } before) End(before, Demand.How.Off, "you wanted something else instead");
+        if (Open is { } last) End(last, Demand.How.Off, "you wanted something else instead");
         (d.Wore, d.Was, d.Said, d.When) = (new(now.Wears), Sign(now), now.Said, when);
-        (Open, maybe, odd, off) = (d, d.Was, 0, 0);
-        Log?.Invoke($"wants: {d.Words}{(d.Until ? ", until she says so" : d.Hold > 0 ? $", for {d.Hold:F0} s" : string.Empty)}, within {d.Within:F0} s");
+        (Open, maybe, odd, off) = (d, before != null ? Sign(before) : d.Was, 0, 0);
+        Log?.Invoke($"wants: {d.Words}{(d.Until ? ", until she says so" : d.Hold > 0 ? $", for {d.Hold:F0} s" : string.Empty)}, within {d.Within:F0} s | {string.Join("; ", d.Needs.Select(n => Check(n, d, now)).Select(c => $"{(c.Ok == null ? "can't tell" : c.Ok == true ? "yes" : "no")}, {c.Sees}"))}");
     }
 
     /// <summary>It's called off, by either of you.</summary>
@@ -297,7 +304,7 @@ public sealed class Demands
         // What's plain to see isn't up for discussion.
         if (d.Needs.Any(n => !n.Seen && Check(n, d, now).Ok == false)) { Log?.Invoke("she'd let it count, but it isn't so"); return null; }
         Meaning? learned = null;
-        if (d.Needs.FirstOrDefault(n => n.Is == Need.What.Do && !n.Seen && Doing(n.Of, now) == null) is { } unknown && Meaning.Of(unknown.Of, now) is { } means) { Learn(means); learned = means; }
+        if (d.Needs.FirstOrDefault(n => (n.Is == Need.What.Do || n.Is == Need.What.Go && Regex.IsMatch(n.Text, @"^(?:get|be|go|stand) (?:in|into|on)\b", Any)) && !n.Seen && Doing(n.Of, now) == null) is { } unknown && Meaning.Of(unknown.Of, now) is { } means) { Learn(means); learned = means; }
         foreach (var n in d.Needs) n.Seen = true;
         if (d.Hold <= 0 || learned == null) End(d, Demand.How.Done, string.Empty);
         return learned;

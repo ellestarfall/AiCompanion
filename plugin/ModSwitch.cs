@@ -55,6 +55,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
             var names = All();
             var root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc();
             var on = set.Where(s => s.Value.On && names.ContainsKey(s.Key)).Select(s => (Folder: s.Key, Name: names[s.Key], s.Value.Before, s.Value.Chosen)).ToList();
+            yoursNames = [.. on.Select(o => (o.Folder, o.Name))];
             readingYours = System.Threading.Tasks.Task.Run(() =>
             {
                 var found = new List<(string, int, HashSet<string>)>();
@@ -83,8 +84,9 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         return [.. playing.SelectMany(p => ModFiles.Files(p)).Select(p => all.FirstOrDefault(m => m.Keys.Any(k => ModFiles.Same(k, p))).Name).Where(n => n != null).Distinct()];
     }
 
-    /// <summary>Names of your mods with animations that are on.</summary>
-    public IEnumerable<string> YoursOn => yours.Select(m => m.Name);
+    private List<(string Folder, string Name)> yoursNames = [];
+    /// <summary>All of your mods that are on.</summary>
+    public IReadOnlyList<(string Folder, string Name)> YoursOn => yoursNames;
 
     /// <summary>The options picked for a mod, or null for its defaults.</summary>
     public ModFiles.Found? Animations(string folder, Dictionary<string, List<string>>? chosen)

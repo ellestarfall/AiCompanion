@@ -90,6 +90,13 @@ internal sealed unsafe class Sight
         return [.. wrong];
     }
 
+    /// <summary>What's worn in each place, by the game's number for its shape. That's how a mod's item is recognized, whatever it's called.</summary>
+    public HashSet<(string Place, ushort Model)> Shapes(Character* chara)
+    {
+        var human = Seen(chara);
+        return human == null ? [] : [("Head", human->Head.Id), ("Body", human->Top.Id), ("Hands", human->Arms.Id), ("Legs", human->Legs.Id), ("Feet", human->Feet.Id), ("Ears", human->Ear.Id), ("Neck", human->Neck.Id), ("Wrists", human->Wrist.Id), ("RFinger", human->RFinger.Id), ("LFinger", human->LFinger.Id)];
+    }
+
     /// <summary>What someone has on in each place, by the names of the items, and nothing where it's bare. Null when they can't be seen.</summary>
     public Dictionary<string, string>? Wears(Character* chara)
     {
