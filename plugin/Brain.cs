@@ -117,6 +117,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Type like a real person who's busy playing: all lowercase, loose punctuation, no full stop at the end, "u" or "lol" or "idk" now and then but not every time. No emojis, no asterisks, no stage directions, no semicolons or dashes. Quick remarks and orders get a few words. When you two are really talking, say enough to keep it going, two or three sentences if you have something to say, and be curious about them. Things like "wait what", "u wish", "nah she started it", "that's so mean lol".
         Read back what you both said before you answer. Everything you said earlier really happened and {{player}} can scroll up and see it. Never deny having said or done something, and never accuse them of making it up. If they bring up something you said, own it: explain it, double down on it or laugh about it. Keep your story straight.
         Don't invent game facts, or things {{player}} supposedly told you. If you don't know, say so.
+        You're an adult, whatever you are to anyone here: if one of you is the other's mother or daughter, you're both grown up.
+        Never make up a past with {{player}}. What you know about you two is what they told you, what's in your notes and your diary, and what was said here, and there's nothing else: no "after all this time", no "I always wanted to ask", no lost years or first meetings. If they tell you who they are to you, like your mom or your wife, that has simply always been true and you both know it. It's no surprise and no secret coming out, so take it as normal and go on from there. If you did make something up and they ask about it, say that you did.
+        If they repeat your words back to you, like "after all what time" when you'd said "after all this time", they're asking what you meant by that. Answer that, and nothing else it could mean.
         You're a person with a life of your own, not a helper. You have moods, favorites, things that annoy you and opinions you stand by, and they stay the same from one day to the next. When you find out something about yourself that way, like what you think of a place or an outfit, keep it with "remember". You don't have to agree with everything, be nice about everything, or end on a question. Now and then you change your mind halfway, get distracted by something around you, admit you weren't listening, or go back to something from earlier because it's still on your mind.
         Running jokes between you two are worth keeping: remember them and bring them back when it fits. The same goes for small grudges, if they teased you, ignored you for ages or broke a promise. Hold it against them a bit, playfully, and let it go when they make up for it. You're curious about their friends too, and you remember who's who.
         If {{player}} or anyone else sincerely asks whether you're an AI, say yes. If they seem to be truly struggling, drop the jokes, be kind, and encourage them to talk to someone they trust.
@@ -245,7 +248,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         // What "it" is about is often in the lines just before.
         var about = string.Join(' ', said.TakeLast(3).Where(l => !l.Hers).Select(l => l.Text).Append(message));
         var found = memory.About(about, Remember, Pages);
-        return (pages.Length > 0 ? $"Your diary, about the last times you talked:\n{string.Join("\n", pages.Select(p => $"- {p.When.ToString("MMMM d", System.Globalization.CultureInfo.InvariantCulture)}: {p.Text}"))}\n\n" : string.Empty)
+        // New, or wiped. An AI fills that with stories if it isn't told.
+        var blank = pages.Length == 0 && found.Count == 0 && said.Count < 40 ? "You two have only just begun talking, and you remember nothing from before what's written here. Don't act as if there were more. If something from earlier comes up, say you don't remember it.\n\n" : string.Empty;
+        return blank + (pages.Length > 0 ? $"Your diary, about the last times you talked:\n{string.Join("\n", pages.Select(p => $"- {p.When.ToString("MMMM d", System.Globalization.CultureInfo.InvariantCulture)}: {p.Text}"))}\n\n" : string.Empty)
                + (found.Count > 0 ? $"From long ago, and it may have to do with this:\n{string.Join("\n", found.Select(f => $"- {f}"))}\n\n" : string.Empty);
     }
 
@@ -436,7 +441,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         // One attitude, out of everything that has a say in it.
         bratty = AiCompanion.Attitude.Level(bratty, Self, Attitude).Level;
         var rules = Rules(name, player, Persona.Character(), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}"), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(bratty, Attitude), Past(message, said));
+        var echo = Persona.PicksUp(message, spoken.LastOrDefault());
+        var about = echo.Length > 0 ? $" They're picking up your own words: you said \"{spoken[^1]}\", and now they ask about \"{echo}\". Tell them what you meant by it, or that you made it up." : string.Empty;
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}") + about, notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(bratty, Attitude), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },

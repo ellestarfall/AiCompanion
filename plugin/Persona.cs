@@ -158,6 +158,27 @@ public sealed class Persona(int seed = 0)
     /// <summary>Are you talking with her, rather than telling her to do something or throwing in a word?</summary>
     public static bool Talking(string message, bool order) => !order && (message.Contains('?') || message.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 2);
 
+    private const string Usual = "|do you|are you|did you|you are|you do|is it|it is|to me|to you|with me|with you|for me|for you|in the|of the|on the|at the|want to|you want|i want|i am|you like|do i|am i|going to|have to|this is|that is|what is|can you|you can|";
+
+    /// <summary>"After all what time?", right after she said "after all this time": they pick up her own words, and ask what she meant by them.</summary>
+    /// <returns>Those words, or nothing.</returns>
+    public static string PicksUp(string message, string? last)
+    {
+        static string[] Words(string s) => [.. Regex.Matches(s.ToLowerInvariant().Replace("’", "'"), @"[\p{L}\p{N}']+").Select(m => m.Value)];
+        var (asked, said) = (Words(message), Words(last ?? string.Empty));
+        if (asked.Length is < 2 or > 8 || said.Length < 2 || !message.Contains('?') && !asked.Any(w => w is "what" or "who" or "which" or "where" or "why" or "how" or "huh" or "wdym" or "whatd" or "whose")) return string.Empty;
+        var best = string.Empty;
+        for (var i = 0; i < asked.Length; i++)
+            for (var j = 0; j < said.Length; j++)
+            {
+                var n = 0;
+                while (i + n < asked.Length && j + n < said.Length && asked[i + n] == said[j + n]) n++;
+                var phrase = string.Join(' ', asked.Skip(i).Take(n));
+                if (n >= 2 && phrase.Length > best.Length && !Usual.Contains($"|{phrase}|")) best = phrase;
+            }
+        return best;
+    }
+
     /// <summary>What she can put into a conversation.</summary>
     private static readonly string[] Gives =
     [
