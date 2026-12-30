@@ -118,7 +118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.60.0";
+    private const string Version = "0.60.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -3344,7 +3344,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void EmoteLog(string text)
     {
         if (text.Contains(" started")) oneShots++;
-        watchdog.Emote(ushort.TryParse(text.Split(' ')[0], out var which) ? reactions.Called(which) : "Pose", text);
+        var emoteName = ushort.TryParse(text.Split(' ')[0], out var which) ? reactions.Called(which) : "Pose";
+        // Broken off for something that matters more, like answering you: that's how it should be.
+        if (mind.Running != null && (text.Contains("replaced by") || text.Contains("CUT by"))) watchdog.Event($"{emoteName}: {text}, for {mind.About}");
+        else watchdog.Emote(emoteName, text);
         if (emoteLogs >= 400) return;
         var id = ushort.TryParse(text.Split(' ')[0], out var n) ? n : (ushort)0;
         var line = $"{DateTime.Now:HH:mm:ss.f} {reactions.Called(id)} {text} | {follower.Gait} you={Vector3.Distance(follower.Position, Objects.LocalPlayer?.Position ?? default):F1}m away{(reactions.Held is { } held ? $", keeping up {held.Name}" : "")}\n";

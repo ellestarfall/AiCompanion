@@ -149,8 +149,6 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
     public bool Dancing => Wants.Doing is { Dance: true };
     public int Waiting => todo.Count;
     public string About => moment?.Why ?? string.Empty;
-    /// <summary>Whom she's supposed to be turned to by your word.</summary>
-    public ulong TurnedTo => Wants.Turn?.Who ?? 0;
     /// <summary>Someone else moves her: a leash, a hand, arms around her.</summary>
     public bool Held { get; private set; }
 
@@ -305,8 +303,6 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
 
     /// <summary>A pose or a mod that's done sitting down, or standing.</summary>
     public void Posture(bool low) => Set(Wants with { Low = low, Doing = null, Place = !low && Wants.Place.Kind == At.Seat ? new Place() : Wants.Place }, low ? "sits for a pose" : "stands for a pose");
-
-    public void StayHere(string why) { Set(Wants with { Place = new Place { Kind = At.Spot, Here = legs.Position, Facing = legs.Rotation, You = you.At } }, why); (placed, stood) = (Placed.There, legs.Position); }
 
     /// <summary>From before a reload, or after a loading screen in the same place.</summary>
     public void Load(Life life, Life? earlier) { Wants = life; Earlier = earlier; placed = legs.InChair && life.Place.Kind == At.Seat ? Placed.There : Placed.No; back = false; tries = 0; todo.Clear(); moment = after = null; }
