@@ -19,7 +19,7 @@ public sealed class Memory
     /// <param name="Written">What happened after this isn't in it yet.</param>
     public sealed record Day(DateTime Date, string Text, string Mood, DateTime Written, int Kind = 0);
     /// <summary>How pages are written nowadays. The last few from before get written anew.</summary>
-    public const int KindNow = 2;
+    public const int KindNow = 3;
 
     /// <summary>"Person 1" was whoever stood nearest at that moment. Nobody can say any more who that was.</summary>
     private static string Unnumbered(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\b(p)erson [1-9]\b", m => m.Value[0] == 'P' ? "Someone" : "someone", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -84,7 +84,7 @@ public sealed class Memory
     /// <summary>Everything she has for a day's page: what was said, and what happened.</summary>
     public (List<Line> Said, List<Page> Events, Day? Page) DayOfHers(DateTime date)
     {
-        lock (gate) return ([.. old.Concat(talk).Where(l => l.When is { } w && DayOf(w) == date).TakeLast(170)], [.. events.Where(e => DayOf(e.When) == date).TakeLast(60)], days.FirstOrDefault(d => d.Date == date));
+        lock (gate) return ([.. old.Concat(talk).Where(l => l.When is { } w && DayOf(w) == date).TakeLast(300)], [.. events.Where(e => DayOf(e.When) == date).TakeLast(90)], days.FirstOrDefault(d => d.Date == date));
     }
 
     public void WriteDay(Day day)

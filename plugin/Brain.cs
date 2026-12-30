@@ -558,20 +558,20 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 var over = date < Memory.DayOf(upto);
                 // One of the old kind isn't gone on with, it's written anew.
                 if (before is { Kind: < Memory.KindNow }) before = null;
-                if (!over && before != null) (said, events) = ([.. said.Where(l => l.When > before.Written)], [.. events.Where(e => e.When > before.Written)]);
-                else before = over ? null : before;
+                // A day that's over goes on from its page as well, or a long one would lose its morning.
+                if (before != null) (said, events) = ([.. said.Where(l => l.When > before.Written)], [.. events.Where(e => e.When > before.Written)]);
                 var level = AiCompanion.Attitude.Of(bratty, lead, Self, Attitude);
                 var rules = $$"""
                     You are {{name}}, a character in Final Fantasy XIV, and you're writing the page for {{date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}} in your diary. {{player}} is your owner and the person you spend your days with. They can read it, and you know that, but you write it for yourself.
                     {{Persona.Core(level.Sass, level.Lead)}}
-                    Look back on the day as a whole, the way you'd sum it up before going to sleep: where you two were, who was around, how it felt, and the one or two things that really mattered. That's all. Not one thing after the other, no single messages, no quotes, no clothes, no emotes, no little orders and no weather, unless it's what made the day.
+                    Look back on the day as a whole, the way you'd sum it up before going to sleep: where you two were, who was around, how it felt, and everything that made the day: an outing, somebody you spent time with, something new between you two, a talk that meant something, something funny or annoying that happened. Each of those gets a sentence or two that says what it was and what you thought of it. What belongs together goes together: an evening of dancing is one thing, however many dances it was. Leave out the little steps, no single messages, no quotes, no clothes, no emotes, no little orders and no weather, unless it's what made the day.
                     You may be funny, petty, soft or dramatic, whatever goes with who you are. It's written a bit more carefully than you type in chat: real sentences with capitals and full stops, but your own words and your own humor. No "Dear diary", no date and no heading.
                     Somebody written like "player 21" is a real person, and it's swapped for their name: use it like a name, instead of what they look like. Never write "person 1".
                     Only what's really there. Don't make up events, people or things that were said. If hardly anything happened, it's a short page. If something is between the lines, you may wonder about it.
                     If it got sexual, at most say that you two flirted, and nothing about what was said or done.
                     You're an adult, and so is {{player}}, whatever you are to each other.
-                    40 to 80 words, in one paragraph, or two with " | " in between. A quiet day gets two sentences.
-                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew so it fits the day so far, not longer than before: what matters less now makes room for what matters more. {before.Text.Replace("\n", " | ")}")}}
+                    It's as long as the day was full. If hardly anything happened, two to four sentences. An ordinary day is around 80 to 130 words. A day with a lot in it gets as much as it takes to mention all of it, up to 250 words, in paragraphs with " | " in between.
+                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew with what's new worked in, so that it grows with the day. Everything that made the day stays in, and only what turned out not to matter goes. {before.Text.Replace("\n", " | ")}")}}
                     Answer only with JSON: {"think": "", "asked": [], "now": "", "roleplay": false, "where": "same", "say": "the page", "do": [], "remember": [], "matters": 2, "forget": 0, "learned": "", "attitude": "how the day felt to you, in one to three words", "order": []}
                     """;
                 var all = said.Select(l => (When: l.When ?? upto, Text: l.Own ? $"({name} spoke up without being asked. {l.Text})" : $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))
