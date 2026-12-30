@@ -22,6 +22,12 @@ public sealed class DanceFloor(int seed = 0)
 
     public bool Refused => refused;
 
+    /// <summary>She was already dancing with them before a reload.</summary>
+    public void Resume() { Joined = true; SittingOut = false; }
+
+    /// <summary>Something short got her out of it. She has another look in a moment, rather than in a few minutes.</summary>
+    public void Soon() { if (SittingOut) rest = MathF.Min(rest, 6f); }
+
     /// <summary>You told her not to dance, or that she may again.</summary>
     public void Told(bool stop)
     {

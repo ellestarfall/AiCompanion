@@ -19,11 +19,14 @@ public static class Lessons
 {
     public const int Most = 150;
 
+    /// <summary>Is it about what their words mean? Anything else is a note, not a lesson.</summary>
+    public static bool Fits(string text) => Regex.IsMatch(text, @"\b(when|if|whenever)\b.*\b(means?|meant|wants?|talking about|should|do|not)\b|\bmeans?\b|\bmeant\b", RegexOptions.IgnoreCase);
+
     /// <returns>Whether there's something new to keep.</returns>
     public static bool Add(List<Learned> all, string text, DateTime now)
     {
         text = Regex.Replace(text, @"\s+", " ").Trim().Trim('"');
-        if (text.Length is < 8 or > 220 || Regex.IsMatch(text, @"^\W*(none|empty|nothing|n/?a)\W*$", RegexOptions.IgnoreCase) || Regex.IsMatch(text, @"[{}\[\]]")) return false;
+        if (text.Length is < 8 or > 220 || Regex.IsMatch(text, @"^\W*(none|empty|nothing|n/?a)\W*$", RegexOptions.IgnoreCase) || Regex.IsMatch(text, @"[{}\[\]]") || !Fits(text)) return false;
         // About the same thing as before: the latest word counts.
         if (all.FirstOrDefault(l => Recall.Alike(l.Text, text) || About(l.Text) is { Length: > 0 } a && a == About(text)) is { } known)
         {

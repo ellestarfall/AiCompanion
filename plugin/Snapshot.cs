@@ -21,6 +21,8 @@ public sealed class Snapshot
     public string LastDance { get; set; } = string.Empty;
     public string DidDance { get; set; } = string.Empty;
     public bool NoDancing { get; set; }
+    /// <summary>She had joined in with others dancing.</summary>
+    public bool Joined { get; set; }
     /// <summary>Where you're in the middle of roleplaying.</summary>
     public List<string> Scenes { get; set; } = [];
 
@@ -72,6 +74,8 @@ public sealed class Doing
     /// <summary>The mod whose pose she's in.</summary>
     public string Posed = string.Empty;
     public bool Stay, Sitting, Turned;
+    /// <summary>She stays because she was told to, and not only for a dance or to stand with the others.</summary>
+    public bool Told;
     /// <summary>The seat she's on, and which way it faces.</summary>
     public float[]? Seat;
     /// <summary>A dance or the like that she's keeping up.</summary>

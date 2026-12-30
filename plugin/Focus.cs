@@ -13,11 +13,24 @@ public sealed class Focus
 {
     public enum What { Follow, Stay, Sit, Chair, Pose, Perform }
 
+    /// <summary>
+    /// Who wants something of her, from what can wait to what can't. Whatever's higher cuts in, and she goes back to the rest afterwards:
+    /// her own little ideas, what she's in the middle of, your standing rules, other people at her, you at her, and what you tell her.
+    /// </summary>
+    public enum Layer { Own, Main, Rule, Social, You, Order }
+
+    /// <summary>May this cut in on what's going on?</summary>
+    /// <param name="running">What she's busy with, or null.</param>
+    /// <param name="planted">She's playing dead, asleep or the like, because you said so. Only you get her out of that.</param>
+    public static bool Cuts(Layer by, Layer? running, bool planted = false)
+        => by == Layer.Order || !(planted && by < Layer.Order) && (running is not { } now || by > now);
+
     /// <param name="Name">The emote or mod she's keeping up.</param>
     /// <param name="You">Where you were.</param>
     /// <param name="Told">She was told to stay there, so it doesn't matter where you go.</param>
     /// <param name="Dance">It's a dance.</param>
-    public readonly record struct Activity(What What, string Name, Vector3 At, float Facing, uint Zone, Vector3 You, bool Told = false, bool Dance = false, int Pose = 0)
+    /// <param name="Ordered">You told her to, so it goes on whether anyone else does or not.</param>
+    public readonly record struct Activity(What What, string Name, Vector3 At, float Facing, uint Zone, Vector3 You, bool Told = false, bool Dance = false, int Pose = 0, bool Ordered = false)
     {
         public bool Same(Activity other) => What == other.What && Pose == other.Pose && string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase);
         public override string ToString() => What switch { What.Follow => "with you", What.Stay => "staying put", What.Sit => "sitting", What.Chair => "in a chair", What.Pose => $"pose {Pose}{(Name.Length > 0 ? $" of {Name}" : string.Empty)}", _ => Name };
@@ -120,7 +133,7 @@ public sealed class Focus
         List<Answer> steps = [];
         var away = place && (Flat(now.At - was.At) > 0.35f || MathF.Abs(now.At.Y - was.At.Y) > 1f);
         // They stopped in the meantime.
-        if (was is { Dance: true, Told: false } && !party && away) return null;
+        if (was is { Dance: true, Told: false, Ordered: false } && !party) return null;
         var sits = was.What is What.Sit or What.Chair;
         if (away || sits && !now.Same(was))
         {

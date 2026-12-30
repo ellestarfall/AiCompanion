@@ -28,8 +28,8 @@ internal sealed unsafe class Reactions(IDataManager data)
         ["goodbye"] = [Goodbye, Wave],
         ["act_emot14"] = [Greeting, Wave],               // Greeting
         ["welcome"] = [Happy, Wave],
-        ["hug"] = [Hug, Hug, Blush],
-        ["wedding_hug"] = [Hug, Blush],                  // Embrace
+        ["hug"] = [Hug],                                 // A hug gets a hug.
+        ["wedding_hug"] = [Hug],                         // Embrace
         ["blowkiss"] = [Blush, BlowKiss],
         ["sp04"] = [Blush, Happy],                       // Dote
         ["sp04_no_target"] = [Blush, Happy],
@@ -76,6 +76,26 @@ internal sealed unsafe class Reactions(IDataManager data)
     private float wait, busy;
     private readonly Dictionary<(ushort, int), ushort> seated = new();
 
+    /// <summary>Asked before a reaction cuts in on something: a dance, or being on her way somewhere. She goes back to that afterwards, so whoever answers yes sees to it.</summary>
+    public Func<Focus.Layer, bool>? Breaks;
+
+    /// <summary>Can she react right now? A dance is no reason to ignore somebody, but playing dead or sleeping is.</summary>
+    /// <param name="still">She's standing still. If not, she may be on her way to something that can wait.</param>
+    private bool Reacts(Focus.Layer by, bool still = true)
+    {
+        if (Held is { Planted: true }) return false;
+        // Walking along with you isn't something to stop for, a dance or an errand is.
+        if (Held == null && still && !Busy) return true;
+        if (Breaks?.Invoke(by) != true) return false;
+        var outro = Held?.Outro ?? 0;
+        Held = null;
+        leaving = outro;
+        next = 0;
+        // Stands still for it, instead of walking off in between.
+        Committed = true;
+        return true;
+    }
+
     /// <summary>True while she's in the middle of an emote.</summary>
     public bool Busy => busy > 0 || next != 0 || Acting;
 
@@ -116,9 +136,9 @@ internal sealed unsafe class Reactions(IDataManager data)
             var name = Name(id);
             // Beckoning works from across the room, as long as it isn't meant for someone else.
             if (name == "comeon" && !before.Contains(id) && (targeted || !targetsOther)) beckoned = true;
-            if (before.Contains(id) || !aimed || Held != null || !her.Still || Busy || !Answers.TryGetValue(name, out var options)) continue;
+            if (before.Contains(id) || !aimed || !Answers.TryGetValue(name, out var options) || !Reacts(Focus.Layer.You, her.Still)) continue;
             next = options[random.Next(options.Length)];
-            patience = 0;
+            patience = 2f;
             wait = 0.7f + random.NextSingle() * 0.9f;
             if (her.Standing) her.FacePlayer();
         }
@@ -309,9 +329,9 @@ internal sealed unsafe class Reactions(IDataManager data)
 
     /// <summary>A friend did an emote at her: the same answer you'd get.</summary>
     /// <returns>Whether she reacts to it.</returns>
-    public bool Answer(ushort id)
+    public bool Answer(ushort id, bool still = true)
     {
-        if (Held != null || Busy || !Answers.TryGetValue(Name(id), out var options)) return false;
+        if (!Answers.TryGetValue(Name(id), out var options) || !Reacts(Focus.Layer.Social, still)) return false;
         next = options[random.Next(options.Length)];
         patience = 2f;
         wait = 0.6f + random.NextSingle() * 0.8f;
@@ -321,17 +341,16 @@ internal sealed unsafe class Reactions(IDataManager data)
     /// <summary>Reacts to being touched, unless she's busy with something.</summary>
     public void Feel(Touch what)
     {
-        if (Held != null || Busy) return;
         ushort[] options = what switch
         {
             Touch.Slap => [Shocked, Upset, Huh],
             Touch.Ears or Touch.Poke => [Chuckle, Blush, Huh],
             Touch.Tail or Touch.Hair => [Shocked, Huh, Upset],
-            Touch.Hug => [Happy, Blush, Joy],
+            Touch.Hug => [Hug],
             Touch.Kiss => [Blush, Happy],
             _ => [],
         };
-        if (options.Length == 0) return;
+        if (options.Length == 0 || !Reacts(Focus.Layer.Social)) return;
         next = options[random.Next(options.Length)];
         patience = 2f;
         wait = 0.1f;
