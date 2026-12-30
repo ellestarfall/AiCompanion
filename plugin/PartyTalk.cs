@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace AiCompanion;
@@ -29,7 +30,7 @@ public static class PartyTalk
 /// <param name="Loud">In say chat rather than the party.</param>
 public readonly record struct Errand(string? Line, bool Only, bool Again = false, bool Loud = false)
 {
-    private const string OutLoud = @"(?:(?:in|on|into|to|through|over|using)\s+(?:the\s+|your\s+)?(?:/s(?:ay)?|say|local|public)(?:\s*-?chat)?(?!\w)|\b(?:out loud|aloud)\b)";
+    private const string OutLoud = @"(?:(?:in|on|into|to|through|over|using)\s+(?:the\s+|your\s+)?(?:/s(?:ay)?|say|local|public)(?:\s*-?chat)?(?!\w)|\b(?:out[\s-]?loud|aloud)\b)";
     private const string InParty = @"(?:in|on|into|to|through|over)\s+(?:the\s+|our\s+|my\s+|your\s+)?(?:party|pt)(?:\s*-?chat)?\b";
     private const string Verb = @"(?:say|tell|type|write|post|send|ask|answer|reply|greet|announce|yell|shout|scream|repeat|put)";
     private const string Lead = @"^\W*(?:(?:hey|ok|okay|now|please|pls|and|then|no|go|can you|could you|will you|would you|i want you to|i need you to|try to|just)\b[\s,]*)*";
@@ -54,19 +55,29 @@ public readonly record struct Errand(string? Line, bool Only, bool Again = false
     private static Errand? Find(string message, string Place, bool loud)
     {
         message = message.Trim().Replace('“', '"').Replace('”', '"');
-        if (Regex.IsMatch(message, $@"^\W*(?:(?:no|nah|nope|not here|i meant?|i said|but|again|now|please|pls|ok|okay|do|say|send|type|put|post|write|it|that|this|one)\b[\s,.]*)*{Place}(?:\s*(?:please|pls|i meant?|not here|not to me|instead|now|again|too|silly|dummy))*\W*$", Any)) return new Errand(null, true, true, loud);
+        if (Regex.IsMatch(message, $@"^\W*(?:(?:no|nah|nope|not here|i meant?|i said|but|again|now|please|pls|ok|okay|do|say|send|type|put|post|write|it|that|this|one)\b[\s,.]*)*{Place}(?:\s*(?:please|pls|i meant?|not here|not to me|instead|now|again|too|silly|dummy))*(?:[\s,]+(?:you|u|ya|like i (?:said|told you)|dumb\w*|silly|stupid|idiot|loser|bitch|babe|love|ffs|omg|god)(?:\s+[\w']+){{0,3}})?\W*$", Any)) return new Errand(null, true, true, loud);
         var quote = Regex.Match(message, "\"(?<line>[^\"]+)\"") is { Success: true } q ? q.Groups["line"].Value.Trim() : null;
         // Only what's around the words themselves says whether it's an order.
         var order = quote == null ? message : Regex.Replace(message, "\"[^\"]*\"", "\"\"");
         if (Regex.IsMatch(order, @"\b(don'?t|do not|never|stop|did you|do you|why|when|if|whenever|who'?s|what did|was|were)\b", Any) && !Regex.IsMatch(order, $@"{Lead}{Verb}\b(?!\s+me\b)", Any)) return null;
         if (Regex.IsMatch(order, $@"\b(?:don'?t|do not|never|stop|i|i'?ll|i will|we|they|he|she)\s+{Verb}\b|\btell me\b", Any)) return null;
-        var there = Regex.IsMatch(order, $@"\b{Verb}\b.*\b{Place}", Any) || Regex.IsMatch(order, $@"^\W*{Place}[\s,:]*(?:please )?{Verb}\b", Any)
+        var there = Regex.IsMatch(order, $@"\b{Verb}\b.*\b{Place}", Any) || Regex.IsMatch(order, $@"(?:^|[,.;!]|\b(?:and|then|now|please|but|just)\b)\W*{Place}[\s,:]*(?:please |just |now )*{Verb}\b", Any)
             || !loud && Regex.IsMatch(order, @"\b(tell|ask|greet|answer)\s+(the\s+|our\s+|my\s+)?(whole\s+|entire\s+)?(party|pt)\b(?!\s+(leader|finder|member))", Any);
         if (!there) return null;
         // "say in party chat: hi all" is word for word as well.
         if (quote == null && Regex.Match(message, $@"{Lead}{Verb}\s+(?:this\s+|it\s+)?{Place}\s*:\s*(?<line>.+)$", Any) is { Success: true } plain) return new Errand(plain.Groups["line"].Value.Trim(), true, Loud: loud);
         var only = quote != null && Regex.IsMatch(order, $@"{Lead}{Verb}\s+(?:this |it |exactly )*(?:{Place}|(?:the |my )?(?:whole )?(?:party|pt))?[\s,:]*""\W*(?:{Place})?(?:\s*(?:please|pls|now|for me))*\W*$", Any);
         return new Errand(quote, only, Loud: loud);
+    }
+
+    /// <summary>Talks about saying things out loud at all.</summary>
+    public static bool Mentions(string message) => Regex.IsMatch(message, OutLoud, Any);
+
+    /// <summary>The line itself, without her announcing that she's saying it out loud.</summary>
+    public static string Bare(string line)
+    {
+        var parts = Regex.Split(line, @"(?<=[.!?,])\s+").Where(p => !Regex.IsMatch(p, $@"{OutLoud}|\b(?:said|told|saying) (?:it|that|her|him|them)\b|\bthere\b\W*$|^\W*there\W*$", Any)).ToArray();
+        return parts.Length == 0 ? line : string.Join(' ', parts).Trim().TrimEnd(',');
     }
 
     /// <summary>What was in quotes the time before, if you were telling her to say it.</summary>

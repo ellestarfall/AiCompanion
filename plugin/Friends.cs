@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 
@@ -92,6 +93,86 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         sync.Send(new SyncMessage(Id: id, Shape: now.Pack()));
     }
 
+    /// <summary>Your own companion, for when a friend holds her.</summary>
+    public Func<(int Index, nint Address)>? Own;
+    /// <summary>A friend did an emote at yours: which, and who it was.</summary>
+    public Action<ushort, IGameObject?>? OnEmote;
+    private string me = string.Empty;
+    private readonly Dictionary<string, (nint Address, float Age)> people = [];
+    private readonly Dictionary<string, float> grips = [];
+
+    /// <summary>How friends hold companions, by whose she is. Yours is under your own code.</summary>
+    private sealed class Grasp { public string By = string.Empty; public Shape? To; public Shaper.Held? Held; public float Age; }
+    private readonly Dictionary<string, Grasp> grasps = [];
+
+    /// <summary>Someone who sent something, among the people near you. Their name comes scrambled, so everyone's is scrambled the same way and compared.</summary>
+    private IPlayerCharacter? Find(string code, string? who)
+    {
+        if (who is not { Length: 64 }) return null;
+        if (people.TryGetValue(code, out var known) && known.Age < 5f && objects.FirstOrDefault(o => o.ObjectIndex < 200 && o.Address == known.Address) is IPlayerCharacter still) return still;
+        var found = objects.Where(o => o.ObjectIndex < 200).OfType<IPlayerCharacter>().FirstOrDefault(p => Sync.Owner(code, p.Name.TextValue, p.HomeWorld.RowId) == who);
+        people[code] = (found?.Address ?? 0, 0);
+        return found;
+    }
+
+    /// <summary>You did an emote at a friend's companion.</summary>
+    public void DidAt(string friend, ushort emote) => sync?.Send(new SyncMessage(Id: id, To: friend, Did: emote, Who: me));
+
+    /// <summary>The friend's companion that's right by you, if nobody else is closer.</summary>
+    public string? Nearest(Vector3 you, float others)
+        => friends.Values.Where(f => f.Placed && Vector3.Distance(f.At, you) < MathF.Min(others, 3f)).OrderBy(f => Vector3.Distance(f.At, you)).FirstOrDefault()?.State.Id;
+
+    /// <summary>You're holding a friend's companion, or not any more. Everyone who can see her gets to see that.</summary>
+    public void TellGrip(string friend, bool holding, bool whole, nint you, float dt)
+    {
+        if (!friends.TryGetValue(friend, out var f)) { grips.Remove(friend); return; }
+        // Your own screen has her where the other plugin puts her.
+        f.Actor.Held = holding;
+        if (sync is not { Connected: true }) { grips.Remove(friend); return; }
+        if (!holding)
+        {
+            if (grips.Remove(friend)) sync.Send(new SyncMessage(Id: id, To: friend, Grip: "-", Who: me));
+            return;
+        }
+        var since = grips.GetValueOrDefault(friend, 1f) + dt;
+        grips[friend] = since;
+        if (since < 0.075f || Shaper == null || !f.Placed || Shaper.Take((Character*)you, f.Actor.Live, whole) is not { } now) return;
+        grips[friend] = 0;
+        sync.Send(new SyncMessage(Id: id, To: friend, Grip: now.Pack(), Who: me));
+    }
+
+    /// <summary>Where a friend has yours right now, or null if nobody's holding her.</summary>
+    public (Vector3 At, float Facing)? HeldAt { get; private set; }
+
+    private void Grasped(float dt)
+    {
+        HeldAt = null;
+        foreach (var k in people.Keys.ToList()) people[k] = (people[k].Address, people[k].Age + dt);
+        foreach (var (whose, g) in grasps.ToList())
+        {
+            if ((g.Age += dt) > 1f) g.To = null;
+            var her = whose == id ? Own?.Invoke() ?? (-1, 0) : friends.TryGetValue(whose, out var f) && f.Placed ? (f.Actor.ObjectIndex, f.Actor.Address) : (-1, 0);
+            var by = people.TryGetValue(g.By, out var b) ? objects.FirstOrDefault(o => o.ObjectIndex < 200 && o.Address == b.Address) : null;
+            if (Shaper == null || her.Item2 == 0 || by == null || g.To == null && g.Held == null) { grasps.Remove(whose); continue; }
+            if (g.To is { } to)
+            {
+                if (g.Held == null) Shaper.Ready();
+                g.Held ??= new Shaper.Held { Now = to.Copy() };
+                g.Held.Now.Towards(to, 1f - MathF.Exp(-16f * dt));
+            }
+            g.Held!.Share = Math.Clamp(g.Held.Share + (g.To != null ? dt : -dt) / 0.3f, 0f, 1f);
+            if (g.To == null && g.Held.Share <= 0) { grasps.Remove(whose); continue; }
+            (g.Held.Her, g.Held.HerAddress, g.Held.Owner, g.Held.OwnerAddress) = (her.Item1, her.Item2, by.ObjectIndex, by.Address);
+            Shaper.Frame.Add(g.Held);
+            if (whose != id || g.To == null) continue;
+            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, by.Rotation);
+            var at = by.Position + Vector3.Transform(g.Held.Now.At, turn);
+            var ahead = Vector3.Transform(Vector3.UnitZ, turn * g.Held.Now.Turn);
+            // Carried she's in the air. Where she counts as standing is the ground below.
+            HeldAt = (at with { Y = by.Position.Y }, new Vector2(ahead.X, ahead.Z).Length() > 0.3f ? MathF.Atan2(ahead.X, ahead.Z) : by.Rotation);
+        }
+    }
+
     /// <summary>Works out how a friend's companion is held in the coming frame.</summary>
     private void Hold(Friend f, Character* owner, float dt)
     {
@@ -164,6 +245,8 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
     public void Hide()
     {
         Shaper?.Frame.Clear();
+        HeldAt = null;
+        grasps.Clear();
         foreach (var f in friends.Values)
         {
             f.Actor.Despawn();
@@ -307,7 +390,8 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
             System.Threading.Tasks.Task.Run(() => keeper.Tidy(used, Unused, MostKept));
         }
         Shaper?.Frame.Clear();
-        if (sync == null) return;
+        me = Sync.Owner(id, you.Name.TextValue, you.HomeWorld.RowId);
+        if (sync == null) { HeldAt = null; return; }
         while (sync.Next(out var m)) Hear(m);
 
         // Whose is whose. Names are scrambled, so everyone nearby is scrambled the same way and compared.
@@ -337,6 +421,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
             }
             Place(f, (Character*)owner.Address, overWindow, viewport, dt);
         }
+        Grasped(dt);
     }
 
     private void Hear(SyncMessage m)
@@ -368,6 +453,18 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         else if (m is { Shape: { } shape, Id: { } holder })
         {
             if (friends.TryGetValue(holder, out var f)) (f.To, f.ShapeAge) = (Shape.Unpack(shape), 0);
+        }
+        else if (m is { Grip: { } grip, To: { } theirs, Id: { } holds })
+        {
+            // Only of somebody you know, and by one at a time.
+            if (theirs != id && !friends.ContainsKey(theirs) || holds == theirs) return;
+            if (!grasps.TryGetValue(theirs, out var g)) grasps[theirs] = g = new Grasp { By = holds };
+            if (g.By != holds && g.To != null) return;
+            (g.By, g.To, g.Age) = (holds, Find(holds, m.Who) != null ? Shape.Unpack(grip) : null, 0);
+        }
+        else if (m is { Did: > 0, Id: { } does })
+        {
+            if (m.To == id) OnEmote?.Invoke(m.Did, Find(does, m.Who));
         }
         else if (m.Touch is { } touch)
         {
@@ -402,6 +499,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         if (Vector3.Distance(f.At, s.At) > 6f) f.At = s.At;
         f.At = Vector3.Lerp(f.At, s.At, 1f - MathF.Exp(-10f * dt));
         f.Turn = Follower.WrapAngle(f.Turn + Follower.WrapAngle(s.Turn - f.Turn) * (1f - MathF.Exp(-12f * dt)));
+        if (f.Actor.Led is { } led) (f.At, f.Turn) = (led.At, led.Facing);
         var (emote, outro) = f.Once.Count > 0 && f.Actor.Settled ? f.Once.Dequeue() : default;
         var body = new Body(f.At, f.Turn, (Gait)s.Gait, s.Playback, s.Chair);
         if (!f.Actor.Update(body, null, new Act(Known(s.Dance), Known(s.Pose), Known(s.PoseIntro), emote, s.Voice, Known(s.DanceIntro), outro)))

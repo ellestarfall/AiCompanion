@@ -81,12 +81,12 @@ public sealed class Rules
     public const string Question = """
         You take apart one message to a companion character in an online game. In it, somebody may be telling her what to always do by herself when something happens later on. Example: "the first time you see anna in a while go hug her and say hi in say chat".
         If it's such a rule, "say" is exactly one line like this:
-        who=anna | when=arrive | while=yes | emote= | do=hug {who} | says=hi | chat=say
+        who=anna | when=arrive | while=yes | emote= | do=hug THEM | says=hi | chat=say
         who: the name just as it's written, or friends, or party, or anyone if it's about somebody, people or everyone in general, or me if it's about something the writer does. If they wrote "her" or "them", take the name from the rest of the message or from the message before.
         when: arrive if they come, load in, log in, show up or are seen. leave if they go or log off. emote if they do an emote or dance.
         while: yes if it's only after not seeing them for some time, for the first time, or after they were offline. Otherwise no.
         emote: which emote they have to do, only for when=emote, or empty for any dance.
-        do: what she should do, each a short command like "hug {who}", "wave at {who}", "dance", "sit next to {who}", with ; in between. {who} stands for that person. Leave out just walking up to them if she does something to them anyway. Empty if she should only talk.
+        do: what she should do, each a short command like "hug THEM", "wave at THEM", "dance", "sit next to THEM", with ; in between. THEM stands for that person, always in capitals. Leave out just walking up to them if she does something to them anyway. Empty if she should only talk.
         says: roughly what she should say, like "hi" or "that you missed them". Empty if she shouldn't talk.
         chat: say, party or tell. say if it isn't clear.
         If it's anything else, like a question, a story, or something to do right now, "say" is: none
@@ -99,6 +99,7 @@ public sealed class Rules
     public static Rule? Read(string line, string message, Func<string, bool> can, Func<string, string?> emote, out string unclear)
     {
         unclear = string.Empty;
+        line = Regex.Replace(line, @"\bTHEM\b|<who>|\[who\]|\(who\)", "{who}");
         var parts = line.Split('|').Select(p => p.Split('=', 2)).Where(p => p.Length == 2).GroupBy(p => p[0].Trim().ToLowerInvariant()).ToDictionary(g => g.Key, g => g.First()[1].Trim().Trim('"'));
         string Get(string key) => parts.GetValueOrDefault(key, string.Empty);
         var who = Get("who");
@@ -128,11 +129,12 @@ public sealed class Rules
     public static string? Plain(string message)
     {
         var m = Regex.Replace(message.Trim(), @"\s+", " ").TrimEnd('.', '!', '?');
+        m = Regex.Replace(m, @"[\s,.]+(?:(?:can|could|will|would) (?:you|u) (?:do|remember) (?:that|it|this)(?: for me)?|ok(?:ay)?|got it|please|pls|from now on|every time|always)(?: please| from now on)*$", string.Empty, Any);
         // "For the first time, or if you haven't seen them in a while" is one and the same.
         m = Regex.Replace(m, @"[\s,]*\bor (?:if |when )?(?:you )?(?:haven'?t|have not) (?:seen|met) (?:her|him|them|[\p{L}'-]+) (?:in|for) (?:a (?:long )?while|a long time|ages)", " in a while", Any);
         m = Regex.Replace(m, @"\b(first time)[\s,]+in a while", "$1 in a while", Any);
         m = Regex.Replace(m, @"^(?:(?:ok(?:ay)?|hey|oh|like|now|please|so|and|from now on|remember|can you|could you|will you|i want you to|always)[\s,:]+)+", string.Empty, Any);
-        var see = Regex.Match(m, $@"^(?<if>{If}) you (?:first )?(?:see|notice|spot|meet) (?<who>[\p{{L}}'-]+(?-i: [\p{{Lu}}][\p{{L}}'-]+)?)(?<how>(?: again| around| nearby| online| after a (?:long )?while| in a (?:long )?while| for the first time(?: in a (?:long )?while)?)*)[\s,]+(?:then |i want you to |you should |please |can you )?(?<what>.+)$", Any);
+        var see = Regex.Match(m, $@"^(?<if>{If}) you (?:first )?(?:see|notice|spot|meet) (?<who>[\p{{L}}'-]+(?-i: [\p{{Lu}}][\p{{L}}'-]+)?)(?<how>(?: again| around| nearby| online| now| load(?:s|ing)? in| log(?:s|ging)? in| com(?:e|es|ing) (?:online|back)| show(?:s|ing)? up| after a (?:long )?while| in a (?:long )?while| for the first time(?: in a (?:long )?while)?)*)[\s,]+(?:then |i want you to |you should |please |can you )?(?<what>.+)$", Any);
         var comes = see.Success ? see : Regex.Match(m, $@"^(?<if>{If}) (?<who>[\p{{L}}'-]+(?-i: [\p{{Lu}}][\p{{L}}'-]+)?) (?:shows up|loads in|logs in|logs on|arrives|comes online|gets here|gets on|comes back|is back)(?<how>(?: again| after a (?:long )?while| in a (?:long )?while| for the first time(?: in a (?:long )?while)?)*)[\s,]+(?:then |i want you to |you should |please |can you )?(?<what>.+)$", Any);
         if (!comes.Success) return null;
         var who = comes.Groups["who"].Value;

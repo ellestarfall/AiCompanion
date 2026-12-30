@@ -60,8 +60,12 @@ public sealed record SyncState(string Id, string Owner, string Name, float X, fl
         && Enum.IsDefined((Gait)Gait) && Job is > 0 and < 100;
 }
 
+/// <param name="Grip">How you're holding the companion of the friend in To.</param>
+/// <param name="Who">You, scrambled together with your code, so your friends' plugins know who's holding or petting her.</param>
+/// <param name="Did">An emote you did at her.</param>
 /// <summary>One message between friends: how she is, how she looks, that she's gone, what she says in the party or out loud, how you're holding her, or that you touched someone's companion.</summary>
-public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false, string? Say = null, string? Aloud = null, string? Shape = null);
+public sealed record SyncMessage(SyncState? State = null, string? Id = null, string? LookId = null, string? Look = null, bool Gone = false, ModSet? Mods = null, string? To = null, int? Touch = null, bool Over = false, string? Say = null, string? Aloud = null, string? Shape = null,
+    string? Grip = null, string? Who = null, ushort Did = 0);
 
 /// <summary>The connection to the sync server. Has no game code in it.</summary>
 public sealed class Sync : IDisposable

@@ -288,6 +288,33 @@ internal sealed unsafe class Reactions(IDataManager data)
         return 0.8f; // The animation itself holds her there. This is just a beat afterwards.
     }
 
+    /// <summary>Is this an emote she has an answer to?</summary>
+    public bool Answerable(ushort id) => id != 0 && Answers.ContainsKey(Name(id));
+
+    private HashSet<ushort> yourLast = [];
+
+    /// <summary>The emote somebody has just begun, if it's one a companion would react to, or zero.</summary>
+    public ushort Begun(Character* who)
+    {
+        var now = new HashSet<ushort>();
+        ushort found = 0;
+        foreach (var id in who->Timeline.TimelineSequencer.TimelineIds)
+            if (id != 0 && now.Add(id) && !yourLast.Contains(id) && Answerable(id)) found = id;
+        yourLast = now;
+        return found;
+    }
+
+    /// <summary>A friend did an emote at her: the same answer you'd get.</summary>
+    /// <returns>Whether she reacts to it.</returns>
+    public bool Answer(ushort id)
+    {
+        if (Held != null || Busy || !Answers.TryGetValue(Name(id), out var options)) return false;
+        next = options[random.Next(options.Length)];
+        patience = 2f;
+        wait = 0.6f + random.NextSingle() * 0.8f;
+        return true;
+    }
+
     /// <summary>Reacts to being touched, unless she's busy with something.</summary>
     public void Feel(Touch what)
     {

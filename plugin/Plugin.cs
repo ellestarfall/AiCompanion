@@ -130,7 +130,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.40.0";
+    private const string Version = "0.41.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -175,7 +175,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private Shaper shaper = null!;
     // What your hands are at right now, and for how long at most, in case the end of it isn't told.
     private readonly Dictionary<Touch, float> hands = [];
-    private bool wasHeld, wasLed;
+    // The same for friends' companions.
+    private readonly Dictionary<string, Dictionary<Touch, float>> gripping = [];
+    private float emoteLook;
+    private bool wasHeld, wasLed, wasTaken;
     private bool slappyKnows, embraced, felt;
     private readonly ModSwitch mods;
     private bool dressed, respawn, retarget;
@@ -263,6 +266,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         partyRows = new PartyRows(Lifecycle, GameGui, Log, Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "party-log.txt"));
         friends.OnTouch = TouchedByFriend;
+        friends.OnEmote = EmoteByFriend;
+        friends.Own = () => present && actor.Settled ? (actor.ObjectIndex, actor.Address) : (-1, 0);
         friends.OnSay = (name, line) => Show(XivChatType.Party, name, line);
         friends.OnAloud = Aloud;
         friends.OnParty = (name, there) => Chat.Print(new XivChatEntry { Type = XivChatType.SystemMessage, Message = $"{name} {(there ? "joins" : "leaves")} the party." });
@@ -507,9 +512,22 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             follower.GoAlong(led.At, led.Facing, player.Position, dt);
         }
+        else if (friends.HeldAt is { } taken && !hold.Any)
+        {
+            if (!wasTaken)
+            {
+                ChatLog($"{DateTime.Now:HH:mm:ss}   a friend has her\n");
+                reactions.Release();
+                todo.Clear();
+                if (posedBy.Length == 0 || idles.Hold is { Seated: true }) idles.Hold = null;
+            }
+            heldByFriend = MathF.Max(heldByFriend, 0.5f);
+            follower.GoAlong(taken.At, taken.Facing, player.Position, dt);
+        }
         else follower.Update(player.Position, native->IsJumping(), Condition[ConditionFlag.InCombat] ? MathF.Max(closeness, 4f) : closeness, dt, stay || hold.Any);
         if (wasLed && actor.Led == null) ChatLog($"{DateTime.Now:HH:mm:ss}   on her own feet again\n");
         wasLed = actor.Led != null;
+        wasTaken = friends.HeldAt != null && !hold.Any;
         post = stay ? (ClientState.TerritoryType, follower.Position, follower.Rotation) : null;
 
         if ((historyTimer += dt) >= 0.1f)
@@ -1594,7 +1612,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
         // Only when you ask what somebody said, and only what fits that. Names you haven't used yourself stay here.
-        var lookUp = !onlyFelt && Archive.Asks(message);
+        var lookUp = !onlyFelt && errand == null && Archive.Asks(message);
         var names = typed.Concat(memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(n, @"[\p{L}'-]{3,}").Select(m => m.Value))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var you0 = player.Name.TextValue;
         string Called(string who) => who.Contains(you0) ? owner : string.Join(' ', System.Text.RegularExpressions.Regex.Matches(who, @"[\p{L}'-]{2,}").Select(m => m.Value).Where(names.Contains)) is { Length: > 0 } known0 ? known0 : "someone";
@@ -1717,6 +1735,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         answer = steps[0] with { Line = thought.Say };
                         next = steps.Skip(1).ToList();
                     }
+                }
+                // She got that it was meant for say chat, only the plugin didn't. Never in a whisper while claiming it was out loud.
+                if (task == null && !onlyFelt && place == Channel.Tell && thought.Say != null && !message.Contains('?') && Errand.Mentions(message) && thought.Meant.Split(';').Any(m => Errand.In(m.Trim()) is { Loud: true }))
+                {
+                    task = new Errand(Errand.Quoted(message), false, Loud: true);
+                    answer = answer with { Line = Errand.Bare(answer.Line) };
+                    ChatLog("   out loud after all, going by what she understood\n");
                 }
                 // Only what you wanted said there goes to the party.
                 var pass = task is { } job && thought.Say != null && (job.Loud || config.InParty);
@@ -2616,17 +2641,36 @@ public sealed unsafe class Plugin : IDalamudPlugin
         quietTouch -= dt;
         foreach (var (what, left) in hands.ToList()) if (left - dt <= 0) hands.Remove(what); else hands[what] = left - dt;
         if (Objects.LocalPlayer is { } me2) friends.TellHeld(present && actor.Settled && (hold.Any || embraced || hands.Count > 0), hold.By(Touch.Carry) || embraced, me2.Address, actor.Address, dt);
+        if (Objects.LocalPlayer is { } holder)
+            foreach (var (whose, on) in gripping.ToList())
+            {
+                foreach (var (what, left) in on.ToList()) if (left - dt <= 0) on.Remove(what); else on[what] = left - dt;
+                friends.TellGrip(whose, on.Count > 0, on.ContainsKey(Touch.Carry) || on.ContainsKey(Touch.Hug) || on.ContainsKey(Touch.Kiss), holder.Address, dt);
+                if (on.Count == 0) gripping.Remove(whose);
+            }
+        // An emote you do at a friend's companion: hers is on their PC, so that's where she has to hear of it.
+        if ((emoteLook -= dt) <= 0 && Objects.LocalPlayer is { } doer)
+        {
+            emoteLook = 0.1f;
+            if (reactions.Begun((Character*)doer.Address) is not 0 and var did && Targets.Target is { } at && friends.Whose(at.Address) is { } theirs && Vector3.Distance(at.Position, doer.Position) < 7f) friends.DidAt(theirs, did);
+        }
         if (!slappyKnows) return;
         var news = touches.Update(dt);
-        if (touches.Restarted) { touches.Restarted = false; hold.Clear(); hands.Clear(); embraced = false; }
+        if (touches.Restarted) { touches.Restarted = false; hold.Clear(); hands.Clear(); foreach (var on in gripping.Values) on.Clear(); embraced = false; }
         foreach (var touch in news)
         {
             // Its log hides names. While you've got someone targeted it's them, and from then on it's known what it calls them.
             var target = Targets.Target;
             if (friends.Whose(target?.Address ?? 0) is { } friend) (friendLabels[touch.Whom], herLabels) = (friend, [.. herLabels.Where(l => l != touch.Whom)]);
+            // Nobody targeted: then it's the companion right by you.
+            else if (target == null && !friendLabels.ContainsKey(touch.Whom) && !herLabels.Contains(touch.Whom) && Objects.LocalPlayer is { } self
+                     && friends.Nearest(self.Position, People().Select(p => Vector3.Distance(p.Position, self.Position)).Append(present ? Vector3.Distance(follower.Position, self.Position) : 99f).Min()) is { } nearest) friendLabels[touch.Whom] = nearest;
             if (friendLabels.TryGetValue(touch.Whom, out var whose) && (!present || target?.Address != actor.Address))
             {
                 friends.Touched(whose, touch.What, touch.Over);
+                if (!gripping.TryGetValue(whose, out var on)) gripping[whose] = on = [];
+                if (touch.Over) on.Remove(touch.What); else on[touch.What] = touch.What == Touch.Slap ? 1.2f : 120f;
+                ChatLog($"{DateTime.Now:HH:mm:ss}   slappy: {touch.What}{(touch.Over ? " over" : "")} on a friend's companion\n");
                 continue;
             }
             if (!present) continue;
@@ -2654,6 +2698,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private float heldByFriend;
 
     /// <summary>A friend did something to her on their screen. She shows how she feels about it, which they see too. The AI isn't asked for that.</summary>
+    /// <summary>A friend did an emote at her, like petting or a hug. She turns to them and reacts the way she does with you.</summary>
+    private void EmoteByFriend(ushort emote, IGameObject? who)
+    {
+        if (!present || !dressed || hold.Any || embraced || !follower.Still || !reactions.Answerable(emote)) return;
+        var reacts = reactions.Answer(emote);
+        ChatLog($"{DateTime.Now:HH:mm:ss}   a friend: {reactions.Called(emote)}{(reacts ? string.Empty : ", but she's busy")}\n");
+        if (!reacts || who == null) return;
+        if (follower.Standing && idles.Hold == null) follower.Face(MathF.Atan2(who.Position.X - follower.Position.X, who.Position.Z - follower.Position.Z));
+        Glance(who.GameObjectId, 5f);
+        if (reactions.EmotesWith(emote).FirstOrDefault() is { } name) lately.Add($"a friend of theirs did the {name} emote at you, and you reacted");
+    }
+
     private void TouchedByFriend(Touch what, bool over)
     {
         if (!present) return;
@@ -2662,6 +2718,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // She stays put for it, but not forever, in case the end of it never arrives.
         if (close) heldByFriend = over ? 0 : 60f;
         if (close == over) reactions.Feel(what);
+        if (!over) lately.Add(what switch
+        {
+            Touch.Slap => "a friend of theirs slapped you", Touch.Hand => "a friend of theirs took your hand", Touch.Hug => "a friend of theirs hugged you", Touch.Kiss => "a friend of theirs kissed you",
+            Touch.Leash => "a friend of theirs put you on a leash", Touch.Carry => "a friend of theirs picked you up", _ => "a friend of theirs petted you",
+        });
     }
 
 
