@@ -124,7 +124,7 @@ public sealed class Reasons(int seed = 0)
             var pals = a.Near.Where(p => p.Tie >= Tie.Friend && !p.Doing).ToList();
             if (pals.Count > 0) Could(Whim.Visit, 420 / Bearing.Roams(Lead), 4f * Bearing.Roams(Lead), pals[random.Next(pals.Count)].Id, "they're busy, so you kept a friend of theirs company");
             if (a.Things) Could(Whim.Explore, 360 / Bearing.Roams(Lead), 3f * Bearing.Roams(Lead), 0, "nobody needed you, so you had a look around");
-            if (!a.Bad) Could(Whim.Rest, 900, a.Seats ? 2.5f : 1.2f, 0, "you'd been standing around for ages");
+            if (!a.Bad) Could(Whim.Rest, Bearing.Follows(Lead) ? 500 : 900, Bearing.Follows(Lead) ? 4f : a.Seats ? 2.5f : 1.2f, 0, Bearing.Follows(Lead) ? "you like being at their feet when they're busy" : "you'd been standing around for ages");
             if (!a.Late && a.Near.Count < 12) Could(Whim.Dance, 1200, 1f, 0, "you were bored and nobody was looking");
         }
         if (could.Count == 0) return None;

@@ -136,8 +136,12 @@ public sealed class Lately
     public List<Entry> All => all;
     public void Load(List<Entry>? saved) { all.Clear(); all.AddRange(saved ?? []); }
 
+    /// <summary>Hears of everything that's added.</summary>
+    public Action<string>? Added;
+
     public void Add(string what, DateTime? now = null)
     {
+        Added?.Invoke(what);
         var when = now ?? DateTime.UtcNow;
         // The same again only moves it up.
         all.RemoveAll(a => a.What == what);

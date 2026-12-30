@@ -400,6 +400,60 @@ internal static class Ui
         return pressed;
     }
 
+    /// <summary>The top of something with pages: what this one is called, and arrows to turn them.</summary>
+    /// <returns>Which way to go: -1, 0 or 1.</returns>
+    public static int Flip(string title, string under, int at, int count)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var (from, width, side, turn) = (ImGui.GetCursorScreenPos(), Width, S(28), 0);
+        using (Heading?.Invoke()) { draw.AddText(from, C(Text), title); headingHeight = ImGui.GetTextLineHeight(); }
+        if (under.Length > 0) draw.AddText(from + new Vector2(0, headingHeight + S(3)), C(Accent), under);
+        var place = $"{at + 1} / {count}";
+        var middle = MathF.Max(S(52), ImGui.CalcTextSize(place).X + S(14));
+        bool Arrow(string id, float x, int way, bool can)
+        {
+            ImGui.SetCursorScreenPos(from + new Vector2(x, 0));
+            if (!can) ImGui.BeginDisabled();
+            var pressed = ImGui.InvisibleButton(id, new Vector2(side, side));
+            if (!can) ImGui.EndDisabled();
+            var over = can && ImGui.IsItemHovered();
+            var mid = from + new Vector2(x + side / 2f, side / 2f);
+            if (over) draw.AddRectFilled(mid - new Vector2(side, side) / 2f, mid + new Vector2(side, side) / 2f, C(Vector4.One, 0.08f), S(Round));
+            var (a, ink) = (S(5), C(over ? Text : Label, can ? 1f : 0.3f));
+            draw.AddLine(mid + new Vector2(-way * a / 2f, -a), mid + new Vector2(way * a / 2f, 0), ink, S(1.6f));
+            draw.AddLine(mid + new Vector2(way * a / 2f, 0), mid + new Vector2(-way * a / 2f, a), ink, S(1.6f));
+            return pressed && can;
+        }
+        if (Arrow("##back", width - side * 2 - middle, -1, at > 0)) turn = -1;
+        if (Arrow("##on", width - side, 1, at < count - 1)) turn = 1;
+        draw.AddText(from + new Vector2(width - side - middle / 2f - ImGui.CalcTextSize(place).X / 2f, (side - ImGui.GetTextLineHeight()) / 2f), C(Faint), place);
+        var low = from.Y + headingHeight + S(under.Length > 0 ? 34 : 14);
+        draw.AddLine(new Vector2(from.X, low), new Vector2(from.X + width, low), C(Edge));
+        ImGui.SetCursorScreenPos(new Vector2(from.X, low + S(14)));
+        return turn;
+    }
+
+    /// <summary>Something longer to read, with room between the lines.</summary>
+    public static void Read(string text)
+    {
+        // Short lines are easier on the eyes than ones across a wide window.
+        var wide = MathF.Min(Width, S(520));
+        var draw = ImGui.GetWindowDrawList();
+        var step = ImGui.GetTextLineHeight() * 1.45f;
+        foreach (var part in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var at = ImGui.GetCursorScreenPos();
+            var (line, y) = (string.Empty, 0f);
+            foreach (var word in part.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (line.Length > 0 && ImGui.CalcTextSize($"{line} {word}").X > wide) { draw.AddText(at + new Vector2(0, y), C(Text, 0.92f), line); (line, y) = (word, y + step); }
+                else line = line.Length > 0 ? $"{line} {word}" : word;
+            }
+            draw.AddText(at + new Vector2(0, y), C(Text, 0.92f), line);
+            ImGui.Dummy(new Vector2(wide, y + step + S(6)));
+        }
+    }
+
     /// <summary>How much of something is used up.</summary>
     public static void Bar(float part, string tip)
     {

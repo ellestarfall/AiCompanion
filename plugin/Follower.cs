@@ -1338,7 +1338,10 @@ public sealed class Follower(IWorld world, int seed = 0)
     private Vector3 Right => new(-heading.Z, 0, heading.X);
 
     private Vector3 Slot(float s, float distance)
-        => playerGround + Right * (s * distance * 0.75f) - heading * (distance * (s == 0 ? 0.9f : 0.35f));
+        => playerGround + Right * (s * distance * 0.75f) - heading * (distance * (s == 0 ? 0.9f : Behind));
+
+    /// <summary>How far behind you she walks when she's at your side, as a part of the distance. Below zero is ahead of you.</summary>
+    public float Behind { get; set; } = 0.35f;
 
     private bool FindSlot(float distance)
     {

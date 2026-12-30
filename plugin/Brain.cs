@@ -247,6 +247,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Where you stand, whom you're turned to and what you're doing are three separate things, and an order only changes the one it's about. "Look at her" while you dance is only "turn towards person 1": you go on dancing, on the same spot. You stay turned to whoever they said until they say otherwise. After something short, like a hug, a slap or a wave at someone, you go back by yourself to where you were and what you were doing, so don't add that.
         You notice what goes on around you, like anyone would: who turned up or left, who's dancing, who did something to you. It's in what happened lately. Mention it when it fits, and don't act surprised by things you already know. Things you did by yourself while they were busy are in there too: if they ask what you've been up to, that's what.
         That is all you can see. Never name objects, people or obstacles around you that you haven't been told about.
+        You keep a diary with a page for every day, and {{player}} can read it. If they bring up something from it, you did write that.
         You also get notes you've kept about them from before. You have many more than you're shown: these are the ones that have to do with this moment. Use these naturally when they fit. Don't list them unless asked.
 
         Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "now": "what's going on between you two, up to date", "roleplay": false, "where": "same", "say": "what you type back", "do": ["actions, in order"], "remember": ["new lasting facts, each by itself, or none"], "matters": 2, "forget": 0, "learned": "", "attitude": "", "order": []}
@@ -390,7 +391,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var found = memory.About(about, Remember, Pages);
         // New, or wiped. An AI fills that with stories if it isn't told.
         var blank = pages.Length == 0 && found.Count == 0 && said.Count < 40 ? "You two have only just begun talking, and you remember nothing from before what's written here. Don't act as if there were more. If something from earlier comes up, say you don't remember it.\n\n" : string.Empty;
-        return blank + (pages.Length > 0 ? $"Your diary, about the last times you talked:\n{string.Join("\n", pages.Select(p => $"- {p.When.ToString("MMMM d", System.Globalization.CultureInfo.InvariantCulture)}: {p.Text}"))}\n\n" : string.Empty)
+        var latest = memory.Diary().Where(d => d.Mood.Length > 0).TakeLast(1).ToList();
+        return blank + string.Concat(latest.Select(d => $"The last page in your diary, {(d.Date == Memory.DayOf(DateTime.Now) ? "from earlier today" : $"for {d.Date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}")}: {d.Text.Replace('\n', ' ')}\n\n")) + (pages.Length > 0 ? $"What you noted down about the last times you talked:\n{string.Join("\n", pages.Select(p => $"- {p.When.ToString("MMMM d", System.Globalization.CultureInfo.InvariantCulture)}: {p.Text}"))}\n\n" : string.Empty)
                + (found.Count > 0 ? $"From long ago, and it may have to do with this:\n{string.Join("\n", found.Select(f => $"- {f}"))}\n\n" : string.Empty);
     }
 
@@ -523,6 +525,65 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
 
     /// <summary>For the log.</summary>
     public Action<string>? Wrote;
+
+    private int paging;
+    private DateTime pageAgain;
+
+    /// <summary>Writes the diary page for a day, if one is due. Costs one question to the AI, and nobody waits for it.</summary>
+    /// <param name="lead">How she is right now, like in a chat, so the diary sounds like her.</param>
+    public void KeepDiary(Keys keys, string name, string player, int bratty, int lead)
+    {
+        if (!keys.Any || DateTime.UtcNow < pageAgain || memory.DayToWrite() is not { } date || Interlocked.Exchange(ref paging, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var wipes = memory.Wipes;
+                var upto = DateTime.Now;
+                var (said, events, before) = memory.DayOfHers(date);
+                var over = date < Memory.DayOf(upto);
+                if (!over && before != null) (said, events) = ([.. said.Where(l => l.When > before.Written)], [.. events.Where(e => e.When > before.Written)]);
+                else before = over ? null : before;
+                var level = AiCompanion.Attitude.Of(bratty, lead, Self, Attitude);
+                var rules = $$"""
+                    You are {{name}}, a character in Final Fantasy XIV, and you're writing the page for {{date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}} in your diary. {{player}} is your owner and the person you spend your days with. They can read it, and you know that, but you write it for yourself.
+                    {{Persona.Core(level.Sass, level.Lead)}}
+                    Write it like a real diary: what the day was like, what you did, who you met, what {{player}} said or did that stuck with you, what annoyed you, what you liked, what you've learned about them, what you're looking forward to. How you felt goes in between, not in a list. Tell it as a story of the day and leave out what doesn't matter: single orders, small talk, every change of weather. One little thing told well beats five things listed.
+                    You may be funny, petty, soft or dramatic, whatever goes with who you are. It's written a bit more carefully than you type in chat: real sentences with capitals and full stops, but your own words and your own humor. No "Dear diary", no date, no heading, no summary at the end.
+                    Only what's really there. Don't make up events, people or things that were said. If hardly anything happened, it's a short page. If something is between the lines, you may wonder about it.
+                    If it got sexual, at most say that you two flirted, and nothing about what was said or done.
+                    You're an adult, and so is {{player}}, whatever you are to each other.
+                    60 to 170 words, in one to three paragraphs with " | " in between.
+                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew, with the new things worked in and nothing that matters lost: {before.Text.Replace("\n", " | ")}")}}
+                    Answer only with JSON: {"think": "", "asked": [], "now": "", "roleplay": false, "where": "same", "say": "the page", "do": [], "remember": [], "matters": 2, "forget": 0, "learned": "", "attitude": "how the day felt to you, in one to three words", "order": []}
+                    """;
+                var all = said.Select(l => (When: l.When ?? upto, Text: l.Own ? $"({name} spoke up without being asked. {l.Text})" : $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))
+                    .Concat(events.Select(e => (e.When, Text: $"(what happened to {name}, who is \"you\" here, while \"they\" is {player}: {e.Text})"))).OrderBy(x => x.When).Select(x => $"{x.When:HH:mm} {x.Text}");
+                var talk = new List<Memory.Line> { new(false, string.Join("\n", all)) };
+                var google = new JsonObject
+                {
+                    ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules }) },
+                    ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = talk[0].Text }) }),
+                    ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 3000 },
+                }.ToJsonString();
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                limit.CancelAfter(TimeSpan.FromSeconds(60));
+                foreach (var route in await Ready(keys, 3, limit.Token).ConfigureAwait(false))
+                {
+                    var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
+                    if (result.Thought is not { All.Length: > 30 } page) continue;
+                    if (memory.Wipes != wipes) return;
+                    memory.WriteDay(new Memory.Day(date, Regex.Replace(page.All, @"\s*\|\s*", "\n"), page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "quiet", upto));
+                    Wrote?.Invoke($"diary page for {date:yyyy-MM-dd}, {page.All.Length} letters");
+                    return;
+                }
+                pageAgain = DateTime.UtcNow.AddMinutes(15);
+            }
+            catch (OperationCanceledException) { pageAgain = DateTime.UtcNow.AddMinutes(15); }
+            catch (Exception e) { pageAgain = DateTime.UtcNow.AddHours(1); Wrote?.Invoke($"diary page failed: {e.Message}"); }
+            finally { Interlocked.Exchange(ref paging, 0); }
+        });
+    }
 
     /// <summary>Every forty messages or so she writes down what it was about, while nobody's waiting. It's one more question to the AI, a short one.</summary>
     private void WriteDiary(Keys keys, string name, string player)

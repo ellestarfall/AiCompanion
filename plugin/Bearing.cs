@@ -20,6 +20,21 @@ public static class Bearing
     /// <summary>How long she lets you wait for an answer. Somebody eager types at once.</summary>
     public static float Takes(int lead) => Slide(lead, 0.8f, 1.25f);
 
+    /// <summary>How far behind you she walks, as a part of her distance. Whoever leads is a little ahead.</summary>
+    public static float Trails(int lead) => Slide(lead, 0.6f, -0.15f, 0.35f);
+    /// <summary>How long until she writes first. Neither of the two likes to wait as long as somebody who's fine by herself.</summary>
+    public static double Misses(int lead) => Slide(lead, 0.75f, 0.6f);
+
+    /// <summary>How she takes an order. She does it either way.</summary>
+    public static string Told(int lead) => lead switch
+    {
+        < 15 => " Being told what to do is what you want most: be eager, a bit breathless about it, and hope you've done it well.",
+        < 38 => " You're glad they decided for you, and it shows.",
+        >= 86 => " You're the one in charge, so you do it as a favor you've decided to grant, calmly, and you may name what you want for it.",
+        >= 63 => " You do it, but like it was your call, and with a word about how it's done properly.",
+        _ => string.Empty,
+    };
+
     public static bool Leads(int lead) => lead >= 63;
     public static bool Follows(int lead) => lead < 38;
 

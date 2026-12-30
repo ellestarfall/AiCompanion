@@ -14,7 +14,10 @@ public sealed class Memory
     public sealed record Line(bool Hers, string Text, DateTime? When = null, string? Place = null, bool Own = false);
     /// <summary>A few sentences about a stretch of talk, so she still knows about it when the words themselves are long gone.</summary>
     public sealed record Page(DateTime When, string Text);
-    private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null, Page? Now = null);
+    private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null, Page? Now = null, List<Day>? Days = null, List<Page>? Events = null);
+    /// <summary>One page of the diary you can read: a whole day the way she saw it.</summary>
+    /// <param name="Written">What happened after this isn't in it yet.</param>
+    public sealed record Day(DateTime Date, string Text, string Mood, DateTime Written);
     /// <summary>How much a note matters, from 1 for something passing to 3 for something she'd never forget, and when she made it.</summary>
     public sealed record Weight(int Matters, DateTime When);
 
@@ -29,6 +32,77 @@ public sealed class Memory
     private readonly Dictionary<string, Weight> weights = [];
     private int undigested;
     private Page? now;
+    private readonly List<Day> days = [];
+    // What happened, for the day's page. Only the last few days.
+    private readonly List<Page> events = [];
+    private DateTime eventsSaved = DateTime.Now;
+
+    /// <summary>A night out belongs to the evening it began.</summary>
+    public static DateTime DayOf(DateTime when) => when.AddHours(-5).Date;
+
+    /// <summary>Something happened to her or around her.</summary>
+    public void Happened(string what, DateTime? when = null)
+    {
+        lock (gate)
+        {
+            var time = when ?? DateTime.Now;
+            if (events.Any(e => e.Text == what && time - e.When < TimeSpan.FromHours(1))) return;
+            events.Add(new Page(time, what));
+            events.RemoveAll(e => (time - e.When).TotalDays > 4);
+            if (events.Count > 500) events.RemoveAt(0);
+            if (time - eventsSaved > TimeSpan.FromMinutes(5)) { eventsSaved = time; Save(); }
+        }
+    }
+
+    /// <summary>The day whose page is to be written or gone on with now. A day that's over always gets finished, today's grows a few times.</summary>
+    public DateTime? DayToWrite(DateTime? at = null)
+    {
+        lock (gate)
+        {
+            var time = at ?? DateTime.Now;
+            var today = DayOf(time);
+            foreach (var group in talk.Where(l => l.When != null).Select(l => (When: l.When!.Value, Said: true)).Concat(events.Select(e => (e.When, Said: false))).GroupBy(x => DayOf(x.When)).OrderBy(g => g.Key))
+            {
+                if ((today - group.Key).Days > 3) continue;
+                var page = days.FirstOrDefault(d => d.Date == group.Key);
+                var fresh = group.Where(x => page == null || x.When > page.Written).ToList();
+                var (said, all) = (fresh.Count(x => x.Said), fresh.Count);
+                if (group.Key < today ? page == null ? said >= 4 || all >= 6 : said >= 4 || all >= 8
+                    : (said >= 12 || all >= 20) && time - (page?.Written ?? fresh.Min(x => x.When)) > (page == null ? TimeSpan.FromMinutes(40) : TimeSpan.FromHours(3))) return group.Key;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>Everything she has for a day's page: what was said, and what happened.</summary>
+    public (List<Line> Said, List<Page> Events, Day? Page) DayOfHers(DateTime date)
+    {
+        lock (gate) return ([.. old.Concat(talk).Where(l => l.When is { } w && DayOf(w) == date).TakeLast(170)], [.. events.Where(e => DayOf(e.When) == date).TakeLast(60)], days.FirstOrDefault(d => d.Date == date));
+    }
+
+    public void WriteDay(Day day)
+    {
+        lock (gate)
+        {
+            days.RemoveAll(d => d.Date == day.Date);
+            days.Add(day);
+            days.Sort((a, b) => a.Date.CompareTo(b.Date));
+            Save();
+        }
+    }
+
+    /// <summary>Her diary from the first page to the last. Days from before she wrote whole pages have what she'd noted down then.</summary>
+    public List<Day> Diary()
+    {
+        lock (gate)
+        {
+            var today = DayOf(DateTime.Now);
+            return [.. days.Concat(diary.GroupBy(p => DayOf(p.When)).Where(g => g.Key < today && days.All(d => d.Date != g.Key)).Select(g => new Day(g.Key, string.Join("\n", g.Select(p => p.Text)), string.Empty, g.Max(p => p.When)))).OrderBy(d => d.Date)];
+        }
+    }
+
+    /// <summary>Goes up with every new page, so the window needn't ask for all of them all the time.</summary>
+    public (int, DateTime) DiaryMark { get { lock (gate) return (days.Count + diary.Count * 10000 + Wipes * 100000000, days.Count > 0 ? days.Max(d => d.Written) : default); } }
 
     /// <summary>What's going on between you two, in a few sentences, as she sees it. She brings it up to date with every answer, so she never has to work it out again from scratch.</summary>
     public Page? Now { get { lock (gate) return now; } }
@@ -77,6 +151,8 @@ public sealed class Memory
             notes.AddRange((saved.Notes ?? []).Where(n => !string.IsNullOrWhiteSpace(n)));
             talk.AddRange((saved.Talk ?? []).Where(l => !string.IsNullOrWhiteSpace(l?.Text)).Select(Kept));
             now = saved.Now;
+            days.AddRange((saved.Days ?? []).Where(d => !string.IsNullOrWhiteSpace(d?.Text)));
+            events.AddRange((saved.Events ?? []).Where(e => !string.IsNullOrWhiteSpace(e?.Text)));
             diary.AddRange((saved.Diary ?? []).Where(p => !string.IsNullOrWhiteSpace(p?.Text)));
             // From before she kept a diary: she catches up on what's still there.
             undigested = saved.Diary == null ? talk.Count : saved.Undigested;
@@ -149,6 +225,8 @@ public sealed class Memory
             old.Clear();
             diary.Clear();
             now = null;
+            days.Clear();
+            events.Clear();
             undigested = 0;
             Save();
             try { if (path.Length > 0) { File.Delete(path + ".broken"); File.Delete(OldPath); } } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -256,7 +334,7 @@ public sealed class Memory
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // Written next to it and swapped in, so a crash can't leave half a file.
-            File.WriteAllText(path + ".new", JsonSerializer.Serialize(new Saved(notes, talk, diary, undigested, weights, now)));
+            File.WriteAllText(path + ".new", JsonSerializer.Serialize(new Saved(notes, talk, diary, undigested, weights, now, days, events)));
             File.Move(path + ".new", path, true);
             Problem = string.Empty;
         }

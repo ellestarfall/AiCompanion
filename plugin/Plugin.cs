@@ -124,7 +124,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.66.0";
+    private const string Version = "0.67.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -275,6 +275,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         moments.Greeted = config.Greeted;
         brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
+        lately.Added = what => memory.Happened(what);
         brain.Wrote = line => ChatLog($"{DateTime.Now:HH:mm:ss}   {line}\n");
         ReadKeys();
         wardrobe = new Wardrobe(PluginInterface, Log, config.Off ??= [], config.Looks ??= [], item => item <= uint.MaxValue && Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow((uint)item, out var row) && row.Name.ExtractText().Contains("Emperor's New"), () => PluginInterface.SavePluginConfig(config));
@@ -2231,7 +2232,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Notice(Character* you, IGameObject player, bool targeted)
     {
         var did = reactions.Notice(you, Vector3.Distance(player.Position, follower.Position), targeted, Targets.Target != null && !targeted, out var beckoned);
-        if (did != 0) mind.React(player.GameObjectId, reactions.AnswersTo(did), Focus.Layer.You, $"your {reactions.Called(did).Split('/')[^1]}", reactions.IsHug(did));
+        if (did != 0) mind.React(player.GameObjectId, Reactions.As(reactions.AnswersTo(did), Leading), Focus.Layer.You, $"your {reactions.Called(did).Split('/')[^1]}", reactions.IsHug(did));
         if (!beckoned || reactions.Held is { Planted: true }) return;
         askedToStay = string.Empty;
         mind.Obey([new Answer(string.Empty, Wish.Go)], Focus.Layer.You);
@@ -2312,6 +2313,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             reasonIn += dt;
             var act = default(Reasons.Act);
             reasons.Lead = Leading;
+            follower.Behind = Bearing.Trails(Leading);
             if (reasonIn >= 0.25f)
             {
                 act = reasons.Update(new(calm && (follower.Still || follower.Wandering), onFeet && !mind.ToldToStay && !follower.Wandering && idles.Hold == null && follower.PlayerSettled && Vector3.Distance(player.Position, follower.Position) < 8f,
@@ -2348,7 +2350,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 case Reasons.Whim.Stroll: lately.Add($"you took a little walk by yourself, because {act.Why}"); mind.Roam(reasons.Between(18f, 45f)); break;
                 case Reasons.Whim.Closer:
                     // Whoever leads steps in front of you, whoever follows comes to your side.
-                    if (!Bearing.Leads(Leading) || !mind.Try(new Mind.Place { Kind = Mind.At.ByYou, Side = Spot.Front, You = player.Position }, new Mind.Turn(player.GameObjectId), null, false, reasons.Between(20f, 40f), [], $"steps in front of you, because {act.Why}")) mind.ComeBeside();
+                    if (!Bearing.Leads(Leading) || !mind.Try(new Mind.Place { Kind = Mind.At.ByYou, Side = Spot.Front, You = player.Position }, new Mind.Turn(player.GameObjectId), null, false, reasons.Between(20f, 40f), [.. new[] { "beckon", "poke", "pet" }.Where(reactions.Knows).OrderBy(_ => Random.Shared.Next()).Take(1)], $"steps in front of you, because {act.Why}")) mind.ComeBeside();
                     break;
                 case Reasons.Whim.Visit when near.FirstOrDefault(p => p.GameObjectId == act.Who) is { } pal && Vector3.Distance(pal.Position, player.Position) < 6f:
                     var hello0 = new[] { "wave", "poke", "chuckle", "blow kiss", "happy", "bow", "greeting", "joy" }.Where(reactions.Knows).ToArray();
@@ -2360,7 +2362,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     if (mind.Try(new Mind.Place { Kind = Mind.At.Spot, Here = thing.At, Inside = false, Look = thing.At }, null, null, false, reasons.Between(12f, 28f), [], $"has a look at {thing.Name}, because {act.Why}")) lately.Add($"by yourself you went to look at the {thing.Name}, because {act.Why}");
                     break;
                 case Reasons.Whim.Rest:
-                    if (mind.Try(new Mind.Place { Kind = Mind.At.Spot, Here = follower.Position, Facing = follower.Rotation }, null, null, true, reasons.Between(50f, 120f), [], $"sits down for a while, because {act.Why}")) lately.Add($"you sat down for a while, because {act.Why}");
+                    if (mind.Try(Bearing.Follows(Leading) ? new Mind.Place { Kind = Mind.At.ByYou, Side = Spot.Beside, You = player.Position } : new Mind.Place { Kind = Mind.At.Spot, Here = follower.Position, Facing = follower.Rotation }, null, null, true, reasons.Between(50f, 120f), [], $"sits down for a while, because {act.Why}")) lately.Add($"you sat down for a while, because {act.Why}");
                     break;
                 case Reasons.Whim.Dance:
                     if (mind.Try(new Mind.Place { Kind = Mind.At.Spot, Here = follower.Position, Facing = follower.Rotation }, null, new Mind.Deed("dance", false, false), false, reasons.Between(20f, 40f), [], $"dances a little by herself, because {act.Why}")) lately.Add($"you danced a little by yourself, because {act.Why}");
@@ -2383,7 +2385,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // One order at a time.
         if (demands.Open != null) there = false;
         var bosses = orders.Update(Orders.Often(Leading), quiet, config.Unanswered, there, dt);
-        if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt)) return;
+        if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt, Leading)) return;
         reaching.Again();
         config.LastWords = DateTime.UtcNow;
         config.Unanswered++;
@@ -3297,7 +3299,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (close == touch.Over && Objects.LocalPlayer is { } hand)
             {
                 var (from, by) = (hand.GameObjectId, touch.What);
-                void Answers() => mind.React(from, Reactions.AnswersTo(by), Focus.Layer.You, $"your {by.ToString().ToLowerInvariant()}");
+                void Answers() => mind.React(from, Reactions.AnswersTo(by, Leading), Focus.Layer.You, $"your {by.ToString().ToLowerInvariant()}");
                 // After a hug she's only just been let go of.
                 if (close) soon.Add((0.35f, Answers)); else Answers();
             }
@@ -4188,6 +4190,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if ((coreIn -= dt) > 0) return;
         coreIn = 60f;
+        if (keys.Any && !thinking && Objects.LocalPlayer is { } writes && !Condition[ConditionFlag.BetweenAreas])
+        {
+            (brain.Self, brain.Attitude) = (config.Self ??= new(), config.Attitude ??= string.Empty);
+            var pen = spawnedName.Length > 0 ? spawnedName : config.Name.Length > 0 ? config.Name : "Tina";
+            brain.KeepDiary(keys, pen.Split(' ')[0], writes.Name.TextValue.Split(' ')[0], config.Bratty, config.Lead);
+        }
         if (coring || !keys.Any || !present || thinking || mindLine >= 0) return;
         var self = config.Self ??= new();
         var (fresh, big) = memory.NewSince(config.CoreAt);
@@ -4233,6 +4241,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         [
             new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
             new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", config.SyncPaused ? "off" : online > 0 ? $"{online}" : string.Empty, config.SyncPaused ? "Paused" : online > 0 ? $"{online} online" : string.Empty),
+            new('D', Icon(FontAwesomeIcon.Book), "Diary"),
         ], ref mainPage, (present ? "Here" : wanted ? "On her way" : "Away", present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint), page =>
         {
             switch (page)
@@ -4240,6 +4249,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 case 'C': DrawCharacter(); break;
                 case 'K': DrawKeys(); break;
                 case 'F': DrawFriends(); break;
+                case 'D': DrawDiary(); break;
                 default: DrawHome(); break;
             }
         }, () => Resize(true));
@@ -4351,6 +4361,30 @@ public sealed unsafe class Plugin : IDalamudPlugin
         config.Open = (int)open0;
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
         Ui.EndCard();
+    }
+
+    private List<Memory.Day> diaryPages = [];
+    private (int, DateTime) diaryMark = (-1, default);
+    // The day that's open, or nothing for the latest.
+    private DateTime? diaryAt;
+
+    /// <summary>Her diary, only to read.</summary>
+    private void DrawDiary()
+    {
+        if (memory.DiaryMark is var mark && mark != diaryMark) (diaryMark, diaryPages) = (mark, memory.Diary());
+        if (diaryPages.Count == 0)
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
+            ImGui.TextDisabled(keys.Any ? "She hasn't written anything yet. The first page comes once you two have talked for a while." : "She needs an AI key to write a diary.");
+            ImGui.PopTextWrapPos();
+            return;
+        }
+        var at = diaryAt is { } open && diaryPages.FindIndex(d => d.Date == open) is >= 0 and var found ? found : diaryPages.Count - 1;
+        var page = diaryPages[at];
+        var english = System.Globalization.CultureInfo.InvariantCulture;
+        var turn = Ui.Flip(page.Date.ToString(page.Date.Year == DateTime.Now.Year ? "dddd, MMMM d" : "MMMM d, yyyy", english), page.Mood, at, diaryPages.Count);
+        if (turn != 0) diaryAt = at + turn == diaryPages.Count - 1 ? null : diaryPages[at + turn].Date;
+        Ui.Read(page.Text);
     }
 
     private void DrawKeys()

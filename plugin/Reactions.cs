@@ -323,10 +323,24 @@ internal sealed unsafe class Reactions(IDataManager data)
         return true;
     }
 
-    /// <summary>How she takes being touched.</summary>
-    public static string[] AnswersTo(Touch what) => [.. (what switch
+    /// <summary>The same answers, but the way she is: whoever follows gets flustered, whoever leads keeps her cool.</summary>
+    public static string[] As(string[] answers, int lead)
     {
-        Touch.Slap => new[] { Shocked, Upset, Huh },
+        var (soft, cool) = (new[] { $"#{Blush}", $"#{Shocked}" }, new[] { $"#{Huh}", $"#{Chuckle}", $"#{Happy}" });
+        var fits = Bearing.Leads(lead) ? answers.Where(a => !soft.Contains(a)).ToArray() : Bearing.Follows(lead) ? answers.Where(a => !cool.Contains(a) || a == $"#{Happy}").ToArray() : answers;
+        return fits.Length > 0 ? fits : answers;
+    }
+
+    /// <summary>How she takes being touched.</summary>
+    /// <param name="lead">From submissive (0) to dominant (100).</param>
+    public static string[] AnswersTo(Touch what, int lead = 50) => [.. (what switch
+    {
+        Touch.Slap when Bearing.Leads(lead) => new[] { Huh, Chuckle },
+        Touch.Slap when Bearing.Follows(lead) => [Shocked, Blush],
+        Touch.Kiss when Bearing.Leads(lead) => [Happy, Chuckle],
+        Touch.Ears or Touch.Poke or Touch.Tail or Touch.Hair when Bearing.Leads(lead) => [Huh, Chuckle],
+        Touch.Ears or Touch.Poke or Touch.Tail or Touch.Hair when Bearing.Follows(lead) => [Blush, Shocked],
+        Touch.Slap => [Shocked, Upset, Huh],
         Touch.Ears or Touch.Poke => [Chuckle, Blush, Huh],
         Touch.Tail or Touch.Hair => [Shocked, Huh, Upset],
         Touch.Hug => [Hug],
