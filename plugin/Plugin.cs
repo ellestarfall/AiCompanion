@@ -122,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.63.2";
+    private const string Version = "0.63.3";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -857,6 +857,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void PartyLine(string text)
     {
         if (PartyTalk.ForHer(HerName(text), spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address), [.. party.Select(m => m.Name).Where(n => n != Objects.LocalPlayer?.Name.TextValue), .. pretends.Select(x => x.Name).Where(n => n != spawnedName)]) is not { } hers) return;
+        archive.ToHer(text);
         Hear(hers, false, true);
     }
 
@@ -1143,13 +1144,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
         brain.Said(reply, "A quick reply while you were distracted.", Mark(answerIn));
     }
 
+    /// <summary>She starts over, with nothing in her head: neither what she learned nor what you wrote down about her. The game's chat that was kept stays, and so do her settings.</summary>
     private void WipeMemory()
     {
+        // What you two said in party or say chat goes too. The rest of the game's chat stays.
+        List<string> names = [spawnedName, config.Name, .. Sheet.Names(config.Self?.Her)];
+        var yours = Objects.LocalPlayer?.Name.TextValue ?? string.Empty;
+        System.Threading.Tasks.Task.Run(() => archive.ForgetHer([.. names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct()], yours)).ContinueWith(t => later.Enqueue(() => ChatLog($"{DateTime.Now:HH:mm:ss}   her memory was wiped, with {(t.IsCompletedSuccessfully ? t.Result : 0)} lines of the kept chat that were between you two\n")));
         unread.Clear();
         memory.Clear();
         faces.Forget();
         moments.Greeted.Clear();
-        archive.Clear();
         lately.Clear();
         deeds.Clear();
         demands.Load(null, null);
@@ -1161,16 +1166,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
         config.Tricks.Clear();
         config.Rules?.Clear();
         config.CoreAt = default;
-        // What she put there came from her memory, so it goes too. What you wrote stays.
-        if (config.Self is { } mind) foreach (var part in Sheet.Parts) mind[part.Letter] = string.Join('\n', mind.Lines(part.Letter).Where(l => !mind.IsHers(l)));
-        config.Self?.Hers?.Clear();
-        config.Self?.Gone?.Clear();
+        config.RulesSeen?.Clear();
+        config.Spots?.Clear();
+        // Her whole mind menu, your lines and hers.
+        config.Self = new Sheet();
+        brain.Self = config.Self;
+        brain.Attitude = string.Empty;
+        (mindLine, mindText, learnedOpen) = (-1, string.Empty, string.Empty);
         config.Answers?.Clear();
         PluginInterface.SavePluginConfig(config);
-        // The log has the same things in it, so that goes too.
+        // The plugin's own log has all you two whispered in it, so that goes too.
         try { File.Delete(ChatLogPath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't delete the chat log."); }
         chatLogOpen = false;
         loggedNotes = string.Empty;
+        // Or a reload would bring back what happened lately.
+        SaveNow(true);
         // An answer still on its way belongs to what she just forgot.
         asked++;
         thinking = false;
@@ -3891,7 +3901,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var sure = true;
         if (!ImGui.BeginPopupModal("Wipe her memory?", ref sure, ImGuiWindowFlags.AlwaysAutoResize)) return;
-        ImGui.TextUnformatted("She'll forget everything about you and all your conversations, and the chat she kept is deleted.\nThis can't be undone.");
+        ImGui.TextUnformatted("She'll forget everything: your conversations, her notes and diary, rules, phrases,\nand all that's written in her mind menu, by you or by her.\nWhat you two said to each other goes from the saved chat too.\nOther people's chat and her settings stay. This can't be undone.");
         ImGui.Spacing();
         if (Ui.Button(string.Empty, "Yes, Wipe It", Ui.Kind.Danger))
         {

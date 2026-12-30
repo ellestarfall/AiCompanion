@@ -53,6 +53,72 @@ public sealed class Archive(string folder)
         }
     }
 
+    /// <summary>What you just said in party or say chat was meant for her. That's marked, so it can be told from the rest later.</summary>
+    public void ToHer(string text)
+    {
+        var end = "\t" + Flat(text);
+        lock (gate)
+            for (var i = waiting.Count - 1; i >= Math.Max(0, waiting.Count - 30); i--)
+                if (waiting[i].Line.EndsWith(end, StringComparison.Ordinal) && waiting[i].Line[8] == '\t') { waiting[i] = (waiting[i].When, waiting[i].Line.Insert(8, "*")); return; }
+    }
+
+    /// <summary>Takes out what you and she said to each other, and leaves everything else as it is.</summary>
+    /// <param name="hers">Her names.</param>
+    /// <param name="yours">Your character's name, or nothing if that isn't known.</param>
+    /// <returns>How many lines that were.</returns>
+    public int ForgetHer(IReadOnlyCollection<string> hers, string yours)
+    {
+        Save();
+        var names = hers.Where(n => n.Trim().Length > 2).Select(n => n.Trim()).ToList();
+        var calls = names.Select(n => n.Split(' ')[0]).Where(n => n.Length > 2).Distinct(StringComparer.OrdinalIgnoreCase).Select(Regex.Escape).ToList();
+        var called = calls.Count == 0 ? null : new Regex($@"(?<![\p{{L}}'])(?:{string.Join('|', calls)})(?!\p{{L}})", RegexOptions.IgnoreCase);
+        bool Hers(string who) => names.Any(n => n.Contains(' ') ? who.Contains(n, StringComparison.OrdinalIgnoreCase) : who.Equals(n, StringComparison.OrdinalIgnoreCase));
+        var gone = 0;
+        lock (gate)
+        {
+            if (!Directory.Exists(folder)) return 0;
+            foreach (var file in Directory.GetFiles(folder, "????-??-??.txt"))
+                try
+                {
+                    var lines = File.ReadAllLines(file);
+                    var parts = lines.Select(l => l.Split('\t')).ToList();
+                    var keep = new List<string>(lines.Length);
+                    for (var i = 0; i < lines.Length; i++)
+                    {
+                        var p = parts[i];
+                        if (p.Length != 4) { keep.Add(lines[i]); continue; }
+                        var you = yours.Length > 2 && p[2].Contains(yours, StringComparison.OrdinalIgnoreCase);
+                        // Hers, marked as meant for her, with her name in it, or right before an answer of hers.
+                        if (Hers(p[2]) || p[0].EndsWith('*') || you && p[1] is "party" or "say" && (called?.IsMatch(p[3]) == true || Answered(i))) gone++; else keep.Add(lines[i]);
+                    }
+                    if (keep.Count == lines.Length) continue;
+                    // Swapped in whole, so a crash can't leave half of it.
+                    File.WriteAllLines(file + ".new", keep);
+                    File.Move(file + ".new", file, true);
+
+                    bool Answered(int at)
+                    {
+                        for (var n = at + 1; n < parts.Count; n++)
+                        {
+                            if (parts[n].Length != 4 || parts[n][1] != parts[at][1]) continue;
+                            return Hers(parts[n][2]) && Time(parts[n][0]) - Time(parts[at][0]) is var later && later >= TimeSpan.Zero && later < TimeSpan.FromSeconds(40);
+                        }
+                        return false;
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try
+            {
+                if (File.Exists(PeoplePath)) File.WriteAllLines(PeoplePath, File.ReadAllLines(PeoplePath).Where(p => !Hers(p)));
+                people = null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return gone;
+    }
+
+    private static TimeSpan Time(string at) => TimeSpan.TryParse(at.TrimEnd('*'), out var time) ? time : TimeSpan.Zero;
+
     public void Clear()
     {
         lock (gate)
@@ -120,7 +186,7 @@ public sealed class Archive(string folder)
                         if (!hers) continue;
                     }
                     // Private messages from other people are kept, but they stay on this PC.
-                    if (line.Length < 14 || line.AsSpan(8).StartsWith("\ttell\t")) continue;
+                    if (line.Length < 14 || line.AsSpan(8).TrimStart('*').StartsWith("\ttell\t")) continue;
                     var text = line.AsSpan(line.LastIndexOf('\t') + 1);
                     var score = 0;
                     foreach (var word in first) if (text.Contains(word, StringComparison.OrdinalIgnoreCase)) score += 3;
@@ -133,7 +199,7 @@ public sealed class Archive(string folder)
         var best = found.OrderByDescending(f => f.Score).ThenByDescending(f => f.Day).Take(400).Select(f => (f.Day, Parts: f.Line.Split('\t'))).Where(f => f.Parts.Length == 4).Select(f =>
             {
                 var has = Recall.Words(f.Parts[3]);
-                return (Score: 3.0 * said.Count(has.Contains) + wider.Count(has.Contains), When: f.Day + (TimeSpan.TryParse(f.Parts[0], out var time) ? time : TimeSpan.Zero), f.Parts);
+                return (Score: 3.0 * said.Count(has.Contains) + wider.Count(has.Contains), When: f.Day + Time(f.Parts[0]), f.Parts);
             }).Where(f => f.Score > 0).OrderByDescending(f => f.Score).ThenByDescending(f => f.When).Take(most).OrderBy(f => f.When)
             .Select(f => $"- {f.When.ToString(f.When.Date == now.Date ? "'today' HH:mm" : f.When.Year == now.Year ? "MMMM d HH:mm" : "MMMM d yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture)}, {f.Parts[1]} chat, {called(f.Parts[2])}: \"{(f.Parts[3].Length > 200 ? f.Parts[3][..200] + "..." : f.Parts[3])}\"").ToList();
         var back = $"The chat was kept since {since.ToString("MMMM d yyyy", System.Globalization.CultureInfo.InvariantCulture)}{(everything ? string.Empty : ", though you didn't get through all of it")}, and only what was said where they could see it";
