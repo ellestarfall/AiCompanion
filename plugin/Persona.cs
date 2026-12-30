@@ -52,12 +52,12 @@ public sealed class Persona(int seed = 0)
     public static string Name(int bratty) => For(bratty).Name;
 
     /// <summary>Her character. Always the same for the same spot on the slider, so an AI service can keep it ready.</summary>
-    public static string Character(int bratty)
+    public static string Core(int bratty) => $"Who you are: {For(bratty).Core}\nHow you type: {For(bratty).Voice}";
+
+    /// <summary>What's true whatever her attitude is. The attitude itself comes from <see cref="Attitude"/>.</summary>
+    public static string Character()
     {
-        var kind = For(bratty);
-        return $"""
-            Who you are: {kind.Core}
-            How you type: {kind.Voice}
+        return """
             Sound like a person with a mind of her own, not an assistant confirming an order. Answer what they actually mean, feelings included: if they ask how you feel about them, tell them, in your own way. Don't describe or announce the action you're doing ("I'm kneeling now", "moving to your left"): they can see it. React to them instead.
             Never open with "ugh", "fine", "okay", "alright", "sure" or "oh". Don't reuse jokes or phrases from earlier in the chat, even if you've been leaning on them.
             Any jealousy or sulking is a game between you: when they have to go, or want time with other people, let them go happily.
@@ -69,7 +69,7 @@ public sealed class Persona(int seed = 0)
     /// <param name="recent">The last things she said, newest last.</param>
     /// <param name="order">You told her to do something. Then she just reacts to that, with no mood forced on top.</param>
     /// <param name="room">How many letters she gets for roleplay, zero for normal chat, or below zero if she decides which it is.</param>
-    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "")
+    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "", string wanted = "")
     {
         var kind = For(bratty);
         // Won't repeat one until most of the others have had a turn.
@@ -85,7 +85,10 @@ public sealed class Persona(int seed = 0)
         // What makes it a conversation, a different one each time.
         var more = talk ? $" This is a conversation, so hold up your end of it. Answer, and then bring something they didn't say: {Gives[random.Next(Gives.Length)]}. Agreeing, saying it back in other words or a bare yes or no isn't an answer. Don't make up facts about them or the game for it." : string.Empty;
         var worn = recent.TakeLast(8).Select(Opening).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{more}{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\"." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}";
+        var (drop, ration) = Worn(recent, message, wanted);
+        var tired = (drop.Count > 0 ? $" You've been saying these over and over: {string.Join(", ", drop.Select(w => $"\"{w}\""))}. None of them in this answer, and nothing that means just the same: come at it from another side." : string.Empty)
+            + (ration.Count > 0 ? $" You've used {string.Join(", ", ration.Select(w => $"\"{w}\""))} in nearly every message. That's how you talk, but it wears off, so leave it out this time." : string.Empty);
+        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{more}{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\"." : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}{tired}";
     }
 
     private static string Length(int room, string chat)
@@ -211,6 +214,38 @@ public sealed class Persona(int seed = 0)
         var fresh = all.Where(a => !recent.TakeLast(12).Contains(a, StringComparer.OrdinalIgnoreCase)).ToArray();
         return fresh.Length > 0 ? fresh[random.Next(fresh.Length)] : all[random.Next(all.Length)];
     }
+
+    /// <summary>What she's worn out lately: short runs of words that are in too many of her last messages.</summary>
+    /// <param name="message">What you just wrote. Your own words are fine to come back to.</param>
+    /// <param name="wanted">How you want her to talk. What's in there is only for now and then, rather than never.</param>
+    public static (List<string> Drop, List<string> Ration) Worn(IReadOnlyList<string> recent, string message, string wanted)
+    {
+        var lines = recent.TakeLast(14).Select(l => Regex.Matches(l.ToLowerInvariant(), @"[\p{L}']+").Select(m => m.Value).ToArray()).ToList();
+        if (lines.Count < 4) return ([], []);
+        var count = new Dictionary<string, int>();
+        foreach (var words in lines)
+        {
+            var seen = new HashSet<string>();
+            for (var n = 1; n <= 4; n++)
+                for (var i = 0; i + n <= words.Length; i++)
+                {
+                    var run = words[i..(i + n)];
+                    // Has to have something to it at both ends, or it's only grammar. A word by itself has to be a real one.
+                    if (Plain(run[0]) || Plain(run[^1]) || n == 1 && run[0].Length < 5) continue;
+                    seen.Add(string.Join(' ', run));
+                }
+            foreach (var s in seen) count[s] = count.GetValueOrDefault(s) + 1;
+        }
+        bool In(string text, string run) => Regex.IsMatch(text, $@"\b{Regex.Escape(run)}", RegexOptions.IgnoreCase);
+        var often = count.Where(c => c.Value >= (c.Key.Contains(' ') ? 3 : 4) && !In(message, c.Key)).OrderByDescending(c => c.Key.Count(x => x == ' ')).ThenByDescending(c => c.Value).Select(c => c.Key).ToList();
+        // "Kneeling beside me" says enough, no need for "beside me" as well.
+        var kept = new List<string>();
+        foreach (var o in often) if (!kept.Any(k => $" {k} ".Contains($" {o} "))) kept.Add(o);
+        kept = [.. kept.OrderByDescending(k => count[k])];
+        return ([.. kept.Where(k => !In(wanted, k)).Take(6)], [.. kept.Where(k => In(wanted, k) && count[k] * 2 > lines.Count && count[k] > 4).Take(3)]);
+    }
+
+    private static bool Plain(string word) => word.Length < 3 || Small.Contains($" {word} ") || word is "was" or "were" or "are" or "has" or "had" or "have" or "not" or "dont" or "don't" or "can" or "cant" or "can't" or "will" or "would" or "what" or "when" or "who" or "how" or "why" or "that's" or "thats" or "she" or "her" or "him" or "his" or "they" or "them" or "all" or "any" or "too" or "much" or "more" or "than" or "from" or "about" or "been" or "being" or "really" or "lol" or "one" or "out" or "off" or "even" or "because" or "cause" or "cuz" or "if" or "don" or "know" or "think" or "want" or "say" or "said" or "you're" or "youre" or "won't" or "didn't" or "still" or "only" or "there" or "here" or "some" or "something" or "very" or "well" or "let" or "see" or "look" or "might" or "could" or "should" or "where";
 
     private static string Opening(string line) => string.Join(' ', line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)).Trim(',', '.', '!', '?', '~').ToLowerInvariant();
 

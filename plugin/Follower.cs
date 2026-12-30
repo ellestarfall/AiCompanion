@@ -167,6 +167,12 @@ public sealed class Follower(IWorld world, int seed = 0)
         var from = Feet(Position);
         var searches = 0;
         Vector3? wish = null;
+        if (strollTo is { } last)
+        {
+            if (FindWayRound(from, last, out var found, 300)) { strollTo = null; SetOff(last, found); return; }
+            if (looking) return;
+            strollTo = null;
+        }
         for (var i = 0; i < 18; i++)
         {
             // Shorter trips if nothing further away works, like in a small room.
@@ -178,10 +184,14 @@ public sealed class Follower(IWorld world, int seed = 0)
             wish ??= spot;
             if (Open(from, spot)) { SetOff(spot, []); return; }
             if (searches++ < 2 && FindWayRound(from, spot, out var way, 300)) { SetOff(spot, way); return; }
+            if (looking) { strollTo = spot; return; }
         }
         if (wish is { } far) o.Route = world.Route(from, far);
         o.Pause = 1.5f;
     }
+
+    // Where she'd like to stroll, while she's still working out how.
+    private Vector3? strollTo;
 
     private void SetOff(Vector3 to, List<Vector3> way)
     {
@@ -208,7 +218,7 @@ public sealed class Follower(IWorld world, int seed = 0)
 
         /// <summary>How near she ends up, for things like a hug. The last bit is a step straight at them.</summary>
         public float Close = gap;
-        public int Chases;
+        public int Chases, Tries;
         public float Age, Stay = 1.5f;
     }
     private Visit? visit;
@@ -339,7 +349,12 @@ public sealed class Follower(IWorld world, int seed = 0)
             else if (!Open(from, spot))
             {
                 if (searches++ >= 4) continue;
-                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way)) continue;
+                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way))
+                {
+                    // Still looking. It goes on in the next frame.
+                    if (looking) return true;
+                    continue;
+                }
             }
             parkSlot = spot;
             parkVia.Clear();
@@ -510,7 +525,12 @@ public sealed class Follower(IWorld world, int seed = 0)
             else if (!Open(from, spot))
             {
                 if (searches++ >= 3) continue;
-                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way)) continue;
+                if (!FindWayRound(from, spot, out way, 500) && !PastPeople(from, spot, out way))
+                {
+                    // Still looking. It goes on in the next frame.
+                    if (looking) return true;
+                    continue;
+                }
             }
             parkSlot = spot;
             parkVia.Clear();
@@ -531,6 +551,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         public enum Step { Walking, Turning, Down, On, Up }
         public Step Now;
         public float Time;
+        public int Tries;
         public bool Leave;
     }
     private Seat? seat;
@@ -773,6 +794,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         else if (Open(from, s.Stand)) way = [];
         else if (!FindWayRound(from, s.Stand, out way, 700))
         {
+            if (looking) return true;
             seatRoute = world.Route(from, s.Stand);
             return seatRoute != null;
         }
@@ -957,6 +979,9 @@ public sealed class Follower(IWorld world, int seed = 0)
     public void Reset(Vector3 position, float rotation, Vector3 player)
     {
         trail.Clear();
+        lookups.Clear();
+        dead.Clear();
+        strollTo = null;
         route = null;
         Position = position;
         Rotation = rotation;
@@ -1031,6 +1056,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         if (dt <= 0) return;
         dt = MathF.Min(dt, 0.1f);
         ObservePlayer(player, airborne, dt);
+        Remember(dt);
 
         if (Vector3.Distance(player, Position) > TooFar && !stay || Position.Y < player.Y - 60f && !stay)
         {
@@ -1325,7 +1351,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             }
             // Working out a way round is slow, so only for the best spot, and not every frame.
             // Not to be reached? Then maybe the next best is, on the other side of whatever it is.
-            if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way) && !PastPeople(from, slot, out way)) { if (++looked >= 3) break; continue; }
+            if (!FindWay(from, slot, ahead, right, out var way) && !FindWayRound(from, slot, out way) && !PastPeople(from, slot, out way)) { if (looking) return; if (++looked >= 3) break; continue; }
 
             squeezed = false;
             parkSlot = slot;
@@ -1415,7 +1441,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     private bool PastPeople(Vector3 from, Vector3 slot, out List<Vector3> way)
     {
         way = [];
-        if (Others.Count == 0) return false;
+        if (looking || Others.Count == 0) return false;
         pushing = true;
         try { return Open(from, slot) || FindWayRound(from, slot, out way); }
         finally { pushing = false; }
@@ -1426,6 +1452,7 @@ public sealed class Follower(IWorld world, int seed = 0)
     private bool FindWay(Vector3 from, Vector3 slot, Vector3 ahead, Vector3 right, out List<Vector3> way)
     {
         way = [];
+        if (PassesDeadEnd(from, slot)) return false;
         if (!PassesThroughPlayer(from, slot) && !PassesThroughOthers(from, slot)) return Clear(from, slot);
         Vector3? via = null;
         var best = float.MaxValue;
@@ -1449,57 +1476,126 @@ public sealed class Follower(IWorld world, int seed = 0)
     private bool FindWayRound(Vector3 from, Vector3 slot, out List<Vector3> way, int most = 260)
     {
         way = [];
-        const float size = 0.5f;
-        Vector3 At((int X, int Z) c) => from + new Vector3(c.X * size, 0, c.Z * size);
-        var ground = new Dictionary<(int, int), Vector3> { [(0, 0)] = from };
-        var cost = new Dictionary<(int, int), float> { [(0, 0)] = 0 };
-        var before = new Dictionary<(int, int), (int, int)>();
-        var done = new HashSet<(int, int)>();
-        var open = new PriorityQueue<(int X, int Z), float>();
-        open.Enqueue((0, 0), 0);
-        while (open.TryDequeue(out var c, out _) && done.Count < most)
+        looking = false;
+        var search = lookups.FirstOrDefault(s => s.Pushing == pushing && Flat(s.From - from).Length() < 0.25f && MathF.Abs(s.From.Y - from.Y) < 0.5f && Vector3.Distance(s.Slot, slot) < 0.12f && (s.Most >= most || s.Done && s.Found));
+        if (search is { Done: true, Found: true })
         {
-            if (!done.Add(c)) continue;
-            var here = ground[c];
-            if (Flat(slot - here).Length() < 0.8f && Open(here, slot))
-            {
-                var points = new List<Vector3> { slot };
-                for (var at = c; at != (0, 0); at = before[at]) points.Add(ground[at]);
-                points.Reverse();
-                // Keep only the corners.
-                var on = from;
-                for (var i = 0; i < points.Count - 1;)
-                {
-                    var next = points.Count - 1;
-                    while (next > i && !Open(on, points[next])) next--;
-                    if (next == points.Count - 1) break;
-                    way.Add(on = points[next]);
-                    i = next + 1;
-                }
-                return true;
-            }
-            for (var x = -1; x <= 1; x++)
-            for (var z = -1; z <= 1; z++)
-            {
-                var n = (X: c.X + x, Z: c.Z + z);
-                if (x == 0 && z == 0 || done.Contains(n) || Flat(At(n) - playerGround).Length() > 14f && Flat(At(n) - from).Length() > 14f) continue;
-                var total = cost[c] + size * (x != 0 && z != 0 ? 1.414f : 1f);
-                if (cost.TryGetValue(n, out var old) && old <= total) continue;
-                var p = At(n) with { Y = here.Y };
-                if (!world.Ground(p, out var y)) continue;
-                p.Y = y;
-                if (!Open(here, p)) continue;
-                ground[n] = p;
-                cost[n] = total;
-                before[n] = c;
-                open.Enqueue(n, total + Flat(slot - p).Length());
-            }
+            // People move. If it's shut by now, it's looked for again.
+            var on = from;
+            foreach (var p in search.Way.Append(slot)) { if (!Open(on, p)) { lookups.Remove(search); search = null; break; } on = p; }
+            if (search != null) { way = [.. search.Way]; return true; }
         }
+        if (search is { Done: true }) return false;
+        if (search == null) lookups.Add(search = new Lookup(from, slot, most, pushing));
+        // A bit in every frame. All at once the game would stand still for it.
+        while (!search.Done && steps > 0) { steps--; Look(search); }
+        if (!search.Done) { looking = true; return false; }
+        way = [.. search.Way];
+        return search.Found;
+    }
+
+    /// <summary>A way round that's being looked for, or was a moment ago.</summary>
+    private sealed class Lookup
+    {
+        public readonly Vector3 From, Slot;
+        public readonly int Most;
+        public readonly bool Pushing;
+        public readonly Dictionary<(int, int), Vector3> Ground;
+        public readonly Dictionary<(int, int), float> Cost = new() { [(0, 0)] = 0 };
+        public readonly Dictionary<(int, int), (int, int)> Before = [];
+        public readonly HashSet<(int, int)> Seen = [];
+        public readonly PriorityQueue<(int X, int Z), float> Next = new();
+        public readonly List<Vector3> Way = [];
+        public bool Done, Found;
+        public float Age;
+
+        public Lookup(Vector3 from, Vector3 slot, int most, bool pushing)
+        {
+            (From, Slot, Most, Pushing) = (from, slot, most, pushing);
+            Ground = new() { [(0, 0)] = from };
+            Next.Enqueue((0, 0), 0);
+        }
+    }
+
+    // How far a search gets in one frame.
+    private const int StepsInAFrame = 40;
+    private readonly List<Lookup> lookups = [];
+    private int steps = StepsInAFrame;
+    // The last search isn't over yet, so "no way" only means "not yet".
+    private bool looking;
+
+    // Where she ran into something that wasn't to be seen beforehand. She goes round that for a while.
+    private readonly List<(Vector3 At, float Left)> dead = [];
+
+    private void Remember(float dt)
+    {
+        steps = StepsInAFrame;
+        for (var i = lookups.Count - 1; i >= 0; i--) if ((lookups[i].Age += dt) > (lookups[i].Done ? 3f : 6f)) lookups.RemoveAt(i);
+        for (var i = dead.Count - 1; i >= 0; i--) { dead[i] = (dead[i].At, dead[i].Left - dt); if (dead[i].Left <= 0) dead.RemoveAt(i); }
+    }
+
+    private void RanInto(Vector3 towards)
+    {
+        var way = Flat(towards - Position);
+        if (way.Length() < 0.05f) return;
+        dead.Add((Position + Vector3.Normalize(way) * 0.4f, 60f));
+        if (dead.Count > 24) dead.RemoveAt(0);
+        lookups.Clear();
+    }
+
+    private bool PassesDeadEnd(Vector3 a, Vector3 b)
+    {
+        foreach (var (at, _) in dead)
+            // She's right next to it herself, so stepping away has to be fine.
+            if (MathF.Abs(at.Y - a.Y) < 1.5f && Flat(at - b).Length() < Flat(at - a).Length() + Flat(b - a).Length() - 0.05f && Passes(a, b, at, 0.3f)) return true;
         return false;
     }
 
-    /// <summary>Nothing solid and nobody in between.</summary>
-    private bool Open(Vector3 a, Vector3 b) => !PassesThroughPlayer(a, b) && !PassesThroughOthers(a, b) && Clear(a, b);
+    private void Look(Lookup s)
+    {
+        const float size = 0.5f;
+        var (from, slot) = (s.From, s.Slot);
+        Vector3 At((int X, int Z) c) => from + new Vector3(c.X * size, 0, c.Z * size);
+        if (s.Seen.Count >= s.Most || !s.Next.TryDequeue(out var c, out _)) { s.Done = true; return; }
+        if (!s.Seen.Add(c)) return;
+        var here = s.Ground[c];
+        if (Flat(slot - here).Length() < 0.8f && Open(here, slot))
+        {
+            var points = new List<Vector3> { slot };
+            for (var at = c; at != (0, 0); at = s.Before[at]) points.Add(s.Ground[at]);
+            points.Reverse();
+            // Keep only the corners.
+            var on = from;
+            for (var i = 0; i < points.Count - 1;)
+            {
+                var next = points.Count - 1;
+                while (next > i && !Open(on, points[next])) next--;
+                if (next == points.Count - 1) break;
+                s.Way.Add(on = points[next]);
+                i = next + 1;
+            }
+            s.Done = s.Found = true;
+            return;
+        }
+        for (var x = -1; x <= 1; x++)
+        for (var z = -1; z <= 1; z++)
+        {
+            var n = (X: c.X + x, Z: c.Z + z);
+            if (x == 0 && z == 0 || s.Seen.Contains(n) || Flat(At(n) - playerGround).Length() > 14f && Flat(At(n) - from).Length() > 14f) continue;
+            var total = s.Cost[c] + size * (x != 0 && z != 0 ? 1.414f : 1f);
+            if (s.Cost.TryGetValue(n, out var old) && old <= total) continue;
+            var p = At(n) with { Y = here.Y };
+            if (!world.Ground(p, out var y)) continue;
+            p.Y = y;
+            if (!Open(here, p)) continue;
+            s.Ground[n] = p;
+            s.Cost[n] = total;
+            s.Before[n] = c;
+            s.Next.Enqueue(n, total + Flat(slot - p).Length());
+        }
+    }
+
+    private bool Open(Vector3 a, Vector3 b) => !PassesDeadEnd(a, b) && !PassesThroughPlayer(a, b) && !PassesThroughOthers(a, b) && Clear(a, b);
 
     /// <summary>At your side she faces the way you do. Anywhere else she faces you, and that's that.</summary>
     private void Arrive()
@@ -1995,10 +2091,15 @@ public sealed class Follower(IWorld world, int seed = 0)
         stuckTime += dt;
         if (parking && stuckTime > 1.2f)
         {
-            // Something's in the way after all. Leave it for a while.
+            // Something's in the way after all. She won't try that again for a while, and looks for another way.
+            RanInto(parkVia.Count > 0 ? parkVia[0] : parkSlot);
             parking = moving = false;
             parkVia.Clear();
-            parkCooldown = 2f;
+            stuckTime = 0;
+            stuckFrom = Position;
+            if (seat is { Tries: < 2 }) { seat.Tries++; return; }
+            if (visit is { Tries: < 2 }) { visit.Tries++; return; }
+            parkCooldown = 0.6f;
             GaveUp++;
             // No room to get any nearer: this will do, rather than bumping into things over and over.
             if (seat == null && visit == null && outing == null && ++parkFails >= 2 && Flat(playerGround - Position).Length() < 2.5f)
@@ -2026,7 +2127,8 @@ public sealed class Follower(IWorld world, int seed = 0)
             var at = trail.FindIndex(c => Flat(c - Position).Length() is > 1.5f and < 12f && Flat(c - playerGround).Length() > 0.8f);
             // Too far to feel her way there in one go: then a good bit of it.
             var next = at >= 0 ? trail[at] : Flat(playerGround - Position).Length() > 14f ? Position + Vector3.Normalize(Flat((trail.Count > 0 && Flat(trail[0] - Position).Length() > 1.5f ? trail[0] : playerGround) - Position)) * 9f : playerGround + Vector3.Normalize(Flat(Position - playerGround) + new Vector3(0.001f, 0, 0)) * 1f;
-            if (Flat(next - Position).Length() < 20f && world.Ground(next, out var y) && FindWayRound(Feet(Position), next with { Y = y }, out var way, 800))
+            var there = Flat(next - Position).Length() < 20f && world.Ground(next, out var y0) ? y0 : float.NaN;
+            if (!float.IsNaN(there) && there is var y && FindWayRound(Feet(Position), next with { Y = y }, out var way, 800))
             {
                 if (at >= 0) trail.RemoveRange(0, at + 1); else trail.Clear();
                 trail.InsertRange(0, [.. way, next with { Y = y }]);
@@ -2034,6 +2136,8 @@ public sealed class Follower(IWorld world, int seed = 0)
                 stuckTime = blockedTime = 0;
                 return;
             }
+            // Goes on looking right in the next frame.
+            if (looking) noProgress = 0.5f;
         }
         // The very last resort, after trying everything for a good while. With you far off nobody sees her do it, so it doesn't have to be that long.
         if (stuckTime > (Flat(playerGround - Position).Length() > 18f ? 5f : 15f) && Vector3.Distance(Position, playerGround) > distance)

@@ -88,6 +88,8 @@ public sealed class Config : IPluginConfiguration
     public List<NamedSpot> Spots = [];
     /// <summary>What she's learned from being corrected.</summary>
     public List<Learned> Learned = [];
+    /// <summary>What you told her last about how to be. Moving the slider clears it.</summary>
+    public string Attitude = string.Empty;
     /// <summary>What people go through in an area, like the water in a bath, by the area's number.</summary>
     public Dictionary<uint, float[][]> Through = [];
     /// <summary>From older versions. It's in the snapshot now.</summary>
@@ -116,7 +118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.48.0";
+    private const string Version = "0.49.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1097,6 +1099,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lately.Clear();
         deeds.Clear();
         config.Learned?.Clear();
+        config.Attitude = string.Empty;
         moment = null;
         config.Tricks.Clear();
         config.Rules?.Clear();
@@ -1821,6 +1824,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         brain.Open = config.Open;
         brain.Self = config.Self ??= new();
         brain.Learned = config.Learned ??= [];
+        brain.Attitude = config.Attitude ??= string.Empty;
         var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
@@ -1959,6 +1963,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 {
                     PluginInterface.SavePluginConfig(config);
                     ChatLog($"   learned: {thought.Learned}\n");
+                }
+                if (thought.Say != null && !onlyFelt && thought.Attitude.Length is > 2 and < 160 && !System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(none|empty|same|unchanged|no change)\b|[{}\[\]]", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                {
+                    config.Attitude = System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(back to )?(normal|usual|default)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? string.Empty : thought.Attitude;
+                    PluginInterface.SavePluginConfig(config);
+                    ChatLog($"   her attitude from now on: {(config.Attitude.Length > 0 ? config.Attitude : "back to normal")}\n");
                 }
                 // Where it goes is up to her as well. Only if she doesn't say, it's what the words themselves say.
                 if (thought.Say != null && !onlyFelt && thought.Where.Length > 0)
@@ -4006,8 +4016,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.Card("How She Talks");
         Ui.Row("Personality");
         ImGui.SliderInt("##personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
-        if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
+        // Your latest word on it, so it goes before what you told her earlier.
+        if (ImGui.IsItemDeactivatedAfterEdit()) { config.Attitude = string.Empty; PluginInterface.SavePluginConfig(config); }
+        if (ImGui.IsItemHovered())
+        {
+            var (level, from) = Attitude.Level(config.Bratty, config.Self ??= new(), config.Attitude ??= string.Empty);
+            ImGui.SetTooltip("Left is submissive, right is bratty" + from switch
+            {
+                Attitude.From.Told => $"\nShe's {Persona.Name(level).ToLowerInvariant()} now, because you told her to be: {config.Attitude}\nMove the slider to take that back",
+                Attitude.From.Page => $"\nWith her Personality page she comes out {Persona.Name(level).ToLowerInvariant()}",
+                _ => string.Empty,
+            });
+        }
         Ui.Row("Maturity");
         ImGui.SliderInt("##maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
         if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
