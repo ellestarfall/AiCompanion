@@ -66,6 +66,8 @@ public sealed class Config : IPluginConfiguration
     public Sheet Self = new();
     /// <summary>How often she gives you orders on her own, see Orders.Names.</summary>
     public int Bossy;
+    /// <summary>Whom she has greeted, and when.</summary>
+    public Dictionary<string, DateTime>? Greeted;
     /// <summary>When she last went through her notes for what makes her who she is.</summary>
     public DateTime CoreAt;
     /// <summary>What she does by herself when something happens, and when she last saw whoever they're about.</summary>
@@ -132,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.42.1";
+    private const string Version = "0.42.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -238,6 +240,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         watchdog = new Watchdog(SaveProblem);
         actor.Note = EmoteLog;
         faces = new Faces(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "faces.json"));
+        if (config.Greeted == null)
+        {
+            // From before this was kept: whoever she's been around today has had their hello.
+            config.Greeted = [];
+            foreach (var who in faces.Since(DateTime.Now.AddHours(-Moments.Again)))
+                config.Greeted[who] = config.Greeted["near " + who] = DateTime.Now;
+        }
+        moments.Greeted = config.Greeted;
         brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
         brain.Wrote = line => ChatLog($"{DateTime.Now:HH:mm:ss}   {line}\n");
         keys = new Keys(geminiInput = Secret.Unlock(config.Key), groqInput = Secret.Unlock(config.GroqKey), museInput = Secret.Unlock(config.MuseKey));
@@ -1011,6 +1021,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         unread.Clear();
         memory.Clear();
         faces.Forget();
+        moments.Greeted.Clear();
         archive.Clear();
         lately.Clear();
         moment = null;
@@ -1412,6 +1423,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (config.InParty)
         {
             var fresh = others.Where(m => (!wasHerParty || !partyWas.Contains(m.Key)) && faces.Knows(m.Key, now).Length > 0 && moments.Greets(m.Key, now)).Take(3).ToList();
+            if (fresh.Count > 0) PluginInterface.SavePluginConfig(config);
             if (fresh.Count > 0)
                 Soon($"You're in the party with {(fresh.Count == 1 ? "someone" : "some people")} you've met before: person 9. {char.ToUpper(faces.Knows(fresh[0].Key, now)[0])}{faces.Knows(fresh[0].Key, now)[1..]}. Say hi to person 9 again in party chat, like you'd greet someone you know. Write \"person 9\" for the name{(fresh.Count > 1 ? "s, it stands for all of them" : "")}.", Channel.Party, Moments.Names([.. fresh.Select(f => f.Name.Split(' ')[0])]));
         }
@@ -1422,6 +1434,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         foreach (var (key, p) in near)
             if (!nearWas.Contains(key) && !partyWas.Contains(key) && faces.Knows(key, now).Contains("last ") && moments.Greets("near " + key, now) && moments.Remarks(IsClose(p) ? 0.8 : 0.3, now))
             {
+                PluginInterface.SavePluginConfig(config);
                 Soon($"You just noticed someone you know nearby: person 9. {char.ToUpper(faces.Knows(key, now)[0])}{faces.Knows(key, now)[1..]}. Point them out to your owner. Write \"person 9\" for the name.", Channel.Tell, p.Name.TextValue.Split(' ')[0]);
                 break;
             }

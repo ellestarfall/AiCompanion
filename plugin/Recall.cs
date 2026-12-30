@@ -210,6 +210,9 @@ public sealed class Faces
         return $"you know them: {(face.Days > 15 ? "you see them all the time" : face.Days > 5 ? "you've seen them many times" : $"you've been around them on {face.Days} days")}{(ago > 0 ? $", last {(ago == 1 ? "yesterday" : $"{ago} days ago")}" : string.Empty)}";
     }
 
+    /// <summary>Everyone she has been around since then.</summary>
+    public List<string> Since(DateTime when) => [.. known.Where(k => k.Value.Last >= when && !k.Key.StartsWith("place:")).Select(k => k.Key)];
+
     /// <summary>On how many days she's been around them, or somewhere.</summary>
     public int DaysWith(string who) => known.TryGetValue(who, out var face) ? face.Days : 0;
 

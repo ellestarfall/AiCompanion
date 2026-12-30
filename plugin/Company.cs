@@ -291,14 +291,21 @@ public static class Mood
 public sealed class Moments(int seed = 0)
 {
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
-    private readonly HashSet<string> greeted = [];
-    private DateTime day, quietUntil;
+    private DateTime quietUntil;
 
-    /// <summary>Greets each person once a day.</summary>
+    /// <summary>Whom she has greeted, and when. Kept between sessions, so she doesn't start over every time the plugin's loaded.</summary>
+    public IDictionary<string, DateTime> Greeted = new Dictionary<string, DateTime>();
+    /// <summary>Hours before the same person gets another hello.</summary>
+    public const double Again = 12;
+
+    /// <summary>Greets each person once, and then not for the rest of the day.</summary>
     public bool Greets(string who, DateTime now)
     {
-        if (day != now.Date) { day = now.Date; greeted.Clear(); }
-        return greeted.Add(who);
+        // A clock that was set back doesn't keep her quiet forever.
+        if (Greeted.TryGetValue(who, out var last) && now >= last && now - last < TimeSpan.FromHours(Again)) return false;
+        if (Greeted.Count > 400) foreach (var old in Greeted.Where(g => now - g.Value > TimeSpan.FromHours(Again)).Select(g => g.Key).ToList()) Greeted.Remove(old);
+        Greeted[who] = now;
+        return true;
     }
 
     /// <summary>A remark that isn't needed, so only sometimes, and never two in short order.</summary>
