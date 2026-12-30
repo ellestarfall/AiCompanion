@@ -132,7 +132,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.42.0";
+    private const string Version = "0.42.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -229,7 +229,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (saved is { Version: < 4 }) config.Open = Manners.Most;
         // Asked for by who had her before. For anyone new it's off until they turn it on.
         if (saved is { Version: < 5 }) config.Bossy = 2;
-        config.Version = 5;
+        // She looks again, now that more may go in there.
+        if (saved is { Version: < 6 }) config.CoreAt = default;
+        config.Version = 6;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -3365,6 +3367,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private float coreIn = 60f;
     private bool coring;
+    private int coreMissed;
 
     /// <summary>Now and then she goes through what she remembers and adds the few most important things to her mind. Without a word about it.</summary>
     private void KeepCore(float dt)
@@ -3378,7 +3381,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // The first time as soon as there's something to go by. After that when enough has come together, or something big.
         var since = DateTime.Now - config.CoreAt;
         if (config.CoreAt == default ? fresh < 5 : !(big && since.TotalMinutes > 10 || fresh >= 6 && since.TotalHours > 1 || since.TotalHours > 24 && fresh >= 2)) return;
-        var notes = memory.Notes.Where(Sheet.Fits).TakeLast(150).ToList();
+        var notes = memory.Notes.Where(coreMissed > 0 ? Sheet.Tame : Sheet.Fits).TakeLast(150).ToList();
         config.CoreAt = DateTime.Now;
         if (notes.Count == 0) return;
         coring = true;
@@ -3388,7 +3391,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
             coring = false;
             if (memory.Wipes != wipes) return;
             // Not while you're typing in there. Then it's for the next time.
-            if (!t.IsCompletedSuccessfully || t.Result == null || mindLine >= 0) { config.CoreAt = default; coreIn = 600f; return; }
+            if (!t.IsCompletedSuccessfully || t.Result == null || mindLine >= 0) 
+            {
+                // Some AIs won't read certain things, so the next time it's without those. And less and less often if it keeps going wrong.
+                if (mindLine < 0) coreMissed = Math.Min(coreMissed + 1, 6);
+                config.CoreAt = default;
+                coreIn = 60f * MathF.Pow(3f, coreMissed);
+                return;
+            }
+            coreMissed = 0;
             var added = self.Add(t.Result, notes);
             PluginInterface.SavePluginConfig(config);
             ChatLog($"{DateTime.Now:HH:mm:ss}   her mind: {added} added\n");

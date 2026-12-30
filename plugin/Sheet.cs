@@ -25,7 +25,7 @@ public sealed class Sheet
     /// <summary>The parts, by the letter the AI uses for them, and how many lines of her own she may put in each: few enough to see at a glance.</summary>
     public static readonly (char Letter, string Name, string Tip, int Most)[] Parts =
     [
-        ('P', "Personality", "What she's like: shy, sarcastic, clingy", 5), ('B', "Behavior", "How she acts, and what she always or never does", 7), ('L', "Likes", "What she likes", 5),
+        ('P', "Personality", "What she's like: shy, sarcastic, clingy", 7), ('B', "Behavior", "How she acts, and what she always or never does", 7), ('L', "Likes", "What she likes", 7),
         ('D', "Dislikes", "What she doesn't like", 4), ('O', "Anything Else", "Her past, how she talks, who matters to her", 6),
     ];
 
@@ -80,14 +80,20 @@ public sealed class Sheet
               + "Only two things stand above it: how grown-up the talk may get is as told at the start, and you're an adult.\n\n";
     }
 
-    // Who she is, not what gets said in private. That stays an ordinary memory.
-    private static readonly Regex Private = new(@"\b(cum\w*|piss\w*|fuck\w*|cocks?|dicks?|puss(?:y|ies)|tits?|nipples?|nudes?|naked|sex\w*|urinal|sluts?|whores?|horny|orgasm\w*|genitals?|penis|vagina|anal|blowjobs?|knot\w*|turned on)\b", RegexOptions.IgnoreCase);
-    public static bool Fits(string note) => !Private.IsMatch(note);
+    private static readonly Regex Sexual = new(@"\b(cum\w*|piss\w*|fuck\w*|cocks?|dicks?|puss(?:y|ies)|tits?|nipples?|nudes?|naked|sex\w*|urinal|sluts?|whores?|horny|orgasm\w*|genitals?|penis|vagina|anal|blowjobs?|knot\w*|turned on)\b", RegexOptions.IgnoreCase);
+    // Together with these it never becomes part of who she is.
+    private static readonly Regex Never = new(@"\b(dogs?|dogg\w*|pupp(?:y|ies)|hounds?|wol(?:f|ves)|torgal\w*|horses?|chocobos?|animals?|beasts?|bestial\w*|pets?|child\w*|kids?|minors?|teen\w*|underage|loli\w*|shota\w*)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>May this be part of who she is? Her adult side is, but nothing sexual with animals or anyone underage.</summary>
+    public static bool Fits(string note) => !Sexual.IsMatch(note) || !Never.IsMatch(note);
+
+    /// <summary>Nothing sexual in it, for an AI that won't read that.</summary>
+    public static bool Tame(string note) => !Sexual.IsMatch(note);
 
     /// <summary>What the AI is asked, to find what matters most about her.</summary>
     public string Question(string name, string player) => $$"""
         Below are the notes {{name}}, a companion character in an online game, has made about herself and about {{player}}, oldest first, each with a number. Pick out only the core of who she is: lasting traits, firm rules for how she acts, real likes and dislikes, and who matters to her. Things she'd still need to know a year from now.
-        Leave out anything passing, small, technical, sexual, or only about one moment. If notes contradict each other, the later one counts and the older one is left out. Say one thing only once.
+        Leave out anything passing, small, technical, or only about one moment. She's an adult, and if her sexual side is part of who she is, say so in general words, like "flirty and shameless" or "likes being watched", never graphic, and nothing with animals. If notes contradict each other, the later one counts and the older one is left out. Say one thing only once.
         Write each as a few plain words without a subject, like "obeys {{player}} right away" or "sweet to Anna", 12 words at most, and keep to what the notes say.
         Put a letter in front: P for her personality, B for how she behaves, L for what she likes, D for what she dislikes, O for anything else, like who someone is to her. Then the numbers of the notes it comes from, and a colon. Put a | in between. Like this: B 4,7: obeys {{player}} right away | L 12: rainy days
         The most important first. There's room for this many more: {{string.Join(", ", Parts.Select(p => $"{p.Letter} {Room(p.Letter)}"))}}. Fewer is better, and nothing at all is fine: then "say" is "none".
