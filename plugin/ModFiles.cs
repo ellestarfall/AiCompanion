@@ -14,6 +14,17 @@ public static class ModFiles
     /// <param name="AllOff">It has animations, but only in options that aren't picked.</param>
     public sealed record Found(List<string> Keys, HashSet<string> Races, bool AllOff);
 
+    /// <summary>The files an animation is in. The game calls standing and walking something else than its files do.</summary>
+    public static IEnumerable<string> Files(string playing)
+    {
+        yield return playing;
+        if (playing.StartsWith("normal/")) yield return "resident/" + playing[7..];
+        if (Regex.IsMatch(playing, @"^normal/(?:.*(?:walk|run|move|jog|turn))")) yield return "resident/move";
+    }
+
+    /// <summary>Is a file of a mod that animation? Ways to move come in many files, one for each direction.</summary>
+    public static bool Same(string key, string file) => key == file || file == "resident/move" && key.StartsWith("resident/move");
+
     /// <param name="files">The text of meta.json, where newer versions keep everything, or default_mod.json and every group_*.json.</param>
     /// <param name="chosen">Options picked in each group, or null for the mod's own defaults.</param>
     public static Found Animations(IEnumerable<string> files, IReadOnlyDictionary<string, List<string>>? chosen)

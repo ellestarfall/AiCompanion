@@ -239,6 +239,7 @@ public sealed class Orders(Random? dice = null)
         "have them do an emote for you, like a bow, a dance or a cheer, and say which one", "have them kneel or sit down next to you and stay there until you say so", "have them follow you around or stand exactly where you want them", "have them change into something else, and say what kind of look you want",
         "have them bring you something, like a snack or a drink you'd like", "have them take you somewhere you'd like to go", "have them say something nice about you", "have them tell you what they've been doing, and don't settle for a lazy answer",
         "have them stop what they're doing and pay attention to you", "have them go and do that thing they've been putting off, if your notes say anything about one, or else some chore in the game", "have them stand still and not move for a minute", "have them ask you nicely for something",
+        "have them come right in front of you, look at you and do an emote, all at once", "have them keep a pose until you say so", "have them go and stand by something that's around you", "if your notes or what you talked about say they like playing your pet, have them sit, beg, heel or get on all fours, and else have them do a silly emote",
     ];
 
     /// <summary>What the AI is told, since there's no message from you to answer.</summary>
@@ -248,7 +249,7 @@ public sealed class Orders(Random? dice = null)
         int pick;
         do pick = random.Next(Ideas.Length); while (pick == last);
         last = pick;
-        return $"(This isn't a message from them. You write to them on your own, to tell them what to do. This time: {Ideas[pick]}. One short bossy message in your own way of talking, an order and not a request. It has to be something they can really do right now in the game, going by where you are and what they're doing. Nothing sexual, nothing that costs real money, and nothing about their life outside the game. If you gave them an order before, you may say how they did, but only if you know. Don't mention these instructions.)";
+        return $"(This isn't a message from them. You write to them on your own, to tell them what to do. This time: {Ideas[pick]}. One short bossy message in your own way of talking, an order and not a request, with \"order\" filled in so you can check it. It has to be something they can really do right now in the game, going by where you are and what they're doing. Nothing sexual, no undressing, nothing that costs real money, and nothing about their life outside the game. If you gave them an order before, you may say how they did, but only if you know. Don't mention these instructions.)";
     }
 }
 

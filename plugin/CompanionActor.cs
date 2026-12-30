@@ -404,6 +404,31 @@ internal sealed unsafe class CompanionActor
         return float.IsFinite(at.X + at.Y + at.Z) && at.Length() < 4f ? (at.Z + off.Z, at.Y + off.Y) : null;
     }
 
+    /// <summary>Where a joint really is, as it's drawn right now. The first of these names it has. Null if it can't be read.</summary>
+    /// <param name="ahead">Which way that person's front is.</param>
+    public static Vector3? Joint(Character* chara, out Vector3 ahead, params ReadOnlySpan<string> names)
+    {
+        ahead = Vector3.UnitZ;
+        var drawn = chara == null ? null : chara->GameObject.DrawObject;
+        if (drawn == null || !drawn->IsVisible || drawn->Object.GetObjectType() != FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectType.CharacterBase) return null;
+        var skeleton = ((CharacterBase*)drawn)->Skeleton;
+        if (skeleton == null || skeleton->PartialSkeletonCount == 0 || skeleton->PartialSkeletons == null) return null;
+        var pose = skeleton->PartialSkeletons[0].GetHavokPose(0);
+        if (pose == null || pose->Skeleton == null || pose->ModelInSync == 0) return null;
+        var count = Math.Min(pose->ModelPose.Length, pose->Skeleton->Bones.Length);
+        foreach (var name in names)
+            for (var i = 0; i < count; i++)
+            {
+                if (pose->Skeleton->Bones[i].Name.String != name) continue;
+                var t = pose->ModelPose[i].Translation;
+                var turn = (Quaternion)skeleton->Transform.Rotation;
+                ahead = Vector3.Transform(Vector3.UnitZ, turn);
+                var at = (Vector3)skeleton->Transform.Position + Vector3.Transform(new Vector3(t.X, t.Y, t.Z) * (Vector3)skeleton->Transform.Scale, turn);
+                return float.IsFinite(at.X + at.Y + at.Z) && Vector3.Distance(at, chara->GameObject.Position) < 8f ? at : null;
+            }
+        return null;
+    }
+
     /// <summary>Only for show on her target bar.</summary>
     private void GiveStats(Character* chara)
     {

@@ -37,6 +37,55 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
     /// <summary>The mods she was told to turn on. Never the ones you turned on for her in Penumbra yourself.</summary>
     public List<ModChoice> TurnedOn(string who) => [.. choices.Where(c => c.Who == who && c.On)];
 
+    // Your own mods with animations that are on, and what each one animates, the ones that go before others first.
+    private volatile List<(string Name, int Before, HashSet<string> Keys)> yours = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HashSet<string>> yoursRead = [];
+    private System.Threading.Tasks.Task? readingYours;
+    private long yoursAt = -1000000;
+
+    /// <summary>Sees which of your mods are on and what they animate, the way they're set. Only reads, and most of it on the side.</summary>
+    public void LookAtYours()
+    {
+        if (Environment.TickCount64 - yoursAt < 15000 || readingYours is { IsCompleted: false }) return;
+        yoursAt = Environment.TickCount64;
+        try
+        {
+            var set = plugins.GetIpcSubscriber<Guid, bool, bool, int, (int, Dictionary<string, (bool On, int Before, Dictionary<string, List<string>> Chosen, bool, bool)>?)>("Penumbra.GetAllModSettings").InvokeFunc(Collection(0), false, false, 0).Item2;
+            if (set == null) return;
+            var names = All();
+            var root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc();
+            var on = set.Where(s => s.Value.On && names.ContainsKey(s.Key)).Select(s => (Folder: s.Key, Name: names[s.Key], s.Value.Before, s.Value.Chosen)).ToList();
+            readingYours = System.Threading.Tasks.Task.Run(() =>
+            {
+                var found = new List<(string, int, HashSet<string>)>();
+                foreach (var m in on)
+                {
+                    // Set another way, it may animate something else.
+                    var key = $"{m.Folder}|{string.Join('|', m.Chosen.OrderBy(c => c.Key).Select(c => $"{c.Key}={string.Join(',', c.Value)}"))}";
+                    if (!yoursRead.TryGetValue(key, out var keys))
+                    {
+                        try { keys = [.. Read(root, m.Folder, m.Chosen)?.Keys ?? []]; } catch (Exception) { keys = []; }
+                        yoursRead[key] = keys;
+                    }
+                    if (keys.Count > 0) found.Add((m.Name, m.Before, keys));
+                }
+                yours = [.. found.OrderByDescending(f => f.Item2)];
+            });
+        }
+        catch (Exception e) { log.Debug(e, "Penumbra didn't say which of your mods are on."); }
+    }
+
+    /// <summary>Which of your mods is what's playing on you. Where two change the same, it's the one that goes first.</summary>
+    /// <param name="playing">The game's names for the animations.</param>
+    public string[] ShowsOnYou(IEnumerable<string> playing)
+    {
+        var all = yours;
+        return [.. playing.SelectMany(p => ModFiles.Files(p)).Select(p => all.FirstOrDefault(m => m.Keys.Any(k => ModFiles.Same(k, p))).Name).Where(n => n != null).Distinct()];
+    }
+
+    /// <summary>Names of your mods with animations that are on.</summary>
+    public IEnumerable<string> YoursOn => yours.Select(m => m.Name);
+
     /// <summary>The options picked for a mod, or null for its defaults.</summary>
     public ModFiles.Found? Animations(string folder, Dictionary<string, List<string>>? chosen)
     {

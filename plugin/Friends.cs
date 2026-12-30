@@ -254,6 +254,9 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         }
     }
 
+    /// <summary>Friends whose companion has them on a leash, as far as both can be seen here.</summary>
+    public IEnumerable<(string Id, nint Her, nint Owner)> Leashed => friends.Values.Where(f => f is { Placed: true, Owner: not 0 } && f.State.Leash && f.Actor.Settled).Select(f => (f.State.Id, f.Actor.Address, f.Owner));
+
     /// <summary>It should be connected, but isn't.</summary>
     public bool Waits => sync is { Connected: false };
 
@@ -266,7 +269,7 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         sync?.Send(new SyncMessage(Id: id, Gone: true));
     }
 
-    public void Tell(CompanionActor actor, in Body body, in Act act, string name, IPlayerCharacter owner, ushort voice, bool party, float dt)
+    public void Tell(CompanionActor actor, in Body body, in Act act, string name, IPlayerCharacter owner, ushort voice, bool party, float dt, bool leash = false)
     {
         mine = (name, owner.HomeWorld.RowId);
         if (herself != actor.Address) { mods.Watch(herself = actor.Address); settleMods = 2f; }
@@ -288,9 +291,9 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         var single = act.Emote != 0 || act.Outro != 0;
         if (single) once++;
         var state = new SyncState(id, Sync.Owner(id, owner.Name.TextValue, owner.HomeWorld.RowId), name, MathF.Round(body.Position.X, 3), MathF.Round(body.Position.Y, 3), MathF.Round(body.Position.Z, 3), MathF.Round(body.Rotation, 3),
-            (int)body.Gait, MathF.Round(body.Playback, 2), body.InChair, act.Dance, act.DanceIntro, act.Pose, act.PoseIntro, act.Emote, act.Outro, voice, once, lookId, party, Job);
+            (int)body.Gait, MathF.Round(body.Playback, 2), body.InChair, act.Dance, act.DanceIntro, act.Pose, act.PoseIntro, act.Emote, act.Outro, voice, once, lookId, party, Job, leash);
         // Right away for anything new, a few times a second while moving, and now and then so they know she's still here.
-        var changed = told == null || single || state.Gait != told.Gait || state.Dance != told.Dance || state.Pose != told.Pose || state.Look != told.Look || state.Voice != told.Voice || state.Party != told.Party || state.Job != told.Job;
+        var changed = told == null || single || state.Gait != told.Gait || state.Dance != told.Dance || state.Pose != told.Pose || state.Look != told.Look || state.Voice != told.Voice || state.Party != told.Party || state.Job != told.Job || state.Leash != told.Leash;
         var moved = told != null && (Vector3.DistanceSquared(state.At, told.At) > 0.0001f || MathF.Abs(state.Turn - told.Turn) > 0.01f);
         if (!changed && !(moved && sinceTold >= 0.12f) && sinceTold < 3f) return;
         if (sendLook)

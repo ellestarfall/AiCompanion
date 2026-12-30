@@ -49,7 +49,7 @@ public sealed record SyncCode(string Code, string Key)
 /// <param name="Job">What she's listed as in the party.</param>
 /// <param name="Once">Goes up with every one-time emote, so none plays twice.</param>
 public sealed record SyncState(string Id, string Owner, string Name, float X, float Y, float Z, float Turn, int Gait, float Playback, bool Chair,
-    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look, bool Party = false, int Job = Jobs.Usual)
+    ushort Dance, ushort DanceIntro, ushort Pose, ushort PoseIntro, ushort Emote, ushort Outro, ushort Voice, int Once, string Look, bool Party = false, int Job = Jobs.Usual, bool Leash = false)
 {
     public Vector3 At => new(X, Y, Z);
 

@@ -17,6 +17,9 @@ public sealed class Snapshot
     public Mind.Life? Earlier { get; set; }
     public List<Lately.Entry> Lately { get; set; } = [];
     public List<Deeds.Deed> Deeds { get; set; } = [];
+    /// <summary>What she's told you to do, and how that went before.</summary>
+    public Demand? Wanted { get; set; }
+    public List<Demand>? Demands { get; set; }
     public string LastDance { get; set; } = string.Empty;
     public string DidDance { get; set; } = string.Empty;
     public bool NoDancing { get; set; }

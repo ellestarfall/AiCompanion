@@ -10,7 +10,7 @@ public static class Little
 {
     private static bool Has(string m, string pattern) => Regex.IsMatch(m, pattern, RegexOptions.IgnoreCase);
 
-    public static bool Is(Wish wish) => wish is Wish.Nudge or Wish.Turn or Wish.Target or Wish.Again or Wish.Keep or Wish.Party;
+    public static bool Is(Wish wish) => wish is Wish.Nudge or Wish.Turn or Wish.Target or Wish.Again or Wish.Keep or Wish.Party or Wish.Leash;
 
     private const string Tiny = @"\b(tiny|teeny|teensy|smidge|smidgen|inch|hair|touch|tad)\b";
     private const string Bit = @"\b(bit|little|lil|slightly|somewhat)\b";
@@ -39,6 +39,7 @@ public static class Little
         var m = Regex.Replace(message, @"[^\w\s'-]", " ").Replace('-', ' ');
         m = Regex.Replace(m, @"\s+", " ").Trim();
         if (m.Length == 0 || m.Split(' ').Length > 12) return null;
+        if (Leash.Asked(message) is { } leash) return new Answer(string.Empty, Wish.Leash, Other: !leash);
         // Right onto your own spot.
         if (!Has(m, @"\b(don'?t|not|did|why|when|how|was|were)\b") && (Has(m, @"\b(stand|be|go|get|come|move|step) (exactly |right |directly |precisely )*(on|in|inside|into|where)( top of)? (exactly )?(i'?m( standing)?|im( standing)?|i stand|my (exact )?(spot|place|position))\b|\b(exactly|right) where (i am|i'?m|im|i stand)\b|\b(stand|get|come) (right |directly )?(inside|on top of) (of )?me\b")
             || Has(message, @"\bexactly where (i'?m|im|i am)\b"))) return new Answer(string.Empty, Wish.Nudge, Spot.Beside, Ground: true);

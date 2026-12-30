@@ -90,6 +90,22 @@ internal sealed unsafe class Sight
         return [.. wrong];
     }
 
+    /// <summary>What someone has on in each place, by the names of the items, and nothing where it's bare. Null when they can't be seen.</summary>
+    public Dictionary<string, string>? Wears(Character* chara)
+    {
+        var human = Seen(chara);
+        if (human == null || !pieces.IsCompletedSuccessfully) return null;
+        var on = new Dictionary<string, string>();
+        foreach (var (part, name, model) in new[] { (Part.Head, "Head", human->Head), (Part.Body, "Body", human->Top), (Part.Hands, "Hands", human->Arms), (Part.Legs, "Legs", human->Legs), (Part.Feet, "Feet", human->Feet), (Part.Ears, "Ears", human->Ear), (Part.Neck, "Neck", human->Neck) })
+        {
+            var piece = Find(part, model);
+            var dye = model.Stain0 != 0 && data.GetExcelSheet<Stain>().TryGetRow(model.Stain0, out var stain) ? $" in {stain.Name.ExtractText().ToLowerInvariant()}" : string.Empty;
+            on[name] = model.Id == 0 || piece is { Nothing: true } ? string.Empty : (piece?.Name ?? "something you can't place") + dye;
+        }
+        foreach (var (name, model) in new[] { ("Wrists", human->Wrist), ("RFinger", human->RFinger), ("LFinger", human->LFinger) }) on[name] = model.Id == 0 ? string.Empty : $"something, number {model.Id}";
+        return on;
+    }
+
     /// <summary>What someone looks like, in one line, or null if they can't be seen right now.</summary>
     /// <param name="worn">What she's wearing for certain, if that's known. The screen can be a moment behind.</param>
     public string? Describe(Character* chara, IReadOnlyDictionary<string, (ulong Item, byte Dye)>? worn = null)
