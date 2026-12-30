@@ -30,10 +30,6 @@ public sealed class Sheet
         return text;
     }
 
-    private static readonly Regex Family = new(@"\b(sisters?|brothers?|siblings?|twins?|moth?er|mom|mum|mommy|father|dad|daddy|parents?|daughters?|sons?|cousins?|aunt\w*|uncle|niece|nephew|grand\w+|family|related)\b", RegexOptions.IgnoreCase);
-    // "Like sisters" and "not related" aren't family.
-    private static readonly Regex NotFamily = new(@"\b(not|aren'?t|isn'?t|never|no)\s+(?:\w+\s+){0,2}(related|family|siblings?|sisters?|brothers?)\b", RegexOptions.IgnoreCase);
-
     /// <summary>Who's who, for the AI. Nothing if you left it all empty.</summary>
     private string Who(string name, string player)
     {
@@ -49,8 +45,7 @@ public sealed class Sheet
         if (aboutHer.Length > 0) text += $"About you, {name}, written by {player}, so \"she\" and \"you\" is you, and \"I\", \"me\" and \"my\" is {player}: {aboutHer}\nThose are the facts of your own life. Answer from them, and never make up something that goes against them. You're an adult, whatever it says.\n";
         if (between.Length > 0)
         {
-            text += $"What you two are to each other, in their words (\"I\", \"me\" and \"my\" is {player}, \"you\", \"she\" and \"her\" is you): {between}\nThat's your real relationship. Talk and act like it, and if they ask what they are to you or who you are, answer from this. You still do what they tell you.\n";
-            if (Family.IsMatch(between) && !NotFamily.IsMatch(between)) text += "You two are family, so there's nothing romantic or sexual between you, whatever else it says anywhere.\n";
+            text += $"What you two are to each other, in their words (\"I\", \"me\" and \"my\" is {player}, \"you\", \"she\" and \"her\" is you): {between}\nThat's your real relationship. Talk and act like it, and if they ask what they are to you or who you are, answer from this. You still do what they tell you. You're both adults, whatever it says.\n";
         }
         return text + "\n";
     }
