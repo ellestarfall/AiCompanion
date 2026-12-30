@@ -134,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.42.2";
+    private const string Version = "0.42.3";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -232,8 +232,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Asked for by who had her before. For anyone new it's off until they turn it on.
         if (saved is { Version: < 5 }) config.Bossy = 2;
         // She looks again, now that more may go in there.
-        if (saved is { Version: < 6 }) config.CoreAt = default;
-        config.Version = 6;
+        if (saved is { Version: < 7 })
+        {
+            config.CoreAt = default;
+            // Some of what she had put there was about you and not her. What you wrote or changed stays.
+            config.Self?.Redo();
+        }
+        config.Version = 7;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -3399,7 +3404,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (notes.Count == 0) return;
         coring = true;
         var wipes = memory.Wipes;
-        brain.Core(keys, self.Question(spawnedName.Split(' ')[0], Objects.LocalPlayer?.Name.TextValue.Split(' ')[0] ?? "them"), notes).ContinueWith(t => later.Enqueue(() =>
+        var (she, you) = (spawnedName.Split(' ')[0], Objects.LocalPlayer?.Name.TextValue.Split(' ')[0] ?? "them");
+        brain.Core(keys, self.Question(she, you), [.. notes.Select(n => Sheet.Clear(n, she, you))]).ContinueWith(t => later.Enqueue(() =>
         {
             coring = false;
             if (memory.Wipes != wipes) return;
@@ -3413,7 +3419,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 return;
             }
             coreMissed = 0;
-            var added = self.Add(t.Result, notes);
+            var added = self.Add(t.Result, notes, she, you);
             PluginInterface.SavePluginConfig(config);
             ChatLog($"{DateTime.Now:HH:mm:ss}   her mind: {added} added\n");
         }));

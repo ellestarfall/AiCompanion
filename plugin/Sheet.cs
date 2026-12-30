@@ -90,10 +90,33 @@ public sealed class Sheet
     /// <summary>Nothing sexual in it, for an AI that won't read that.</summary>
     public static bool Tame(string note) => !Sexual.IsMatch(note);
 
+    /// <summary>Is a note about you, rather than about her? "Elle likes rain" is. "Elle wants me to like rain" is about her.</summary>
+    public static bool AboutPlayer(string note, string player)
+        => Regex.IsMatch(note, $@"^\W*(?:{Regex.Escape(player)}|they|the player)\b", RegexOptions.IgnoreCase)
+           && !Regex.IsMatch(note, @"\b(?:wants?|wanted|told|tells|asked|asks|needs?|expects?|allows?|allowed|lets?|prefers?|taught|orders?|ordered|forbids?|forbade|keeps?|keep) (?:me|my)\b|\bsa(?:ys|id) (?:that )?i\b|\bsa(?:ys|id) .{0,40}\bi(?: can| should| must|'m| am| have)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>The way the AI gets a note: it says who it's about, and she's always "me" in it, never her own name.</summary>
+    public static string Clear(string note, string name, string player)
+    {
+        var plain = Regex.Replace(note, $@"\b{Regex.Escape(name)}['’]s\b", "my", RegexOptions.IgnoreCase);
+        plain = Regex.Replace(plain, $@"\b{Regex.Escape(name)}\b", "me", RegexOptions.IgnoreCase);
+        return $"(about {(AboutPlayer(note, player) ? player : name)}) {plain}";
+    }
+
+    /// <summary>Takes out every line of hers that you haven't touched, so she can do it over. They may come back.</summary>
+    public void Redo()
+    {
+        foreach (var (letter, _, _, _) in Parts)
+            if (Lines(letter).Any(IsHers)) this[letter] = string.Join('\n', this[letter].Split('\n').Where(l => !IsHers(l.Trim()))).TrimEnd();
+        (Hers ??= []).Clear();
+    }
+
     /// <summary>What the AI is asked, to find what matters most about her.</summary>
     public string Question(string name, string player) => $$"""
-        Below are the notes {{name}}, a companion character in an online game, has made about herself and about {{player}}, oldest first, each with a number. Pick out only the core of who she is: lasting traits, firm rules for how she acts, real likes and dislikes, and who matters to her. Things she'd still need to know a year from now.
+        Below are the notes {{name}}, a companion character in an online game, has made about herself and about {{player}}, oldest first, each with a number and whom it's about. In them, "I" and "me" is always {{name}}. Pick out only the core of who she is: lasting traits, firm rules for how she acts, real likes and dislikes, and who matters to her. Things she'd still need to know a year from now.
         Leave out anything passing, small, technical, or only about one moment. She's an adult, and if her sexual side is part of who she is, say so in general words, like "flirty and shameless" or "likes being watched", never graphic, and nothing with animals. If notes contradict each other, the later one counts and the older one is left out. Say one thing only once.
+        Never mix the two up. This is a description of {{name}}. What {{player}} likes, wants for themselves or is like isn't {{name}}'s: "{{player}} likes it when I tease them" doesn't mean that {{name}} likes being teased or likes {{name}}. Notes about {{player}} only ever go under O, and only if {{name}} really needs to know them, with the name in it, like "{{player}} loves being teased".
+        In everything else the one it's about is {{name}}, so her name is never written. Read each line again as "{{name}} ...": if that makes no sense, leave it out.
         Write each as a few plain words without a subject, like "obeys {{player}} right away" or "sweet to Anna", 12 words at most, and keep to what the notes say.
         Put a letter in front: P for her personality, B for how she behaves, L for what she likes, D for what she dislikes, O for anything else, like who someone is to her. Then the numbers of the notes it comes from, and a colon. Put a | in between. Like this: B 4,7: obeys {{player}} right away | L 12: rainy days
         The most important first. There's room for this many more: {{string.Join(", ", Parts.Select(p => $"{p.Letter} {Room(p.Letter)}"))}}. Fewer is better, and nothing at all is fine: then "say" is "none".
@@ -113,7 +136,7 @@ public sealed class Sheet
 
     /// <summary>Adds what the AI picked, below what's there. Never changes or removes a line.</summary>
     /// <returns>How many were added.</returns>
-    public int Add(string picked, IReadOnlyList<string> notes)
+    public int Add(string picked, IReadOnlyList<string> notes, string name = "", string player = "")
     {
         var count = 0;
         foreach (var one in picked.Split('|'))
@@ -124,6 +147,10 @@ public sealed class Sheet
             var from = Regex.Matches(m.Groups["n"].Value, @"\d+").Select(d => int.TryParse(d.Value, out var n) ? n : 0).Where(n => n > 0 && n <= notes.Count).Select(n => notes[n - 1]).Distinct().ToList();
             // Without a note behind it, it's made up.
             if (from.Count == 0 || text.Length is < 3 or > 120 || !Fits(text) || Room(part) == 0) continue;
+            // Her own name in it means she's been taken for somebody else.
+            if (name.Length > 0 && Regex.IsMatch(text, $@"\b{Regex.Escape(name)}\b", RegexOptions.IgnoreCase)) continue;
+            // What only you like or are doesn't make it hers.
+            if (player.Length > 0 && from.All(n => AboutPlayer(n, player)) && (part != 'O' || !Regex.IsMatch(text, $@"\b{Regex.Escape(player)}\b", RegexOptions.IgnoreCase))) continue;
             if (Parts.SelectMany(p => Lines(p.Letter)).Concat(Gone ??= []).Any(l => Same(l, text))) continue;
             // Below everything else, which stays just as you wrote it.
             this[part] = this[part].Trim().Length == 0 ? text : $"{this[part].TrimEnd()}\n{text}";
