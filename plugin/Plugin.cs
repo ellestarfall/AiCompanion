@@ -124,7 +124,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.67.0";
+    private const string Version = "0.67.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1604,7 +1604,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (!nearWas.Contains(key) && !partyWas.Contains(key) && faces.Knows(key, now).Contains("last ") && moments.Greets("near " + key, now) && moments.Remarks(IsClose(p) ? 0.8 : 0.3, now))
             {
                 PluginInterface.SavePluginConfig(config);
-                Soon($"You just noticed someone you know nearby: person 9. {char.ToUpper(faces.Knows(key, now)[0])}{faces.Knows(key, now)[1..]}. Point them out to your owner. Write \"person 9\" for the name.", Channel.Tell, p.Name.TextValue.Split(' ')[0]);
+                Soon($"You just noticed someone you know nearby: person 9. {char.ToUpper(faces.Knows(key, now)[0])}{faces.Knows(key, now)[1..]}. Point them out to your owner. Write \"person 9\" for the name.", Channel.Tell, CalledHere(p));
+                remarked = (p.GameObjectId, Environment.TickCount64);
                 break;
             }
         nearWas = [.. near.Keys];
@@ -1848,11 +1849,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         return text;
     }
 
-    private string WithNames(string text, bool firstOnly) => System.Text.RegularExpressions.Regex.Replace(text, @"\bperson (\d)\b", m =>
+    /// <summary>What she calls somebody when it's only you who hears it: friends by their first name, and strangers by all of it, so you can find them.</summary>
+    private string CalledHere(IGameObject who) => TieOf(who) >= Tie.Friend ? who.Name.TextValue.Split(' ')[0] : who.Name.TextValue;
+
+    private string WithNames(string text, bool firstOnly, bool whole = false) => System.Text.RegularExpressions.Regex.Replace(text, @"\bperson (\d)\b", m =>
     {
         var i = m.Groups[1].Value[0] - '1';
         if (i == 8 && greeting.Length > 0) return greeting;
-        return i < 0 || i >= seen.Count ? "them" : firstOnly ? seen[i].Split(' ')[0] : seen[i];
+        return i < 0 || i >= seen.Count ? "them" : firstOnly && !(whole && People().FirstOrDefault(p => p.Name.TextValue == seen[i]) is { } one && TieOf(one) < Tie.Friend) ? seen[i].Split(' ')[0] : seen[i];
     }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     // What she wanted to do, but isn't an action.
@@ -2092,7 +2096,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // Whoever it's about stays "her" or "that one" for the next messages, wherever they walk to.
                     if (System.Text.RegularExpressions.Regex.Matches($"{thought.Say} {thought.Do}", @"\bperson (\d)\b").Select(m => int.Parse(m.Groups[1].Value)).Distinct().ToList() is [var one1] && one1 >= 1 && one1 <= seen.Count && People().FirstOrDefault(p => p.Name.TextValue == seen[one1 - 1]) is { } spoken1)
                         remarked = (spoken1.GameObjectId, Environment.TickCount64);
-                    thought = thought with { Say = WithNames(thought.Say!, true) };
+                    thought = thought with { Say = WithNames(thought.Say!, true, place == Channel.Tell) };
+                    // Speaking up about somebody, she says who.
+                    if (greeting.Length > 0 && (message.StartsWith("(You were just looking at person 9") || message.StartsWith("(You just noticed someone"))) thought = thought with { Say = Persona.Named(thought.Say!, greeting) };
                     answer = new Answer(thought.Say);
                     // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
                     // Only the gesture is dropped then. Mods, clothes, going somewhere: she said she'd do it, so she does.
@@ -2343,7 +2349,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     if (act.What == Reasons.Whim.LookAtSomeone && reasons.Bored > 75 && Vector3.Distance(who.Position, player.Position) < 12f && moments.Remarks(0.12, DateTime.Now) && sight.Describe((Character*)who.Address) is { } looks)
                     {
                         remarked = (who.GameObjectId, Environment.TickCount64);
-                        Soon($"You were just looking at {(TieOf(who) >= Tie.Friend ? "a friend of your owner" : "someone nearby")}: {looks}. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean. Say who you mean, like \"that lalafell over there\", so they can tell.", Channel.Tell);
+                        Soon($"You were just looking at person 9, {(TieOf(who) >= Tie.Friend ? "a friend of your owner" : "someone nearby")} [{looks}]. They're {(who is ICharacter doing ? WhatDoing(doing) : "standing around")}. Whisper to your owner what you think of their look or what they're doing. Honest, but not mean. Write \"person 9\" where their name goes, like \"person 9 looks great in that\", and never \"that dancer\" or \"that lalafell\": it's swapped for the real name.", Channel.Tell, CalledHere(who));
                     }
                     Eye(who.GameObjectId, reasons.Between(5f, 12f), act.What == Reasons.Whim.Greet ? 1f : 0.6f, act.What == Reasons.Whim.Greet && Chance() < 0.7f ? ["wave"] : null);
                     break;

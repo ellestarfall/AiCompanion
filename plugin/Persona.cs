@@ -242,6 +242,18 @@ public sealed class Persona(int seed = 0)
         "a teasing question back", "how it compares to last time, if you've done it before", "what you'd like in return",
     ];
 
+    /// <summary>"That miqo'te dancer looks adorable" becomes "Bo Li looks adorable", in case she left the name out.</summary>
+    public static string Named(string line, string name)
+    {
+        if (line.Length == 0 || Regex.IsMatch(line, $@"\b{Regex.Escape(name.Split(' ')[0])}\b", RegexOptions.IgnoreCase)) return line;
+        const string after = @"(?=\s+(?:looks?|looked|is|isn't|has|have|had|seems?|sounds?|just|really|rly|got|gets|does|doing|dances?|dancing|standing|sitting|keeps?|must|might|can|could|would|should|wears?|wearing|kinda|actually|totally|definitely|rocks|pulls)\b|'s\b)";
+        var who = new Regex($@"\b(?:that|this|the)\s+(?:[\w'-]+\s+){{0,5}}?(?:miqo'?te|lalafell|lala|viera|au ra|elezen|hyur|roegadyn|roe|hrothgar|bunny|cat ?girl|cat ?boy|girl|guy|boy|woman|man|lady|dude|person|one|dancer|friend|stranger|player)(?:\s+(?:girl|guy|woman|man|lady|dancer|person|one))?(?:\s+(?:right |over |next to |beside |behind |in front of )?(?:there|here|us|u|you|me))?{after}", RegexOptions.IgnoreCase);
+        if (who.IsMatch(line)) return who.Replace(line, name, 1);
+        var she = new Regex(@"^(?<first>(?:\w+,? ){0,2}?)(?:she|he|they)(?<is>'s|'re| is| are| looks?| has| have)\b", RegexOptions.IgnoreCase);
+        if (she.Match(line) is { Success: true } m) return $"{m.Groups["first"].Value}{name}{m.Groups["is"].Value.ToLowerInvariant() switch { "'re" => "'s", " are" => " is", " look" => " looks", " have" => " has", var same => same }}{line[m.Length..]}";
+        return $"{name}: {line}";
+    }
+
     /// <summary>Takes "for u" off the end. Of course it's for you.</summary>
     public static string NotForYou(string line)
     {
