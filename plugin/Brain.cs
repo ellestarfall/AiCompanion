@@ -15,27 +15,15 @@ namespace AiCompanion;
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
 public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0, string Attitude = "", string[]? Order = null);
 
-/// <summary>The AI services she can use.</summary>
-public enum Service { Google, Groq, Meta }
-
-/// <summary>Keys for them. Any one is enough. With more, the others cover when one is slow or used up.</summary>
-public readonly record struct Keys(string Gemini, string Groq = "", string Muse = "")
-{
-    public bool Any => Gemini.Length + Groq.Length + Muse.Length > 0;
-    public string For(string model) => Brain.Of(model) switch { Service.Groq => Groq, Service.Meta => Muse, _ => Gemini };
-
-    /// <summary>Groq's keys all start the same way.</summary>
-    public static bool LooksLikeGroq(string key) => key.StartsWith("gsk_");
-
-    /// <summary>So do Google's.</summary>
-    public static bool LooksLikeGoogle(string key) => key.StartsWith("AIza") || key.StartsWith("AQ.");
-}
-
-/// <summary>Her AI, through Meta, Groq and Google. Has no game code in it.</summary>
+/// <summary>Her AI, through whatever companies you have keys for. Has no game code in it.</summary>
 public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Purse? purse = null) : IDisposable
 {
-    // The paid one goes first, if there's a key for it. Then the smartest free one first, with a quick one to back it up. The free allowance is counted per model, so the next one takes over when one runs out.
-    private static readonly string[] Models = [Muse, "openai/gpt-oss-120b", "gemini-4-hydrogen", "qwen/qwen3.8-27b", "gemini-3.5-flash-lite", "openai/gpt-oss-20b", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
+    // For the ones that are known well, the smartest first, with quick ones to back it up. The free allowance is counted per model, so the next one takes over when one runs out.
+    private static readonly Dictionary<Service, string[]> Models = new()
+    {
+        [Service.Meta] = [Muse], [Service.Groq] = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+        [Service.Google] = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"],
+    };
 
     private const string Muse = "muse-ember-1.1";
     // Thinking and talking together, which caps what one can cost. How much she types is limited separately.
@@ -43,10 +31,102 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
 
     public Purse Purse { get; } = purse ?? new Purse(string.Empty);
 
-    internal static Service Of(string model) => model.StartsWith("muse") ? Service.Meta : model.Contains('/') ? Service.Groq : Service.Google;
-    private static bool OnGroq(string model) => Of(model) == Service.Groq;
-    private static string Host(string model) => Of(model) switch { Service.Groq => "Groq", Service.Meta => "Meta", _ => "Google" };
-    private static bool Quick(string model) => model.Contains("lite") || OnGroq(model);
+    /// <summary>One model, with the key it's asked with.</summary>
+    private sealed record Route(Access Access, string Model)
+    {
+        public Service How => Access.Vendor.How;
+        public string Name => Access.Name;
+        public string Id => $"{Access.Id} {Model}";
+        public bool Quick => Model.Contains("lite") || How == Service.Groq;
+        public (double, double) Price => (Access.Vendor.In, Access.Vendor.Out);
+    }
+
+    // What each company offers, by key, and until when that's good.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string[] Models, DateTime Until)> offers = [];
+
+    /// <summary>Everything there is to ask, in the order to ask it: the best of every key first, in the order of your list, then the second best of each.</summary>
+    private async Task<List<Route>> Routes(Keys keys, CancellationToken cancel)
+    {
+        var each = await Task.WhenAll(keys.All.Select(a => ModelsOf(a, cancel))).ConfigureAwait(false);
+        var all = new List<Route>();
+        for (var n = 0; each.Any(e => n < e.Length); n++)
+            for (var i = 0; i < each.Length; i++) if (n < each[i].Length) all.Add(new Route(keys.All[i], each[i][n]));
+        return all;
+    }
+
+    private async Task<string[]> ModelsOf(Access a, CancellationToken cancel)
+    {
+        if (Models.TryGetValue(a.Vendor.How, out var known)) return known;
+        if (offers.TryGetValue(a.Id, out var had) && had.Until > DateTime.UtcNow) return had.Models;
+        string[] chosen = a.Vendor.Usual.Length > 0 ? [a.Vendor.Usual] : [];
+        var good = false;
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            over.CancelAfter(TimeSpan.FromSeconds(6));
+            using var request = Asking(HttpMethod.Get, a, "/models");
+            using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode && Listed(await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false)) is { Count: > 0 } offered)
+                (chosen, good) = ([.. Vendors.Choose(a.Vendor, offered)], true);
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException && !cancel.IsCancellationRequested) { }
+        offers[a.Id] = (chosen, DateTime.UtcNow.AddMinutes(good ? 720 : 3));
+        return chosen;
+    }
+
+    /// <summary>The names in a list of models. Most call it "data", some just give the list.</summary>
+    private static List<string> Listed(string text)
+    {
+        try
+        {
+            var root = JsonNode.Parse(text);
+            var list = root as JsonArray ?? root?["data"] as JsonArray ?? root?["models"] as JsonArray;
+            return list == null ? [] : [.. list.Select(m => (m as JsonObject)?["id"]?.ToString() ?? (m as JsonObject)?["name"]?.ToString() ?? string.Empty).Where(m => m.Length > 0)];
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return []; }
+    }
+
+    /// <summary>A request to the company the key is from, and to nobody else.</summary>
+    private static HttpRequestMessage Asking(HttpMethod method, Access a, string path)
+    {
+        var request = new HttpRequestMessage(method, a.Vendor.Base + path);
+        // In a header, so the key never ends up in an address or a log.
+        if (a.Vendor.How == Service.Google) request.Headers.TryAddWithoutValidation("x-goog-api-key", a.Key);
+        else if (a.Key.Length > 0 && !(a.Company == "anthropic" && method == HttpMethod.Get)) request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {a.Key}");
+        if (a.Company == "anthropic" && method == HttpMethod.Get)
+        { request.Headers.TryAddWithoutValidation("x-api-key", a.Key);
+            request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+        }
+        return request;
+    }
+
+    /// <summary>Tries a key without asking the AI anything, so it costs nothing.</summary>
+    /// <returns>Whether it works, or null if that can't be told, and what to say about it.</returns>
+    public async Task<(bool? Works, string Says)> Try(Access a)
+    {
+        if (a.Vendor.Check.Length == 0) return (null, "Added. She'll find out if it works when she uses it");
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            over.CancelAfter(TimeSpan.FromSeconds(12));
+            using var request = Asking(HttpMethod.Get, a, a.Vendor.Check);
+            using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            if (status is 401 or 403 || text.Contains("API_KEY_INVALID") || text.Contains("API key not valid")) return (false, $"{a.Name} didn't accept this key");
+            if (!response.IsSuccessStatusCode) return (null, a.Company == "own" && status == 404 ? "There's no AI at that address" : $"{a.Name} answered with an error ({status})");
+            if (a.Company == "own" && Listed(text).Count == 0) return (false, "That address answers, but not like an AI");
+            return (true, "Works");
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return (null, $"Couldn't reach {a.Name}"); }
+    }
+
+    private bool Rests(Route r) { lock (resting) return resting.TryGetValue(r.Id, out var until) && until >= DateTime.UtcNow; }
+    private void Rest(Route r, DateTime until) { lock (resting) resting[r.Id] = until; }
+
+    /// <summary>The first few that can be asked right now, for the small jobs.</summary>
+    private async Task<IEnumerable<Route>> Ready(Keys keys, int most, CancellationToken cancel) => (await Routes(keys, cancel).ConfigureAwait(false)).Where(r => !Rests(r)).Take(most);
+
     private readonly Dictionary<string, DateTime> resting = [];
     // How much each model puts up with: 0 everything, 1 without the thinking setting, 2 without the answer form either.
     private readonly Dictionary<string, int> level = [];
@@ -189,43 +269,37 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     private static string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}")))}\n\n{past}Right now: {scene}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
-    private static string ForOthers(string model, int how, string rules, string now, List<Memory.Line> said)
+    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said)
     {
-        var talk = said.TakeLast(OnGroq(model) ? RememberGroq : RememberMuse).ToList();
+        var (model, any) = (route.Model, route.How == Service.Open);
+        var talk = said.TakeLast(route.How == Service.Meta || any && route.Access.Paid ? RememberMuse : RememberGroq).ToList();
         while (talk.Count > 1 && talk[0].Hers) talk.RemoveAt(0);
         static JsonObject Turn(string role, string text) => new() { ["role"] = role, ["content"] = text };
+        // Not everybody takes a second word from the system in the middle, or two lines in a row from the same side.
+        if (any)
+        {
+            var turns = new List<(string Role, string Text)>();
+            foreach (var line in talk.SkipLast(1).Select(l => (Role: l.Hers ? "assistant" : "user", Text: l.Hers ? Loose(l.Text, l.Place) : Marked(l))).Append((Role: "user", Text: Marked(talk[^1]))))
+                if (turns.Count > 0 && turns[^1].Role == line.Role) turns[^1] = (line.Role, $"{turns[^1].Text}\n{line.Text}"); else turns.Add(line);
+            var whole = new JsonObject { ["model"] = model, ["messages"] = new JsonArray([Turn("system", $"{rules}\n{now}"), .. turns.Select(t => Turn(t.Role, t.Text))]) };
+            whole[route.Access.Company == "openai" ? "max_completion_tokens" : "max_tokens"] = route.Access.Paid ? MuseMost : 1500;
+            if (how < 3) whole["response_format"] = Form(how >= 2);
+            if (how == 0 && route.Access.Company == "openai") whole["reasoning_effort"] = "low";
+            return whole.ToJsonString();
+        }
         var messages = new JsonArray(Turn("system", rules));
         foreach (var line in talk.SkipLast(1)) messages.Add(Turn(line.Hers ? "assistant" : "user", line.Hers ? Loose(line.Text, line.Place) : Marked(line)));
         messages.Add(Turn("system", now));
         messages.Add(Turn("user", Marked(talk[^1])));
-        static JsonObject Kind(string type) => new() { ["type"] = type };
         var sent = new JsonObject
         {
             ["model"] = model,
             ["messages"] = messages,
-            ["max_completion_tokens"] = OnGroq(model) ? 1200 : MuseMost,
-            ["response_format"] = how >= 2 ? Kind("json_object") : new JsonObject
-            {
-                ["type"] = "json_schema",
-                ["json_schema"] = new JsonObject
-                {
-                    ["name"] = "reply",
-                    ["strict"] = true,
-                    ["schema"] = new JsonObject
-                    {
-                        ["type"] = "object",
-                        ["properties"] = new JsonObject
-                        {
-                            ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["roleplay"] = Kind("boolean"), ["where"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["matters"] = Kind("integer"), ["forget"] = Kind("integer"), ["learned"] = Kind("string"), ["attitude"] = Kind("string"), ["order"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") },
-                        },
-                        ["required"] = new JsonArray("think", "asked", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order"),
-                        ["additionalProperties"] = false,
-                    },
-                },
-            },
+            ["max_completion_tokens"] = route.How == Service.Groq ? 1200 : MuseMost,
+            ["response_format"] = Form(how >= 2),
         };
         // Left alone, Muse thinks as hard as it can before every reply, which is slow and costs money. Some of it keeps her from losing the thread or mixing up who did what.
-        if (Of(model) == Service.Meta) sent["reasoning_effort"] = how == 0 ? "medium" : "low";
+        if (route.How == Service.Meta) sent["reasoning_effort"] = how == 0 ? "medium" : "low";
         else if (how == 0)
         {
             sent["reasoning_effort"] = model.StartsWith("openai/") ? "low" : "none";
@@ -233,6 +307,29 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         }
         return sent.ToJsonString();
     }
+
+    private static JsonObject Kind(string type) => new() { ["type"] = type };
+
+    /// <summary>The exact shape of the answer, or just that it's to be JSON.</summary>
+    private static JsonObject Form(bool loose) => loose ? Kind("json_object") : new JsonObject
+    {
+        ["type"] = "json_schema",
+        ["json_schema"] = new JsonObject
+        {
+            ["name"] = "reply",
+            ["strict"] = true,
+            ["schema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["roleplay"] = Kind("boolean"), ["where"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = Kind("string"), ["matters"] = Kind("integer"), ["forget"] = Kind("integer"), ["learned"] = Kind("string"), ["attitude"] = Kind("string"), ["order"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") },
+                },
+                ["required"] = new JsonArray("think", "asked", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order"),
+                ["additionalProperties"] = false,
+            },
+        },
+    };
 
     public static readonly string[] Actions =
     [
@@ -270,7 +367,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         {
             using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             over.CancelAfter(Look);
-            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            foreach (var route in await Ready(keys, 2, over.Token).ConfigureAwait(false))
             {
                 var ask = new JsonObject
                 {
@@ -278,7 +375,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = message }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
                 }.ToJsonString();
-                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, rules, "Answer only with the JSON.", [new(false, message)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, rules, "Answer only with the JSON.", [new(false, message)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is not { Say: { Length: > 0 } words } thought) continue;
                 var days = Regex.Matches(thought.Do, @"\d{4}-\d{2}-\d{2}").Select(m => DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : (DateTime?)null).Where(d => d != null).Order().ToArray();
                 return ([.. words.Split([',', ';', ' ', '\n'], StringSplitOptions.RemoveEmptyEntries).Take(40)], days.FirstOrDefault(), days.LastOrDefault());
@@ -297,7 +394,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             over.CancelAfter(TimeSpan.FromSeconds(60));
             var text = string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}"));
-            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            foreach (var route in await Ready(keys, 2, over.Token).ConfigureAwait(false))
             {
                 var ask = new JsonObject
                 {
@@ -305,7 +402,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 3000 },
                 }.ToJsonString();
-                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { All: { Length: > 0 } all }) return all;
             }
         }
@@ -321,7 +418,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             over.CancelAfter(TimeSpan.FromSeconds(12));
             var text = $"{(before is { Length: > 0 } ? $"The message before: {before}\n" : string.Empty)}The message: {message}";
-            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            foreach (var route in await Ready(keys, 2, over.Token).ConfigureAwait(false))
             {
                 var ask = new JsonObject
                 {
@@ -329,7 +426,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
                 }.ToJsonString();
-                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, AiCompanion.Rules.Question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, AiCompanion.Rules.Question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { Say: { Length: > 0 } line }) return line;
             }
         }
@@ -352,7 +449,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             over.CancelAfter(TimeSpan.FromSeconds(10));
             var text = $"She was told: {message}\nShe wanted to do: {wrong}";
-            foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(2))
+            foreach (var route in await Ready(keys, 2, over.Token).ConfigureAwait(false))
             {
                 var ask = new JsonObject
                 {
@@ -360,7 +457,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1000 },
                 }.ToJsonString();
-                var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? ask : ForOthers(model, how, rules, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, rules, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { } thought) return thought.Do;
             }
         }
@@ -412,9 +509,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 }.ToJsonString();
                 using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                 over.CancelAfter(TimeSpan.FromSeconds(60));
-                foreach (var model in Models.Where(m => keys.For(m).Length > 0 && (!resting.TryGetValue(m, out var until) || until < DateTime.UtcNow)).Take(3))
+                foreach (var route in await Ready(keys, 3, over.Token).ConfigureAwait(false))
                 {
-                    var result = await Try(model, keys.For(model), how => Of(model) == Service.Google ? google : ForOthers(model, how, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
+                    var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
                     if (result.Thought is not { } entry) continue;
                     if (memory.Wipes != wipes) return;
                     memory.Digested(entry.Say ?? string.Empty, lines.Length, lines[^1].When);
@@ -487,11 +584,14 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var thoughtful = sent.ToJsonString();
 
         // Models that said they're used up sit out for a while. If they all are, tries them all anyway.
-        var mine = Models.Where(m => keys.For(m).Length > 0).ToArray();
-        if (mine.Length == 0) return new Thought(null, string.Empty, "There's no AI key");
-        var ready = mine.Where(m => !resting.TryGetValue(m, out var until) || until < DateTime.UtcNow).ToArray();
-        var waiting = new Queue<string>(ready.Length > 0 ? ready : mine);
-        Func<int, string> Body(string model) => how => Of(model) != Service.Google ? ForOthers(model, how, rules, now, said) : how switch { 0 => thoughtful, 1 => formed, _ => body };
+        if (!keys.Any) return new Thought(null, string.Empty, "There's no AI key");
+        List<Route> mine;
+        try { mine = await Routes(keys, stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return new Thought(null, string.Empty, string.Empty); }
+        if (mine.Count == 0) return new Thought(null, string.Empty, $"{keys.All[0].Name} doesn't say which AIs it has");
+        var ready = mine.Where(m => !Rests(m)).ToList();
+        var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
+        Func<int, string> Body(Route route) => how => route.How != Service.Google ? ForOthers(route, how, rules, now, said) : how switch { 0 => thoughtful, 1 => formed, _ => body };
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         over.CancelAfter(Patience);
         var running = new List<Task<Attempt>>();
@@ -500,8 +600,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var again = true;
         var first = waiting.Peek();
         var timings = new List<string>();
-        Task<Attempt> Start(string model) => Try(model, keys.For(model), Body(model), over.Token);
-        void Drop(Service service) => waiting = new Queue<string>(waiting.Where(m => Of(m) != service));
+        Task<Attempt> Start(Route route) => Try(route, Body(route), over.Token);
+        void Drop(Access access) => waiting = new Queue<Route>(waiting.Where(m => m.Access != access));
         try
         {
             while (true)
@@ -514,12 +614,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                         if (!again || !problem.StartsWith(Overloaded)) break;
                         again = false;
                         await Task.Delay(1500, over.Token).ConfigureAwait(false);
-                        foreach (var m in mine.Where(Quick)) waiting.Enqueue(m);
+                        foreach (var m in mine.Where(q => q.Quick).DefaultIfEmpty(mine[0])) waiting.Enqueue(m);
                     }
                     running.Add(Start(waiting.Dequeue()));
                 }
                 // No answer yet? The next one starts as well, and whoever's first gets to speak.
-                var hurry = waiting.Count > 0 && running.Count < 3 ? Task.Delay(running.Count == 1 && Of(first) == Service.Meta ? Hurry * 1.75 : Hurry, over.Token) : Task.Delay(Timeout.Infinite, over.Token);
+                var hurry = waiting.Count > 0 && running.Count < 3 ? Task.Delay(running.Count == 1 && first.Access.Paid ? Hurry * 1.75 : Hurry, over.Token) : Task.Delay(Timeout.Infinite, over.Token);
                 var done = await Task.WhenAny(running.Cast<Task>().Append(hurry)).ConfigureAwait(false);
                 over.Token.ThrowIfCancellationRequested();
                 if (done == hurry) { running.Add(Start(waiting.Dequeue())); continue; }
@@ -527,12 +627,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 var task = (Task<Attempt>)done;
                 running.Remove(task);
                 var result = await task.ConfigureAwait(false);
-                timings.Add($"{result.Model} {result.Seconds:F1}s{(result.Thought == null ? " " + result.Problem : string.Empty)}");
-                if (result.Rest is { } rest) resting[result.Model] = DateTime.UtcNow + rest;
+                timings.Add($"{result.Route.Model} {result.Seconds:F1}s{(result.Thought == null ? " " + result.Problem : string.Empty)}");
+                if (result.Rest is { } rest) Rest(result.Route, DateTime.UtcNow + rest);
                 if (result.Fatal || result.Blocked)
                 {
                     // That service won't, but the other one might.
-                    Drop(Of(result.Model));
+                    Drop(result.Route.Access);
                     if (waiting.Count > 0 || running.Count > 0)
                     {
                         problem = result.Problem;
@@ -546,7 +646,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 {
                     // Refused rather than broken. Another model would say the same, so see if it's something from earlier.
                     if (!retried && memory.DropFailed()) return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place).ConfigureAwait(false);
-                    return new Thought(null, string.Empty, "Google's filter wouldn't take that one", Blocked: true, Detail: result.Detail);
+                    return new Thought(null, string.Empty, $"{result.Route.Name}'s filter wouldn't take that one", Blocked: true, Detail: result.Detail);
                 }
                 if (result.Thought is not { } thought)
                 {
@@ -557,8 +657,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 }
 
                 // Too slow twice running: the quick ones go first for a bit.
-                if (result.Model == first) slow = 0;
-                else if (running.Count > 0 && ++slow >= 2) { slow = 0; resting[first] = DateTime.UtcNow.AddMinutes(3); }
+                if (result.Route == first) slow = 0;
+                else if (running.Count > 0 && ++slow >= 2) { slow = 0; Rest(first, DateTime.UtcNow.AddMinutes(3)); }
                 var full = thought.Say!;
                 var letters = Roleplay.Settle(room, thought.Scene, full);
                 thought = thought with { Say = Style(full, message, spoken, letters), Scene = letters > 0, Detail = $"{string.Join(", ", timings)} | {(letters > 0 ? "roleplay" : "chat")}{(room < 0 ? ", her call" : string.Empty)} | she thought: {thought.Meant}" };
@@ -594,14 +694,15 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     private int slow;
 
     /// <summary>How asking one model went. No thought means it didn't work.</summary>
-    private sealed record Attempt(string Model, double Seconds, Thought? Thought = null, string Problem = "", string Detail = "", bool Blocked = false, bool Fatal = false, TimeSpan? Rest = null);
+    private sealed record Attempt(Route Route, double Seconds, Thought? Thought = null, string Problem = "", string Detail = "", bool Blocked = false, bool Fatal = false, TimeSpan? Rest = null);
 
-    private async Task<Attempt> Try(string model, string key, Func<int, string> body, CancellationToken cancel)
+    private async Task<Attempt> Try(Route route, Func<int, string> body, CancellationToken cancel)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         double Took() => clock.Elapsed.TotalSeconds;
         int how;
-        lock (level) how = level.TryGetValue(model, out var known) ? known : model.Contains("lite") ? 1 : 0;
+        lock (level) how = level.TryGetValue(route.Id, out var known) ? known : route.Model.Contains("lite") || route.How == Service.Open && route.Access.Company != "openai" ? 1 : 0;
+        var last = route.How == Service.Open ? 3 : 2;
         try
         {
             while (true)
@@ -609,68 +710,61 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 var question = body(how);
                 // Paid by the word, so the most it could come to is set aside first. Letters are counted as if words were short.
                 var most = 0d;
-                if (Of(model) == Service.Meta)
+                if (route.Access.Paid)
                 {
-                    most = Purse.Cost(question.Length / 3d, MuseMost);
-                    if (!Purse.Reserve(most)) return new Attempt(model, Took(), null, Purse.Broken ? "Couldn't keep count of what Muse costs" : "This month's Muse limit is reached", Rest: TimeSpan.FromMinutes(1));
+                    most = Purse.Cost(question.Length / 3d, MuseMost, route.Price);
+                    if (!Purse.Reserve(most)) return new Attempt(route, Took(), null, Purse.Broken ? "Couldn't keep count of what it costs" : "This month's limit is reached", Rest: TimeSpan.FromMinutes(1));
                 }
-                using var request = new HttpRequestMessage(HttpMethod.Post, Of(model) switch
-                {
-                    Service.Groq => "https://api.groq.com/openai/v1/chat/completions",
-                    Service.Meta => "https://api.meta.ai/v1/chat/completions",
-                    _ => $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                });
-                // In a header, so the key never ends up in an address or a log.
-                if (Of(model) != Service.Google) request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {key}");
-                else request.Headers.TryAddWithoutValidation("x-goog-api-key", key);
+                using var request = Asking(HttpMethod.Post, route.Access, route.How == Service.Google ? $"/models/{route.Model}:generateContent" : "/chat/completions");
                 request.Content = new StringContent(question, Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request, cancel).ConfigureAwait(false);
                 var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
                 // Anything cut off on the way keeps the full amount, since it may still be charged for.
-                if (most > 0) Purse.Settle(most, response.IsSuccessStatusCode ? Used(text) ?? most : 0);
+                if (most > 0) Purse.Settle(most, response.IsSuccessStatusCode ? Used(text, route.Price) ?? most : 0);
                 if (response.IsSuccessStatusCode)
                 {
                     if (Read(text) is { } thought)
-                        return Regex.IsMatch(thought.Say!, Refusal, RegexOptions.IgnoreCase) ? new Attempt(model, Took(), null, "The AI refused") : new Attempt(model, Took(), thought);
+                        return Regex.IsMatch(thought.Say!, Refusal, RegexOptions.IgnoreCase) ? new Attempt(route, Took(), null, "The AI refused") : new Attempt(route, Took(), thought);
                     var flat = Regex.Replace(text, @"\s+", " ");
                     var refused = text.Contains("\"blockReason\"") || Regex.IsMatch(text, "\"finishReason\":\\s*\"(SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII)\"");
-                    return new Attempt(model, Took(), null, "The AI sent back an empty answer", flat.Length > 300 ? flat[..300] : flat, refused);
+                    return new Attempt(route, Took(), null, "The AI sent back an empty answer", flat.Length > 300 ? flat[..300] : flat, refused);
                 }
                 var status = (int)response.StatusCode;
-                var whose = Host(model);
-                if (status == 401 || status == 403 && Of(model) == Service.Google || text.Contains("API_KEY_INVALID") || text.Contains("API key not valid"))
-                    return new Attempt(model, Took(), null, $"{whose} didn't accept the key", Fatal: true);
+                var whose = route.Name;
+                if (status == 401 || status == 403 && route.How == Service.Google || text.Contains("API_KEY_INVALID") || text.Contains("API key not valid"))
+                    return new Attempt(route, Took(), null, $"{whose} didn't accept the key", Fatal: true);
                 // It tried, but didn't stick to the form.
-                if (status == 400 && text.Contains("json_validate_failed")) return new Attempt(model, Took(), null, "The AI sent back an empty answer");
-                if (status == 400 && how < 2)
+                if (status == 400 && text.Contains("json_validate_failed")) return new Attempt(route, Took(), null, "The AI sent back an empty answer");
+                if (status is 400 or 422 && how < last && !(route.How == Service.Open && Regex.IsMatch(text, "context|too long|maximum.*tokens", RegexOptions.IgnoreCase)))
                 {
                     // Doesn't know one of the settings: same again with less.
-                    lock (level) level[model] = ++how;
+                    lock (level) level[route.Id] = ++how;
                     continue;
                 }
                 return status switch
                 {
                     // Groq and Meta say how long to wait. Too long a message for one minute counts as the same thing.
-                    429 or 413 => new Attempt(model, Took(), null, "Free messages used up for now",
+                    429 or 413 => new Attempt(route, Took(), null, $"{whose} is used up for now",
                         Rest: response.Headers.RetryAfter?.Delta is { } delta ? TimeSpan.FromSeconds(Math.Clamp(delta.TotalSeconds, 2, 86400)) : TimeSpan.FromMinutes(text.Contains("PerDay") ? 60 : 1)),
                     // No way to pay set up yet.
-                    402 => new Attempt(model, Took(), null, $"{whose} says there's a billing problem", Rest: TimeSpan.FromMinutes(1)),
-                    403 or 404 => new Attempt(model, Took(), null, $"The AI had a problem ({status})", Rest: TimeSpan.FromHours(12)),
-                    _ => new Attempt(model, Took(), null, $"The AI had a problem ({status})"),
+                    402 => new Attempt(route, Took(), null, $"{whose} says there's a billing problem", Rest: TimeSpan.FromMinutes(route.How == Service.Open ? 30 : 1)),
+                    400 or 422 when route.How == Service.Open => new Attempt(route, Took(), null, $"{whose} can't take a message this long", Rest: TimeSpan.FromHours(1)),
+                    403 or 404 => new Attempt(route, Took(), null, $"The AI had a problem ({status})", Rest: TimeSpan.FromHours(12)),
+                    _ => new Attempt(route, Took(), null, $"The AI had a problem ({status})"),
                 };
             }
         }
-        catch (HttpRequestException) { return new Attempt(model, Took(), null, $"Couldn't reach {Host(model)}"); }
-        catch (Exception e) when (e is not OperationCanceledException) { return new Attempt(model, Took(), null, "Something went wrong", e.Message); }
+        catch (HttpRequestException) { return new Attempt(route, Took(), null, $"Couldn't reach {route.Name}"); }
+        catch (Exception e) when (e is not OperationCanceledException) { return new Attempt(route, Took(), null, "Something went wrong", e.Message); }
     }
 
-    /// <summary>What Meta says a reply used. The thinking is part of the output.</summary>
-    private static double? Used(string reply)
+    /// <summary>What it says a reply used. The thinking is part of the output.</summary>
+    private static double? Used(string reply, (double, double) price)
     {
         try
         {
             var usage = JsonNode.Parse(reply)?["usage"];
-            return usage?["prompt_tokens"] is { } i && usage["completion_tokens"] is { } o ? Purse.Cost(i.GetValue<double>(), o.GetValue<double>()) : null;
+            return usage?["prompt_tokens"] is { } i && usage["completion_tokens"] is { } o ? Purse.Cost(i.GetValue<double>(), o.GetValue<double>(), price) : null;
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
     }

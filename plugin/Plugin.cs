@@ -28,6 +28,9 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 namespace AiCompanion;
 
 [Serializable]
+/// <summary>One of your AI keys as it's kept: scrambled by Windows.</summary>
+public sealed class SavedKey { public string Company = string.Empty, Key = string.Empty, Address = string.Empty; }
+
 public sealed class Config : IPluginConfiguration
 {
     public int Version { get; set; } = 2;
@@ -55,10 +58,10 @@ public sealed class Config : IPluginConfiguration
     /// <summary>Her voice, or zero to match how she looks.</summary>
     public ushort Voice;
     public string VoiceGroup = string.Empty;
-    /// <summary>The Gemini key, scrambled by Windows. Empty means simple built-in replies.</summary>
-    public string Key = string.Empty;
-    /// <summary>The Groq key, kept the same way.</summary>
-    public string GroqKey = string.Empty;
+    /// <summary>Your AI keys in the order they're used, scrambled by Windows. Without any she has simple built-in replies.</summary>
+    public List<SavedKey> AiKeys = [];
+    /// <summary>Where they were before there was a list.</summary>
+    public string Key = string.Empty, GroqKey = string.Empty, MuseKey = string.Empty;
     /// <summary>Your own short code, which friends add.</summary>
     public string UserCode = string.Empty;
     /// <summary>What proves the code is yours, scrambled like the keys.</summary>
@@ -72,8 +75,7 @@ public sealed class Config : IPluginConfiguration
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
-    public string MuseKey = string.Empty;
-    /// <summary>The most Muse may cost in a month, in dollars.</summary>
+    /// <summary>The most the paid AIs may cost, all together, in a month, in dollars.</summary>
     public float MuseLimit = 10f;
     /// <summary>How she talks, from 0 (sweet) to 100 (bratty), and which of you leads, from 0 (submissive) to 100 (dominant).</summary>
     public int Bratty = 50, Lead = 45;
@@ -122,7 +124,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.64.0";
+    private const string Version = "0.65.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -196,8 +198,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly Brain brain;
     /// <summary>What she hasn't answered yet, with where it was said. Each place gets its own answer.</summary>
     private readonly List<(string Text, Channel Where, Errand? Errand, bool Felt)> unread = [];
-    private Keys keys;
-    private string geminiInput, groqInput, museInput, aiStatus = string.Empty;
+    private Keys keys = new([]);
+    private List<Access> keyRows = [];
+    private string keyInput = string.Empty, keyAddress = string.Empty, keyCompany = string.Empty, keyProblem = string.Empty, aiStatus = string.Empty;
+    private bool addingKey, keyFocus, keyDone;
+    /// <summary>What's known about each key, by its Id: whether it works, and what was said about it.</summary>
+    private readonly Dictionary<string, (bool? Works, string Says)> keyStates = [];
     private bool thinking;
 
     private const string Short = "/aic";
@@ -244,7 +250,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             config.Lead = was < 15 ? 10 : config.Bossy switch { <= 0 => 45, 1 => 56, 2 => 72, _ => 92 };
             config.Bratty = was < 38 ? was * 14 / 38 : was;
         }
-        config.Version = 8;
+        if (saved is { Version: < 9 })
+        {
+            // They were scrambled the same way, so they only move.
+            foreach (var (company, key) in new[] { ("meta", config.MuseKey), ("groq", config.GroqKey), ("google", config.Key) })
+                if (!string.IsNullOrEmpty(key)) (config.AiKeys ??= []).Add(new SavedKey { Company = company, Key = key });
+            config.Key = config.GroqKey = config.MuseKey = string.Empty;
+        }
+        config.Version = 9;
         nameInput = config.Name;
         memory = new Memory(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "memory.json"));
         if (memory.Problem.Length > 0) Log.Warning($"Couldn't read her memory: {memory.Problem}");
@@ -263,7 +276,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moments.Greeted = config.Greeted;
         brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
         brain.Wrote = line => ChatLog($"{DateTime.Now:HH:mm:ss}   {line}\n");
-        keys = new Keys(geminiInput = Secret.Unlock(config.Key), groqInput = Secret.Unlock(config.GroqKey), museInput = Secret.Unlock(config.MuseKey));
+        ReadKeys();
         wardrobe = new Wardrobe(PluginInterface, Log, config.Off ??= [], config.Looks ??= [], item => item <= uint.MaxValue && Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow((uint)item, out var row) && row.Name.ExtractText().Contains("Emperor's New"), () => PluginInterface.SavePluginConfig(config));
         mods = new ModSwitch(PluginInterface, Log, config.Mods ??= [], () => PluginInterface.SavePluginConfig(config));
         mods.Listen();
@@ -1987,11 +2000,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (t.IsCompletedSuccessfully) ChatLog(asked0 + $"   said: {t.Result.Say} | do: {t.Result.Do} | {t.Result.Problem} {t.Result.Detail}\n");
             if (turn != asked) return;
             thinking = false;
-            foreach (var service in new[] { "Meta", "Groq", "Google" })
+            foreach (var service in keys.All.Select(k => k.Name).Distinct())
                 if (t.IsCompletedSuccessfully && t.Result.Say != null && t.Result.Detail.Contains($"{service} didn't accept the key") && warned.Add(service + keys.GetHashCode()))
-                    Chat.Print($"{service} didn't accept your key, so she's using the other one. Check it in her window.", "AI Companion");
-            if (keys.Muse.Length > 0 && brain.Purse.Spent > brain.Purse.Limit * 0.99 && warned.Add($"limit {DateTime.Now:yyyy-MM}"))
-                Chat.Print($"Muse has reached this month's ${brain.Purse.Limit:F0} limit, so she's on the free ones until next month.", "AI Companion");
+                    Chat.Print($"{service} didn't accept your key, so she's using another one. Check it in her window.", "AI Companion");
+            if (t.IsCompletedSuccessfully)
+                foreach (var one in keys.All.GroupBy(k => k.Name).Where(g => g.Count() == 1).Select(g => g.First()))
+                    if (t.Result.Detail.Contains($"{one.Name} didn't accept the key") || t.Result.Problem == $"{one.Name} didn't accept the key") keyStates[one.Id] = (false, $"{one.Name} didn't accept this key");
+            if (keys.Paid && brain.Purse.Spent > brain.Purse.Limit * 0.99 && warned.Add($"limit {DateTime.Now:yyyy-MM}"))
+                Chat.Print($"This month's ${brain.Purse.Limit:F0} limit is reached, so {(keys.All.Any(k => !k.Paid) ? "she's on the free AIs until next month" : "she has simple replies until next month. A free key would help")}.", "AI Companion");
             // Some mods have names an AI won't read, so it's asked once more without them.
             if (listed.Length > 0 && wanted && t.IsCompletedSuccessfully && t.Result.Blocked) { Think(message); return; }
             if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
@@ -3949,22 +3965,69 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ImGui.EndPopup();
     }
 
-    private void DrawKey(string label, ref string input)
+    private void ReadKeys()
     {
-        ImGui.InputText($"##{label}", ref input, 200, ImGuiInputTextFlags.Password);
-        if (ImGui.IsItemDeactivatedAfterEdit())
+        keyRows = [.. (config.AiKeys ??= []).Select(k => new Access(k.Company ?? string.Empty, Secret.Unlock(k.Key ?? string.Empty), k.Address ?? string.Empty))];
+        keys = new Keys(keyRows);
+        aiStatus = string.Empty;
+    }
+
+    /// <summary>Puts a key on the list and sees if it works. It's sent to the company it's from and to nobody else.</summary>
+    private void AddKey(Access a)
+    {
+        if (keyRows.Any(k => k.Id == a.Id)) { keyProblem = "That key is already on the list"; return; }
+        config.AiKeys.Add(new SavedKey { Company = a.Company, Key = Secret.Lock(a.Key), Address = a.Address });
+        PluginInterface.SavePluginConfig(config);
+        ReadKeys();
+        (addingKey, keyInput, keyAddress, keyCompany, keyProblem) = (false, string.Empty, string.Empty, string.Empty, string.Empty);
+        keyStates[a.Id] = (null, "Checking...");
+        brain.Try(a).ContinueWith(t => later.Enqueue(() => keyStates[a.Id] = t.IsCompletedSuccessfully ? t.Result : (null, "Couldn't be checked")));
+    }
+
+    /// <summary>A line for a new key. The company is found by itself where the key tells, and asked for where it doesn't.</summary>
+    private void DrawNewKey()
+    {
+        ImGui.SetNextItemWidth(Ui.Width - ImGui.GetFrameHeight() - 12 * Ui.Scale);
+        if (keyFocus) { ImGui.SetKeyboardFocusHere(); keyFocus = false; }
+        var had = keyInput.Length;
+        // Done once it's pasted, or once you're out of the box. Not while it's still being typed.
+        if (ImGui.InputTextWithHint("##newkey", "Paste a key", ref keyInput, 400, ImGuiInputTextFlags.Password)) (keyProblem, keyDone) = (string.Empty, keyInput.Length - had >= 12);
+        if (ImGui.IsItemDeactivatedAfterEdit()) keyDone = true;
+        Ui.ToRight();
+        if (Ui.IconButton(Icon(FontAwesomeIcon.Times), "##nokey")) { (addingKey, keyInput, keyAddress, keyCompany, keyProblem) = (false, string.Empty, string.Empty, string.Empty, string.Empty); return; }
+
+        if (!keyDone) return;
+        var key = keyInput.Trim();
+        // An AI on your own computer has an address and no key.
+        if (key.Contains("://") && Vendors.Address(key) is { } home && Vendors.AtHome(home)) { AddKey(new Access("own", string.Empty, home)); return; }
+        if (!Vendors.Fits(key))
         {
-            (geminiInput, groqInput, museInput) = (geminiInput.Trim(), groqInput.Trim(), museInput.Trim());
-            // Pasted into the wrong box? Groq's and Google's are easy to recognise, so those go where they belong.
-            var pasted = input.Trim();
-            if (Keys.LooksLikeGroq(pasted)) (geminiInput, groqInput, museInput) = (label == "Gemini Key" ? keys.Gemini : geminiInput, pasted, label == "Muse Key" ? keys.Muse : museInput);
-            else if (Keys.LooksLikeGoogle(pasted)) (geminiInput, groqInput, museInput) = (pasted, label == "Groq Key" ? keys.Groq : groqInput, label == "Muse Key" ? keys.Muse : museInput);
-            keys = new Keys(geminiInput, groqInput, museInput);
-            (config.Key, config.GroqKey, config.MuseKey) = (Secret.Lock(geminiInput), Secret.Lock(groqInput), Secret.Lock(museInput));
-            aiStatus = string.Empty;
-            PluginInterface.SavePluginConfig(config);
+            if (key.Length > 0) ImGui.TextColored(Ui.Warn, keyProblem.Length > 0 ? keyProblem : "That doesn't look like a key");
+            return;
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(!keys.Any ? "Paste a key here so she can really talk" : aiStatus.Length > 0 ? aiStatus : input.Length > 0 ? "In use" : "Optional: more keys mean she can talk for longer");
+        if (Vendors.From(key) is { } sure) { if (keyProblem.Length == 0) AddKey(new Access(sure.Id, key)); }
+        else
+        {
+            Ui.Row("Which company?");
+            if (ImGui.BeginCombo("##company", keyCompany == "own" ? "Another one" : Vendors.Of(keyCompany)?.Name ?? "Choose"))
+            {
+                // The ones whose keys would have been recognised can't be it.
+                foreach (var v in Vendors.All.Where(v => v.Starts.Length == 0 || v.Id == "openai" && key.StartsWith("sk-")))
+                    if (ImGui.Selectable(v.Name, keyCompany == v.Id)) keyCompany = v.Id;
+                if (ImGui.Selectable("Another one", keyCompany == "own")) keyCompany = "own";
+                ImGui.EndCombo();
+            }
+            var address = string.Empty;
+            if (keyCompany == "own")
+            {
+                Ui.Row("Address");
+                ImGui.InputTextWithHint("##address", "https://", ref keyAddress, 300);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("The company's website has it, often called \"base URL\".\nOnly use one you trust: your key is sent there.");
+                address = Vendors.Address(keyAddress) ?? string.Empty;
+            }
+            if (Ui.Button(Icon(FontAwesomeIcon.Check), "Add", Ui.Kind.Main, keyCompany.Length > 0 && (keyCompany != "own" || address.Length > 0))) { AddKey(new Access(keyCompany, key, address)); return; }
+        }
+        if (keyProblem.Length > 0) ImGui.TextColored(Ui.Warn, keyProblem);
     }
 
     private SyncCode me;
@@ -4283,18 +4346,40 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void DrawKeys()
     {
         Ui.Card("Keys");
-        Ui.Row("Muse");
-        DrawKey("Muse Key", ref museInput);
-        Ui.Row("Groq");
-        DrawKey("Groq Key", ref groqInput);
-        Ui.Row("Gemini");
-        DrawKey("Gemini Key", ref geminiInput);
+        for (var i = 0; i < keyRows.Count; i++)
+        {
+            var row = keyRows[i];
+            var (works, says) = keyStates.TryGetValue(row.Id, out var state) ? state : (null, string.Empty);
+            if (!row.Usable) works = false;
+            ImGui.BeginGroup();
+            Ui.Dot(row.Name, works == false ? Ui.Warn : Ui.Good);
+            ImGui.SameLine(150 * Ui.Scale);
+            ImGui.TextColored(Ui.Faint, row.Shown);
+            ImGui.EndGroup();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Counts towards the monthly limit" : "Free"));
+            Ui.ToRight();
+            if (Ui.IconButton(Icon(FontAwesomeIcon.Times), $"##drop{i}"))
+            {
+                config.AiKeys.RemoveAt(i);
+                PluginInterface.SavePluginConfig(config);
+                ReadKeys();
+                break;
+            }
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
+            if (works == false && says.Length > 0) ImGui.TextColored(Ui.Warn, says);
+        }
+        if (addingKey) DrawNewKey();
+        else
+        {
+            if (Ui.Button(Icon(FontAwesomeIcon.Plus), "Add a Key")) (addingKey, keyFocus, keyDone) = (true, true, false);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Works with most AI companies, free ones too.\nThe first one is used first. When it's used up, the next one takes over.");
+        }
         Ui.EndCard();
-        if (keys.Muse.Length == 0) return;
+        if (!keys.Paid) return;
 
-        Ui.Card("Muse This Month");
+        Ui.Card("Paid AIs This Month");
         ImGui.TextUnformatted($"${brain.Purse.Spent:F2} of ${brain.Purse.Limit:F0}");
-        Ui.Bar((float)(brain.Purse.Spent / Math.Max(1, brain.Purse.Limit)), $"{brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
+        Ui.Bar((float)(brain.Purse.Spent / Math.Max(1, brain.Purse.Limit)), $"{brain.Purse.Messages} messages.\nShe only uses free ones when it's used up.");
         Ui.Row("Limit");
         ImGui.SliderFloat("##limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
         if (ImGui.IsItemDeactivatedAfterEdit())

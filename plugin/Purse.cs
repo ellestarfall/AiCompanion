@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace AiCompanion;
 
 /// <summary>
-/// Keeps count of what the paid AI has cost this month and stops at the limit, since Meta itself only offers an email alert.
+/// Keeps count of what the paid AIs have cost this month, all together, and stops at the limit.
 /// Counts a bit high on purpose, so the real bill should come out under it.
 /// </summary>
 public sealed class Purse
@@ -52,7 +52,8 @@ public sealed class Purse
     public int Messages { get { lock (gate) { Turn(); return now.Messages; } } }
 
     /// <summary>What one message costs at the very most.</summary>
-    public static double Cost(double tokensIn, double tokensOut) => (tokensIn * In + tokensOut * Out) / 1_000_000;
+    /// <param name="price">Dollars per million, in and out. Muse's if it isn't said.</param>
+    public static double Cost(double tokensIn, double tokensOut, (double In, double Out)? price = null) => (tokensIn * (price?.In ?? In) + tokensOut * (price?.Out ?? Out)) / 1_000_000;
 
     /// <summary>
     /// Sets money aside before asking, so several at once can't slip past the limit. False if there isn't enough left.
