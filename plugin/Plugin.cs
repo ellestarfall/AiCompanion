@@ -122,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.63.1";
+    private const string Version = "0.63.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -2418,7 +2418,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             ChatLog($"{DateTime.Now:HH:mm:ss}   order: {news} | sees you {now.Told()}, wears {string.Join(", ", now.Wears.Values.Where(w => w.Length > 0))}\n");
             tell = (news, 25f);
-            if (news is Demands.News.Did or Demands.News.Free) config.Unanswered = 0;
+            if (news is Demands.News.Good or Demands.News.Did or Demands.News.Free) config.Unanswered = 0;
         }
         if (tell.What == Demands.News.None) return;
         if ((tell.Left -= passed) <= 0) { tell = default; return; }

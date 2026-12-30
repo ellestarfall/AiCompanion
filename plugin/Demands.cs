@@ -111,7 +111,7 @@ public sealed class Demand
 /// <summary>Her orders to you: what she asked for, whether you're doing it, and when she should say something about it. Has no game code in it.</summary>
 public sealed class Demands
 {
-    public enum News { None, Did, Free, Late, Broke, Maybe, Gave }
+    public enum News { None, Good, Did, Free, Late, Broke, Maybe, Gave }
 
     public Demand? Open { get; private set; }
     public List<Demand> Past { get; private set; } = [];
@@ -344,7 +344,7 @@ public sealed class Demands
         }
         else if (d.Now == Demand.How.Open)
         {
-            if (right && (d.Held += dt) >= 1f) { (d.Now, off) = (Demand.How.Holding, 0); Log?.Invoke("does it, now to keep it up"); }
+            if (right && (d.Held += dt) >= 1f) { (d.Now, off) = (Demand.How.Holding, 0); Log?.Invoke("does it, now to keep it up"); return News.Good; }
             else if (!right) d.Held = 0;
         }
         if (d.Now == Demand.How.Holding)
@@ -409,6 +409,8 @@ public sealed class Demands
         var what = news switch
         {
             News.Did => $"You told them: {d.Words}. You look, and they've just done it. Say what you think of that: pleased, smug or grudgingly impressed, whatever suits you",
+            // Silence would look like she hadn't noticed.
+            News.Good => $"You told them: {d.Words}. You look, and they're doing it now. Let them know you see it, pleased, smug or hard to impress, and that they're to stay like that {(d.Until ? "until you say so" : "for a while")}",
             News.Free => $"You told them: {d.Words}, and they've kept it up the whole time. Let them go now, and say how they did",
             News.Late => d.Needs.All(n => Check(n, d, now).Ok == null) ? $"You told them: {d.Words}. You can't tell by yourself whether they did it. Ask them, and don't claim either" : $"You told them: {d.Words}. You look, and they still haven't: {Missing(d, now)}. Remind them, bossy and playful",
             News.Broke => $"You told them: {d.Words}. They were doing it, but they stopped just now: {Missing(d, now)}. Call them out on exactly that and tell them to go on",
