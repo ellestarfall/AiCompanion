@@ -25,6 +25,12 @@ public interface IWorld
 
     /// <summary>Asks for a walking route around obstacles, or null if that isn't available.</summary>
     Task<List<Vector3>>? Route(Vector3 from, Vector3 to);
+
+    /// <summary>Is this in a pond, a pool or the like? She can get through there, but it's no place to stand, unless she's sent in or you're in it too.</summary>
+    bool Wet(Vector3 at) => false;
+
+    /// <summary>How much room something takes up: the corners of it, or null if that isn't known.</summary>
+    (Vector3 Min, Vector3 Max)? Footprint(Vector3 thing) => null;
 }
 
 /// <summary>
@@ -179,7 +185,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             var cramped = i >= 9;
             var angle = random.NextSingle() * MathF.Tau;
             var spot = playerGround + new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle)) * (cramped ? 0.8f + random.NextSingle() * 3f : 3.5f + random.NextSingle() * 9f);
-            if (Flat(spot - Position).Length() < (cramped ? 1f : 3.5f) || Taken(spot, 1f) || Flat(spot - playerGround).Length() < 0.7f || !world.Ground(spot with { Y = from.Y }, out var y) || MathF.Abs(y - from.Y) > 3f) continue;
+            if (Flat(spot - Position).Length() < (cramped ? 1f : 3.5f) || Taken(spot, 1f) || Flat(spot - playerGround).Length() < 0.7f || Soaks(spot) || !world.Ground(spot with { Y = from.Y }, out var y) || MathF.Abs(y - from.Y) > 3f) continue;
             spot.Y = y;
             wish ??= spot;
             if (Open(from, spot)) { SetOff(spot, []); return; }
@@ -291,9 +297,34 @@ public sealed class Follower(IWorld world, int seed = 0)
         AtPlace = NoWayThere = false;
     }
 
+    // In the water, while you aren't.
+    private bool Soaks(Vector3 at) => world.Wet(at) && !world.Wet(playerGround);
+
+    /// <summary>Right at the edge of something, all the way around it. "Next to the pond" is on the shore, not a step from the middle of it.</summary>
+    private List<Vector3> Beside(Vector3 thing, (Vector3 Min, Vector3 Max) size, Vector3? towards)
+    {
+        var to = Flat((towards ?? Position) - thing);
+        to = to.Length() < 0.05f ? new Vector3(0, 0, 1) : Vector3.Normalize(to);
+        var found = new List<(float Dislike, Vector3 At)>();
+        foreach (var gap in new[] { 0.5f, 0.9f, 1.4f })
+            for (var i = 0; i < 16; i++)
+            {
+                var turn = WrapAngle(i * MathF.PI / 8f);
+                var way = Turned(to, turn);
+                // How far it is to the edge that way.
+                var x = MathF.Abs(way.X) < 0.001f ? float.MaxValue : ((way.X > 0 ? size.Max.X : size.Min.X) - thing.X) / way.X;
+                var z = MathF.Abs(way.Z) < 0.001f ? float.MaxValue : ((way.Z > 0 ? size.Max.Z : size.Min.Z) - thing.Z) / way.Z;
+                var at = thing + way * (MathF.Max(0, MathF.Min(x, z)) + gap);
+                if (world.Wet(at) || !world.Ground(at with { Y = thing.Y }, out var y) || MathF.Abs(y - thing.Y) > 1f) continue;
+                found.Add((gap + MathF.Abs(turn) * (towards == null ? 0.5f : 1.5f) + (towards == null ? Flat(at - Position).Length() * 0.2f : 0), at with { Y = y }));
+            }
+        return [.. found.OrderBy(f => f.Dislike).Select(f => f.At)];
+    }
+
     /// <summary>Points around a place where there's floor, near ones first and then the ones nearest to her.</summary>
     private IEnumerable<Vector3> Around(Vector3 place, float[] rings, Vector3? towards = null)
     {
+        var wet = world.Wet(place);
         var to = Flat((towards ?? Position) - place);
         to = to.Length() < 0.05f ? new Vector3(0, 0, 1) : Vector3.Normalize(to);
         var found = new List<(float Dislike, Vector3 At)>();
@@ -302,7 +333,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             {
                 var turn = WrapAngle(i * MathF.PI / 6f);
                 var at = place + Turned(to, turn) * ring;
-                if (!world.Ground(at with { Y = place.Y }, out var y) || MathF.Abs(y - place.Y) > 0.6f) continue;
+                if (!wet && Soaks(at) || !world.Ground(at with { Y = place.Y }, out var y) || MathF.Abs(y - place.Y) > 0.6f) continue;
                 found.Add((ring + MathF.Abs(turn) * (towards == null ? 0.25f : 1f) + MathF.Abs(y - place.Y) * 2f, at with { Y = y }));
             }
         return found.OrderBy(f => f.Dislike).Select(f => f.At);
@@ -310,20 +341,41 @@ public sealed class Follower(IWorld world, int seed = 0)
 
     /// <summary>Where to dance with these people: a gap in their circle, in front of their line, or somewhere among them. Null if she's fine where she is, or there's no room.</summary>
     /// <param name="look">Where to face from there.</param>
-    public Vector3? SpotAmong(IReadOnlyList<Dancer> dancers, out Vector3 look, out string why)
+    /// <param name="other">She's been told to find a better one, so the one she's on isn't good enough.</param>
+    public Vector3? SpotAmong(IReadOnlyList<Dancer> dancers, out Vector3 look, out string why, bool other = false)
     {
         var spots = DanceSpot.Find(dancers, Position, out look, out var shape, out var fine);
         var middle = look;
         why = $"{shape}";
+        // Dancing in the pond isn't fine, however well she fits in.
+        fine &= !other && !Soaks(Position);
         if (spots.Count == 0 || fine) { why += fine ? ", fine where she is" : string.Empty; return null; }
         foreach (var spot in spots)
         {
-            if (Flat(playerGround - spot).Length() < 0.85f || Others.Any(o => Flat(o - spot).Length() < 0.8f)) continue;
+            if (other && Flat(Position - spot).Length() < 0.8f || Soaks(spot) || Flat(playerGround - spot).Length() < 0.85f || Others.Any(o => Flat(o - spot).Length() < 0.8f)) continue;
             if (!world.Ground(spot with { Y = middle.Y }, out var y) || MathF.Abs(y - middle.Y) > 0.6f) continue;
             return spot with { Y = y };
         }
         why += ", no room";
         return null;
+    }
+
+    /// <summary>The middle of these people, or the roomiest bit right around it. Null if there's no room for her in there.</summary>
+    public Vector3? MiddleOf(IReadOnlyList<Dancer> people)
+    {
+        if (DanceSpot.Middle(people) is not { } middle) return null;
+        (float Good, Vector3 At)? best = null;
+        for (var r = 0f; r <= 0.9f; r += 0.15f)
+            for (var i = 0; i < (r == 0 ? 1 : 12); i++)
+            {
+                var at = middle + new Vector3(MathF.Sin(i * MathF.PI / 6f), 0, MathF.Cos(i * MathF.PI / 6f)) * r;
+                var room = Others.Concat(people.Select(p => p.At)).Append(playerGround).Min(o => Flat(o - at).Length());
+                if (room < 0.45f || Soaks(at) || !world.Ground(at with { Y = middle.Y }, out var y) || MathF.Abs(y - middle.Y) > 0.6f) continue;
+                // Enough room is enough. After that, the closer to the middle the better.
+                var good = MathF.Min(room, 0.8f) - r * 0.4f;
+                if (best is not { } had || good > had.Good) best = (good, at with { Y = y });
+            }
+        return best?.At;
     }
 
     private bool PlanPlace(Visit v, Vector3 place)
@@ -338,7 +390,7 @@ public sealed class Follower(IWorld world, int seed = 0)
             if (walked == null) return false;
         }
         Vector3? towards = v.From switch { Spot.Front => playerGround, Spot.Behind => place + (place - playerGround), _ => null };
-        IEnumerable<Vector3> tries = v.Inside ? Around(place, [0.6f, 1f, 1.5f, 2f, 2.6f]).Prepend(place) : Around(place, [0.7f, 1f, 1.4f, 1.9f, 2.5f], towards);
+        IEnumerable<Vector3> tries = !v.Inside && world.Footprint(place) is { } size ? Beside(place, size, towards) : v.Inside ? Around(place, [0.6f, 1f, 1.5f, 2f, 2.6f]).Prepend(place) : Around(place, [0.7f, 1f, 1.4f, 1.9f, 2.5f], towards);
         var free = tries.Where(p => !Others.Any(o => Flat(o - p).Length() < 0.3f) && Flat(playerGround - p).Length() >= 0.35f).ToList();
         var searches = 0;
         foreach (var spot in free)
@@ -424,7 +476,9 @@ public sealed class Follower(IWorld world, int seed = 0)
         {
             // Into something with bars or sides around it: the last bit is straight through.
             if (v.Inside && to.Length() is > 0.08f and < 3.5f && MathF.Abs(them.Y - Position.Y) < 1.2f) { v.SteppingIn = true; return; }
-            if (to.Length() > 3.5f || MathF.Abs(them.Y - Position.Y) > 1.5f) { FinishPlace(false); return; }
+            // Next to something big can be quite far from the middle of it.
+            var far = !v.Inside && world.Footprint(them) is { } size ? MathF.Max(3.5f, Flat(size.Max - size.Min).Length() / 2f + 2f) : 3.5f;
+            if (to.Length() > far || MathF.Abs(them.Y - Position.Y) > 1.5f) { FinishPlace(false); return; }
             // In it she looks at you, next to it at the thing itself.
             var see = v.Inside ? Flat(playerGround - Position) : to;
             var turn = see.Length() < 0.1f ? 0f : WrapAngle(MathF.Atan2(see.X, see.Z) - Rotation);
@@ -1017,7 +1071,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         foreach (var s in new[] { side, -side })
         {
             var p = playerGround + new Vector3(-heading.Z, 0, heading.X) * (s * distance * 0.75f);
-            if (!world.Ground(p, out var y) || MathF.Abs(y - playerGround.Y) > 1f || world.Blocked(playerGround, p with { Y = y })) continue;
+            if (Soaks(p) || !world.Ground(p, out var y) || MathF.Abs(y - playerGround.Y) > 1f || world.Blocked(playerGround, p with { Y = y })) continue;
             spot = p with { Y = y };
             break;
         }
@@ -1242,7 +1296,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         foreach (var s in sideCooldown > 0 ? new[] { side, 0f } : new[] { side, -side, 0f })
         {
             var slot = Slot(s, distance);
-            if (!world.Ground(slot, out var y) || MathF.Abs(y - playerGround.Y) > 1f) continue;
+            if (Soaks(slot) || !world.Ground(slot, out var y) || MathF.Abs(y - playerGround.Y) > 1f) continue;
             slot.Y = y;
             if (!Clear(playerGround, slot) || !Clear(Feet(Position), slot)) continue;
             if (s != 0 && s != side) { side = s; sideCooldown = 1.5f; }
@@ -1981,7 +2035,7 @@ public sealed class Follower(IWorld world, int seed = 0)
         foreach (var shift in new[] { right, -right, -way * 0.8f, way })
         {
             var spot = playerGround + shift * 0.95f;
-            if (!world.Ground(spot, out var y) || MathF.Abs(y - to.Y) > 0.3f || Taken(spot)) continue;
+            if (Soaks(spot) || !world.Ground(spot, out var y) || MathF.Abs(y - to.Y) > 0.3f || Taken(spot)) continue;
             spot.Y = y;
             if (Clear(playerGround, spot)) return spot;
         }

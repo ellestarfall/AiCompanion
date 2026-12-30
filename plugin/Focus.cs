@@ -83,7 +83,7 @@ public sealed class Focus
                 Wish.Emote => lasts(s.Emote) ? Cut.New : Cut.Break,
                 Wish.Jump or Wish.Spin or Wish.Wave or Wish.Hug or Wish.Laugh or Wish.Bow or Wish.Cheer or Wish.Nod or Wish.Blush or Wish.Comfort => Cut.Break,
                 // Another place or direction, for the same thing.
-                Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Turn or Wish.Nudge => Cut.Shift,
+                Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Turn or Wish.Nudge or Wish.Floor => Cut.Shift,
                 _ => Cut.New,
             };
             if (one > most) most = one;
@@ -93,12 +93,14 @@ public sealed class Focus
 
     /// <summary>Something comes up.</summary>
     /// <param name="party">People are dancing here. Then "come to my right" only means dancing somewhere else.</param>
-    public void Interrupt(IReadOnlyList<Answer> steps, Func<string, bool> lasts, bool party)
+    /// <param name="there">She's sent somewhere to dance there: "dance by the pond".</param>
+    public void Interrupt(IReadOnlyList<Answer> steps, Func<string, bool> lasts, bool party, bool there = false)
     {
         var cut = Sort(steps, lasts);
         if (cut == Cut.Nothing) return;
         var was = Paused ?? Main;
         if (cut == Cut.New && party && was is { What: What.Perform, Dance: true } && steps.All(s => s is { Wish: Wish.Go, At.Length: 0, Sit: false } || Sort([s], lasts) < Cut.New)) cut = Cut.Shift;
+        if (cut == Cut.New && there && was is { What: What.Perform, Dance: true } && steps.All(s => s is { Wish: Wish.Go or Wish.Place, Sit: false } && s.Worn is not Places.Sit || Sort([s], lasts) < Cut.New)) cut = Cut.Shift;
         // Sent off somewhere: that's the spot she'd go back to. Unless going back is the first thing, then it's the one from before.
         if (Paused == null && steps[0].Wish != Wish.Back && steps.Any(s => s.At.Length > 0 && s.Wish is Wish.Emote or Wish.Go or Wish.Place || s.Wish is Wish.Wander or Wish.Back or Wish.Nudge || s.Wish == Wish.Go && Main.What != What.Follow)) Left = Main;
         else if (Paused is { } paused && samePlace) Left = paused;

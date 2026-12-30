@@ -40,6 +40,10 @@ public readonly record struct Facts
     public bool PutOff { get; init; }
     /// <summary>Syncing is on, but there's no connection.</summary>
     public bool CutOff { get; init; }
+    /// <summary>She's standing in a pond, though nobody sent her in and you're not in it.</summary>
+    public bool InWater { get; init; }
+    /// <summary>She's dancing, but away from everyone who is.</summary>
+    public bool Apart { get; init; }
     /// <summary>For how many seconds a rule of hers has been due.</summary>
     public float RuleDue { get; init; }
 }
@@ -127,6 +131,8 @@ public sealed class Checks(Action<string, string> tell)
         Lasts(Area.Looks, "stuck changing", f.Changing, 25f, dt, () => "She's been in the middle of changing for 25 seconds");
         Lasts(Area.Dancing, "sits it out", f.Party && !f.Dancing && f.MayDance, 330f, dt, () => "Everyone's been dancing for over five minutes, and she isn't, though nothing speaks against it");
         Lasts(Area.Dancing, "dances alone", f.Dancing && !f.Party && !f.ToldToDance, 45f, dt, () => "She's dancing by herself, though nobody else is and you didn't tell her to");
+        Lasts(Area.Moments, "in the water", f.InWater, 6f, dt, () => "She's standing in the water, though nobody sent her there");
+        Lasts(Area.Dancing, "dances apart", f.Dancing && f.Party && f.Apart && !f.AskedToStay, 60f, dt, () => "She's dancing, but away from everyone else who is");
         Lasts(Area.Moments, "never goes back", f.PutOff, 110f, dt, () => "She put off what she was doing and never went back to it");
         Lasts(Area.Moments, "cut off", f.CutOff, 240f, dt, () => "Syncing is on, but she's had no connection for four minutes");
         Lasts(Area.Rules, "rule waits", due > 90f && !f.Fighting && !f.Taken && !f.Thinking, 3f, dt, () => "Someone did something she has a rule for, and a minute and a half later she still hasn't done it");
@@ -142,6 +148,10 @@ public sealed class Checks(Action<string, string> tell)
         else Fine(Area.Talking);
         lines.Enqueue((now, plain));
     }
+
+    /// <summary>Whom she claims to be right next to, by their number, to compare with how far they really are.</summary>
+    public static IEnumerable<int> Near(string line)
+        => Regex.Matches(line, @"\b(?:elbow\w*|bump\w*(?: into)?|squish\w*|squash\w*|next to|beside|squeez\w*(?: \w+){0,2}|stepp?\w* on|touching|on top of|crowding|against)\s+(?:\w+\s+)?person (\d)\b", RegexOptions.IgnoreCase).Select(m => m.Groups[1].Value[0] - '0');
 
     /// <summary>What she says she's doing or about to do, if that's something she can do. None if she only talks.</summary>
     public static Wish Promises(string line)

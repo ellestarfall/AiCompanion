@@ -400,6 +400,39 @@ public static class DanceSpot
 {
     public enum Shape { Nobody, One, Pair, Line, Circle, Crowd }
 
+    /// <summary>"Find a better spot to dance", "get in the circle", "dance closer to the others". Which spot that is, she works out from where everyone stands, and not from the furniture.</summary>
+    /// <param name="dances">She's dancing, so "find a better spot" can only be about that.</param>
+    public static bool Asked(string message, bool dances)
+    {
+        const System.Text.RegularExpressions.RegexOptions any = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+        bool Has(string p) => System.Text.RegularExpressions.Regex.IsMatch(message, p, any);
+        // With a place of its own, like "by the pond", it's that place.
+        if (Has(@"\b(don'?t|do not|never|did|didn'?t|why|what|how)\b|^\W*who\b") || Has(@"\b(sit|seat|sleep|chair)\b")) return false;
+        var dance = Has(@"\bdanc");
+        if (InMiddle(message)) return true;
+        if ((dance || dances) && Has(@"\b(?:come|get|go|move|dance|step|scoot|be|stand)\b.{0,20}\b(?:closer|nearer|near|close)(?: to)? (?:us|the others|the group|everyone|everybody|the rest|the circle)\b")) return true;
+        var spot = Has(@"\b(find|get|pick|choose|take|look for|move to|go to|go|try|use|need|want)\b.{0,25}\b(better|good|nicer?|different|other|another|new|proper|closer|best)\s+(dance\s+|dancing\s+)?(spot|place|position)\b");
+        if (spot) return (dance || dances) && !Has(@"\b(?:spot|place|position)\b\s+(?:to dance\s+|for dancing\s+)?(?:by|near|next to|beside|in|on|behind|in front of|at)\s+(?!(?:the )?(?:others|group|circle|crowd|line|middle|us|everyone|everybody|them)\b)");
+        return Has(@"\b(?:get|go|come|move|step|fit|be|stand|dance|join)\b.{0,20}\b(?:in|into|to|with|closer to|near|by|next to)\s+(?:the |our |this |that )?(?:dance )?(?:circle|dance ?floor|dancers|dancing|others who|line of dancers)\b")
+               || (dance || dances) && Has(@"^\W*(?:(?:ok|okay|now|please|and|hey|go|come|can you|could you)\s+)*(?:get|go|come|move|step|dance|join|stand)\b(?:\s+(?:over|up|in|closer|back))*(?:\s+(?:to|with|by|near|next to|in with))?\s+(?:the others|the group|everyone|everybody|the rest|us)\b");
+    }
+
+    /// <summary>"Get in the middle of our circle". The middle of a room or a pond is something else.</summary>
+    public static bool InMiddle(string message)
+        => System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:get|go|come|move|step|stand|dance|be|hop|jump|run|walk|into|in|to)\b.{0,25}\b(?:the )?(?:middle|cent(?:er|re))\b(?:\s+of\s+(?:(?:our|the|this|that|your|my)\s+)?(?:little\s+|dance\s+|dancing\s+)?(?:circle|group|crowd|dance ?floor|dancers|ring|party|line|us|everyone|everybody|them|it all|all of us|all of them)\b|\s*(?:$|[,.!?]|and\b|so\b|then\b|to dance|please|now))", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+           && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:don'?t|do not|never|did|why|who is|who'?s|what)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>The middle of the people standing together.</summary>
+    public static Vector3? Middle(IReadOnlyList<Dancer> people)
+    {
+        if (people.Count < 2) return null;
+        var core = people.OrderBy(d => people.Sum(o => Far(o.At, d.At))).First().At;
+        var group = people.Where(d => Far(d.At, core) < 6f).ToList();
+        if (group.Count < 2) return null;
+        var middle = group.Aggregate(Vector3.Zero, (sum, d) => sum + d.At) / group.Count;
+        return Ring(group, middle) is { } ring ? ring.Middle with { Y = middle.Y } : middle;
+    }
+
     private static float Far(Vector3 a, Vector3 b) => new Vector2(a.X - b.X, a.Z - b.Z).Length();
     private static Vector3 Way(float turn) => new(MathF.Sin(turn), 0, MathF.Cos(turn));
 

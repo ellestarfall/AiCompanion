@@ -54,6 +54,7 @@ internal sealed unsafe class GameWorld(IDalamudPluginInterface pi) : IWorld
     {
         through.Clear();
         watched.Clear();
+        water.Clear();
     }
 
     /// <summary>Somebody standing still below something that seems like ground means it isn't.</summary>
@@ -146,6 +147,53 @@ internal sealed unsafe class GameWorld(IDalamudPluginInterface pi) : IWorld
         var hit = Cast(at + new Vector3(0, 0.75f, 0), -Vector3.UnitY, 80f, out var info);
         y = hit ? info.Point.Y : at.Y;
         return hit;
+    }
+
+    // The ponds and pools around here.
+    private readonly List<(Vector3 Min, Vector3 Max)> water = [];
+
+    public bool Wet(Vector3 at)
+    {
+        foreach (var (min, max) in water)
+        {
+            if (at.Y < min.Y - 1.5f || at.Y > max.Y + 1f) continue;
+            // They're mostly round, and right on the rim is still dry.
+            var (x, z) = ((at.X - (min.X + max.X) / 2) / ((max.X - min.X) / 2), (at.Z - (min.Z + max.Z) / 2) / ((max.Z - min.Z) / 2));
+            if (x * x + z * z < 0.85f * 0.85f) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Notes where the water is.</summary>
+    /// <param name="things">What's around here that has water in it.</param>
+    public int Waters(IEnumerable<Vector3> things)
+    {
+        water.Clear();
+        foreach (var t in things) if (Footprint(t) is { } size && size.Max.X - size.Min.X > 1f && size.Max.Z - size.Min.Z > 1f) water.Add(size);
+        return water.Count;
+    }
+
+    public (Vector3 Min, Vector3 Max)? Footprint(Vector3 thing)
+    {
+        var framework = Framework.Instance();
+        var module = framework == null ? null : framework->BGCollisionModule;
+        if (module == null || module->SceneManager == null || module->SceneManager->FirstScene == null) return null;
+        var scene = module->SceneManager->FirstScene->Scene;
+        if (scene == null) return null;
+        (Vector3 Min, Vector3 Max)? best = null;
+        foreach (var c in scene->Colliders)
+        {
+            if (c == null || (c->VisibilityFlags & 1) == 0) continue;
+            AABB box;
+            c->GetWorldBB(&box);
+            var (min, max) = ((Vector3)box.Min, (Vector3)box.Max);
+            // Its own shape: right around it, and not the whole yard.
+            var (wide, deep) = (max.X - min.X, max.Z - min.Z);
+            if (!(wide is > 0.1f and < 14f && deep is > 0.1f and < 14f) || min.Y > thing.Y + 1.5f || max.Y < thing.Y - 1.5f) continue;
+            if (MathF.Abs((min.X + max.X) / 2 - thing.X) > MathF.Max(0.3f, wide * 0.15f) || MathF.Abs((min.Z + max.Z) / 2 - thing.Z) > MathF.Max(0.3f, deep * 0.15f)) continue;
+            if (best is not { } had || wide * deep > (had.Max.X - had.Min.X) * (had.Max.Z - had.Min.Z)) best = (min, max);
+        }
+        return best;
     }
 
     public Task<List<Vector3>>? Route(Vector3 from, Vector3 to)

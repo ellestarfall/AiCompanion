@@ -48,6 +48,9 @@ public static class Places
         return null;
     }
 
+    /// <summary>Something with water in it, going by its name.</summary>
+    public static bool Water(string name) => Regex.IsMatch(name, @"\b(?:ponds?|pools?|fountains?|hot ?springs?|baths?|bathtubs?|onsen|lakes?|streams?|brooks?|paddling)\b", Any) && !Regex.IsMatch(name, @"\b(?:mat|towels?|screen|curtain|sign|lamp|rug|stool|table|tile|robe)\b", Any);
+
     private static string[] Words(string s) => [.. Regex.Matches(s.ToLowerInvariant().Replace("'", string.Empty), @"[\p{L}\p{N}]+").Select(m => m.Value).Where(w => w is not ("the" or "a" or "an" or "of")).Select(w => w.Length > 3 && w.EndsWith('s') && !w.EndsWith("ss") ? w[..^1] : w)];
 
     /// <summary>The one that's meant, or null. With several alike, the first, so the closest should come first.</summary>

@@ -118,7 +118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.51.0";
+    private const string Version = "0.52.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1303,7 +1303,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             var d = t.At - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front", >= 0.6f and < 2.4f => "left", <= -0.6f and > -2.4f => "right", _ => "behind" };
-            return $"{t.Name} ({new Vector2(d.X, d.Z).Length():F0} m {side}{(d.Y > 2.5f ? ", upstairs" : d.Y < -2.5f ? ", downstairs" : "")})";
+            return $"{t.Name} ({new Vector2(d.X, d.Z).Length():F0} m {side}{(d.Y > 2.5f ? ", upstairs" : d.Y < -2.5f ? ", downstairs" : "")}{(present ? $", {new Vector2(t.At.X - follower.Position.X, t.At.Z - follower.Position.Z).Length():F0} m from you" : "")})";
         })) + ".";
     }
 
@@ -1361,6 +1361,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly Lately lately = new();
     private readonly Faces faces;
     private float lookWorld = 2f, saveFaces;
+    private uint wetIn;
+    private List<Vector3> wetAt = [];
     private uint wasIn;
     private bool wasFighting;
     private int partySize;
@@ -1616,6 +1618,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         FollowRules(player, dt);
         if ((lookWorld -= dt) > 0) return;
         lookWorld = 5f;
+        // Ponds and pools get moved around too, but not often.
+        var wet = Things().Where(t => !t.Yours && Places.Water(t.Name)).Select(t => t.At).Take(12).ToList();
+        if (ClientState.TerritoryType != wetIn || !wet.SequenceEqual(wetAt))
+        {
+            (wetIn, wetAt) = (ClientState.TerritoryType, wet);
+            ChatLog($"   water around here: {world.Waters(wet)} of {wet.Count}\n");
+        }
         if (ClientState.TerritoryType != wasIn)
         {
             if (wasIn != 0)
@@ -1770,6 +1779,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
             + (strangers > 0 ? " Strangers just happen to be here. Leave them alone unless your owner brings them up, and don't act like you know them." : string.Empty);
     }
 
+    /// <summary>Where she's standing herself. Everything else is told from where you are, and she'd take that for her own place.</summary>
+    private string WhereSheIs(IGameObject player)
+    {
+        if (!present) return string.Empty;
+        var d = follower.Position - player.Position;
+        var away = new Vector2(d.X, d.Z).Length();
+        var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
+        var close = People().Append(player).Select(p => Vector3.Distance(p.Position, follower.Position)).ToList();
+        var tight = close.Count(c => c < 1.5f);
+        return $" Where you're standing: {(away < 1f ? "right next to" : $"{away:F0} m {side}")} them{(world.Wet(follower.Position) ? ", in the water" : string.Empty)}. {(tight == 0 ? $"There's plenty of room around you, the closest person is {close.Min():F0} m away" : tight < 3 ? "There's enough room around you" : $"It's tight around you, {tight} people within arm's reach")}.";
+    }
+
     private string DescribePeople(IGameObject player)
     {
         var near = People().Where(p => Vector3.Distance(p.Position, player.Position) < 25f).Take(8).ToList();
@@ -1783,7 +1804,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var d = p.Position - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
             var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
-            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
+            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
         })) + "." + Company(near);
     }
 
@@ -1849,7 +1870,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 Wish.Wait or Wish.Sit or Wish.Seat or Wish.Back => Worded(step),
                 Wish.Go when step.At.Length > 0 || step.Sit => Worded(step),
                 Wish.Place when step.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget) => "go to a place",
-                Wish.Go or Wish.Follow or Wish.GetUp or Wish.Wander or Wish.Jump or Wish.Spin => string.Empty,
+                Wish.Go or Wish.Follow or Wish.GetUp or Wish.Wander or Wish.Jump or Wish.Spin or Wish.Floor => string.Empty,
                 _ => askedToStay,
             };
         Obey(step);
@@ -1999,6 +2020,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     }
                     // The AI decides what you meant. The word rules below only fill in what it left out, or how much of something it is, and never put something else in its place.
                     var decided = steps.Count > 0 && wrong.Count == 0;
+                    var dancingNow = reactions.Held is { } moves && (reactions.IsDance(moves.Name) || Mods.Alike(moves.Name, lastDance)) || focus.Paused is { Dance: true };
                     if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { Wish: Wish.NextPose, Pose: 0 or < 0 } pose && (steps.Count == 0 || steps.Any(s => s.Wish == Wish.NextPose))) steps = [.. steps.Where(s => s.Wish is not (Wish.NextPose or Wish.Wait or Wish.GetUp)), pose];
                     if (Talk.IsHalt(order) && steps.All(s => s.Wish != Wish.Wait && Focus.Sort([s], reactions.Lasts) == Focus.Cut.Nothing)) steps.Add(new Answer(string.Empty, Wish.Wait));
                     if (steps.Count == 0 && lastDone.Length == 0 && wrong.Count == 0 && !onlyTalk)
@@ -2007,12 +2029,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         else if (talk.Steps(order, reactions.Knows, people, TargetedPlayer()) is { } several) steps = several;
                         else if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { } told) steps.Add(told);
                     }
+                    // A better spot to dance is one among the dancers. Whatever piece of furniture she'd have gone to instead isn't.
+                    if (!onlyTalk && !onlyFelt && DanceSpot.Asked(order, dancingNow))
+                        steps = [new Answer(string.Empty, Wish.Floor, Near: DanceSpot.InMiddle(order)), .. steps.Where(s => s.Wish is not (Wish.Floor or Wish.Go or Wish.Place or Wish.Wander or Wish.Nudge or Wish.Follow or Wish.Back or Wish.Wait))];
                     // For "back up a bit" and the like, it matters how much.
                     var returns = WayBack.Returns(order);
                     if (returns) steps = WayBack.Settle(steps);
                     var little = returns || steps.Any(s => s.Wish == Wish.Place) ? null : Little.In(order, people, TargetedPlayer());
                     if (!returns && (!decided || steps.Any(s => Little.Is(s.Wish) || s.Wish == Wish.Go && s.At.Length == 0)) && steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
                     if (steps.Any(t => Little.Is(t.Wish))) lastDone = string.Empty;
+                    foreach (var n in Checks.Near(thought.Say!))
+                        if (n >= 1 && n <= seen.Count && People().FirstOrDefault(p => p.Name.TextValue == seen[n - 1]) is { } claimed && Vector3.Distance(claimed.Position, follower.Position) is > 3.5f and var really)
+                            checks.Bad(Checks.Area.Talking, "wrong about who's near", $"She talked as if someone was right next to her, but they're {really:F0} m away");
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
                     // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
@@ -2189,6 +2217,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (reactions.Held is { } doing0 && (reactions.IsDance(doing0.Name) || Mods.Alike(doing0.Name, lastDance))) didDance = (doing0.Name, Environment.TickCount64);
         var most = DanceFloor.Most(moving.Count, company, dancing.Joined);
         partying = yours != null || most;
+        floor = dancers;
         if (again) { again = false; dancing.Soon(); }
         // A dance has a reason as well: you told her to, or the others are at it.
         if (reactions.Held is { } goes && reactions.IsDance(goes.Name) && !ordered && !dancing.Joined)
@@ -2338,15 +2367,42 @@ public sealed unsafe class Plugin : IDalamudPlugin
         follower.GoToPlace(spot, true);
     }
 
-    private float placeCheck = 200f;
+    // You told her to dance in the middle of everyone.
+    private bool centerStage;
+
+    /// <summary>You and your friends standing together, dancing or not.</summary>
+    private List<Dancer> Circle()
+    {
+        if (Objects.LocalPlayer is not { } you) return [];
+        return [new(you.Position, you.Rotation), .. People().Where(p => Vector3.Distance(p.Position, you.Position) < 7f && TieOf(p) >= Tie.Friend).Select(p => new Dancer(p.Position, p.Rotation))];
+    }
+
+    private float placeCheck = 12f, outOfPlace;
+    // Everyone who's dancing, you too.
+    private List<Dancer> floor = [];
 
     /// <summary>Every few minutes she looks whether she still stands well with the others. If they moved on, she goes along, and goes on with the same dance.</summary>
     private void KeepPlace(List<Dancer> dancers, Vector3 player)
     {
+        // Now and then is enough. Sooner if they've clearly moved on without her, or she ended up in the water.
+        outOfPlace = dancers.Count > 0 && (dancers.Min(d => Vector3.Distance(d.At, follower.Position)) > 3f || world.Wet(follower.Position)) ? outOfPlace + 0.25f : 0;
+        if (outOfPlace > 8f) (outOfPlace, placeCheck) = (0, 0);
         if ((placeCheck -= 0.25f) > 0) return;
         // Not in the middle of something. Then a little later.
         if (dancers.Count == 0 || !Free || thinking || reactions.Held is not { } now || !reactions.IsDance(now.Name) || !follower.Settled || toldToStay) { placeCheck = 15f; return; }
         placeCheck = 150f + Chance() * 120f;
+        if (centerStage)
+        {
+            // Told to be in the middle. So that's where she stays, even if the middle moves.
+            if (follower.MiddleOf(Circle()) is not { } still || Vector3.Distance(still, follower.Position) is < 0.9f or > 15f) return;
+            ChatLog($"{DateTime.Now:HH:mm:ss}   the middle moved: goes {Vector3.Distance(still, follower.Position):F1} m\n");
+            (danceSpot, danceMiddle) = (still, player);
+            todoBy = Focus.Layer.Main;
+            todo.Add(new Answer(string.Empty, Wish.Go));
+            todo.Add(new Answer(string.Empty, Wish.Emote, Emote: now.Name));
+            (sinceStep, dancePending) = (99f, 40f);
+            return;
+        }
         if (follower.SpotAmong(dancers, out var middle, out var why) is not { } spot || Vector3.Distance(spot, follower.Position) is < 1.2f or > 15f) return;
         ChatLog($"{DateTime.Now:HH:mm:ss}   the dancing moved, {why}: goes {Vector3.Distance(spot, follower.Position):F1} m to stay with them\n");
         (danceSpot, danceMiddle) = (spot, middle);
@@ -2617,7 +2673,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         else if (answerIn == Channel.Say) doing += ", and you're talking out loud, so people around can hear you";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}{deeds.Told()}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? WhereSheIs(you) + DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}{deeds.Told()}";
     }
 
     /// <summary>Things she's wearing that look like something else because of a mod.</summary>
@@ -2646,13 +2702,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         next = [];
         if (all.Count == 0) return;
+        // Moving to a spot to dance means dancing there, even if she wasn't yet.
+        var danceThere = System.Text.RegularExpressions.Regex.IsMatch(Roleplay.Spoken(asking), @"\bdanc", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !dancing.Refused;
+        var dances = reactions.Held is { } now0 && (reactions.IsDance(now0.Name) || Mods.Alike(now0.Name, lastDance)) || focus.Paused is { Dance: true };
+        if (all.Any(s => s.Wish == Wish.Floor && (!s.Near || danceThere)) && !dances && all.All(s => s.Wish is not (Wish.Emote or Wish.ModPlay or Wish.ModOn)))
+        {
+            all.Add(new Answer(string.Empty, Wish.Emote, Emote: "dance"));
+        }
         all = WithModdedDance(all, Roleplay.Spoken(asking));
         before = [.. all.Take(8)];
         var extra = addToWhatSheDoes;
         addToWhatSheDoes = false;
         soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
         {
-            focus.Interrupt(all, reactions.Lasts, partying);
+            focus.Interrupt(all, reactions.Lasts, partying, danceThere);
+            if (danceThere && focus.Paused is { Dance: true } && all.All(s => s.Wish != Wish.Floor)) ordered = true;
             deeds.Plan(all.Select(Worded), extra);
             if (!extra) { todo.Clear(); danceSpot = null; }
             todoBy = Focus.Layer.Order;
@@ -2732,8 +2796,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Obey(Answer answer)
     {
         if (!present) return;
+        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander or Wish.Back or Wish.Floor or Wish.Nudge && todoBy >= Focus.Layer.You) centerStage = false;
         // Told where to be: that goes before staying with the ones she danced with.
-        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander or Wish.Back) focus.Bound = null;
+        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander or Wish.Back or Wish.Floor) focus.Bound = null;
         // She can't walk off with a pillory.
         if (answer.Wish is Wish.GetUp or Wish.Follow or Wish.Go or Wish.Wander or Wish.Place && answer.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget)) UndoMod(s => s.Prop);
         if (answer.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place) posedBy = string.Empty;
@@ -2799,14 +2864,43 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 follower.GetUp();
                 follower.GoToPlace(left.At, true);
                 break;
-            case Wish.Go when danceSpot is { } floor:
+            case Wish.Floor when answer.Near:
+                var circle = Circle();
+                var inside = follower.MiddleOf(circle);
+                ChatLog($"   the middle of {circle.Count}: {(inside is { } mid ? $"{Vector3.Distance(mid, follower.Position):F1} m from here" : "no room")}\n");
+                if (inside is not { } center0) { deeds.Fail("there's no room in the middle of them"); Say(circle.Count < 2 ? "what circle, it's just u" : "there's no room for me in the middle, make some space", 0.5f); break; }
+                centerStage = true;
+                focus.Bound = new(Objects.LocalPlayer?.Position ?? center0, Objects.LocalPlayer?.Position, 0, 7f, partying, true);
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = false;
+                visiting = 0;
+                stay = false;
+                follower.GetUp();
+                follower.GoToPlace(center0, true);
+                break;
+            case Wish.Floor:
+                // You and the others who dance, and if nobody does, just you.
+                List<Dancer> among = floor.Count > 0 ? floor : Objects.LocalPlayer is { } alone0 ? [new(alone0.Position, alone0.Rotation)] : [];
+                var better = follower.SpotAmong(among, out var center, out var how, true);
+                ChatLog($"   a better spot among {among.Count}, {how}: {(better is { } to ? $"{Vector3.Distance(to, follower.Position):F1} m from here" : "none")}\n");
+                if (better is not { } found) { deeds.Fail("there's no better spot, everything else around the dancers is taken"); Say("there's no free spot over there rn, this is the best one", 0.5f); break; }
+                focus.Bound = new(Objects.LocalPlayer?.Position ?? found, center, 0, 7f, true, true);
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = false;
+                visiting = 0;
+                stay = false;
+                follower.GetUp();
+                follower.GoToPlace(found, true);
+                placeCheck = 150f + Chance() * 120f;
+                break;
+            case Wish.Go when danceSpot is { } dancefloor:
                 danceSpot = null;
-                focus.Bound = new(Objects.LocalPlayer?.Position ?? floor, danceMiddle, 0, 7f, true, true);
+                focus.Bound = new(Objects.LocalPlayer?.Position ?? dancefloor, danceMiddle, 0, 7f, true, true);
                 emoteAfterWalk = string.Empty;
                 sitAfterWalk = false;
                 visiting = 0;
                 follower.GetUp();
-                follower.GoToPlace(floor, true);
+                follower.GoToPlace(dancefloor, true);
                 break;
             case Wish.Go:
                 stay = false;
@@ -3594,12 +3688,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (did != 0 && Targets.Target?.Address == actor.Address && Vector3.Distance(you.Position, follower.Position) < 6.5f) HopeForAnswer(did, "your", you.Position);
         }
         var away = Vector3.Distance(you.Position, follower.Position);
+        var friendHas = heldByFriend > 0 || friends.HeldAt != null;
         checks.Update(new Facts
         {
             Away = away, Running = follower.Gait == Gait.Run, AskedToStay = askedToStay.Length > 0 || reactions.Held is { Planted: true }, ThinksToStay = toldToStay && stay, Errand = follower.Visiting || focus.Bound is { Arrived: false } || todo.Count > 0,
             Wanders = follower.Wandering, Fighting = Condition[ConditionFlag.InCombat] || Condition[ConditionFlag.BoundByDuty], Taken = heldByFriend > 0 || friends.HeldAt != null, HeldByYou = hold.Any || embraced || actor.Led != null, Thinking = thinking, Unread = unread.Count > 0,
             Steps = todo.Count, Changing = respawn || playSoon || whenBack != null || !dressed, Dancing = reactions.Held is { } d && reactions.IsDance(d.Name), ToldToDance = ordered || dancing.Joined && partying,
             Party = partying, MayDance = dressed && !dancing.Refused && follower.Standing && !follower.Wandering && !stay && !toldToStay && away < 20f && reactions.Held == null && posedBy.Length == 0 && idles.Hold == null && !hold.Any && !embraced && heldByFriend <= 0 && !thinking,
+            InWater = follower.Still && world.Wet(follower.Position) && !world.Wet(you.Position) && askedToStay.Length == 0 && !friendHas, Apart = floor.Count > 0 && floor.Min(d => Vector3.Distance(d.At, follower.Position)) > 4f,
             PutOff = focus.Paused != null, CutOff = !config.SyncPaused && friends.Waits, RuleDue = config.Rules is { Count: > 0 } && !toldToStay ? rules.Due(DateTime.UtcNow) : 0,
         }, dt);
     }
@@ -3627,6 +3723,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Wish.GetUp => () => follower.Standing,
             Wish.Emote when step.At.Length == 0 && reactions.Lasts(step.Emote) => () => reactions.Held is { } held && held.Name.Equals(step.Emote, StringComparison.OrdinalIgnoreCase),
             Wish.Party => () => config.InParty != step.Other,
+            Wish.Floor when step.Near => () => DanceSpot.Middle(Circle()) is { } middle && Vector3.Distance(middle, follower.Position) < 1.3f,
+            Wish.Floor => () => floor.Count == 0 || floor.Min(d => Vector3.Distance(d.At, follower.Position)) < 3f && !world.Wet(follower.Position),
             _ => null,
         };
         if (shows == null) return;

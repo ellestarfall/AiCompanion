@@ -93,7 +93,7 @@ public sealed class Deeds
             Wish.Emote => $"do {a.Emote}{at}",
             Wish.Go when a.At.Length > 0 => $"go to {called(a.At)}",
             Wish.Go => a.Where == Spot.Closer ? "come closer" : a.Where is Spot.Left or Spot.Right or Spot.Front or Spot.Behind ? $"stand {a.Where.ToString().ToLowerInvariant()} of them" : "come here",
-            Wish.Back => "go back to your spot", Wish.Follow => "follow them", Wish.Wait => "stay put", Wish.Sit => "sit down", Wish.GetUp => "stand up", Wish.Seat => "sit on a seat", Wish.Wander => "walk around on your own",
+            Wish.Floor when a.Near => "go to the middle of the circle", Wish.Floor => "move to a better spot to dance", Wish.Back => "go back to your spot", Wish.Follow => "follow them", Wish.Wait => "stay put", Wish.Sit => "sit down", Wish.GetUp => "stand up", Wish.Seat => "sit on a seat", Wish.Wander => "walk around on your own",
             Wish.ModOn => $"turn on the {a.Emote} mod", Wish.ModOff => $"turn off the {a.Emote} mod", Wish.ModPlay => $"play the {a.Emote} mod",
             Wish.Undress => $"take off your {Clothing(a.Worn)}", Wish.Dress => $"put your {Clothing(a.Worn)} back on", Wish.Outfit => a.Emote.Length > 0 ? $"change into {a.Emote}" : "change outfit",
             Wish.Place => $"go {a.Worn} {a.At}".Replace("  ", " "), Wish.NextPose => "change pose", Wish.Nudge => "move a little", Wish.Turn => "turn", Wish.LookAtMe => "look at them", Wish.LookAway => "turn around", Wish.SameWay => "look the same way", Wish.Party => a.Other ? "leave the party" : "join the party",

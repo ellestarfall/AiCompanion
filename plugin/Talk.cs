@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back }
+public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back, Floor }
 
 /// <summary>What she says, and what she does about it.</summary>
 public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1);
@@ -261,6 +261,7 @@ public sealed class Talk(int seed = 0)
     {
         if (Named(wording) is { } named) return named;
         if (WayBack.Returns(wording)) return new Answer(string.Empty, Wish.Back);
+        if (DanceSpot.Asked(wording, true)) return new Answer(string.Empty, Wish.Floor, Near: DanceSpot.InMiddle(wording));
         var before = last;
         var answer = Reply(wording, string.Empty, exists, nearby, target);
         last = before;
