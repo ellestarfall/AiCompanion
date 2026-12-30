@@ -122,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.63.3";
+    private const string Version = "0.63.4";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -3901,15 +3901,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         var sure = true;
         if (!ImGui.BeginPopupModal("Wipe her memory?", ref sure, ImGuiWindowFlags.AlwaysAutoResize)) return;
-        ImGui.TextUnformatted("She'll forget everything: your conversations, her notes and diary, rules, phrases,\nand all that's written in her mind menu, by you or by her.\nWhat you two said to each other goes from the saved chat too.\nOther people's chat and her settings stay. This can't be undone.");
+        ImGui.TextUnformatted("This can't be undone.");
         ImGui.Spacing();
-        if (Ui.Button(string.Empty, "Yes, Wipe It", Ui.Kind.Danger))
+        if (Ui.Button(string.Empty, "Yes", Ui.Kind.Danger))
         {
             later.Enqueue(WipeMemory);
             ImGui.CloseCurrentPopup();
         }
         ImGui.SameLine();
-        if (Ui.Button(string.Empty, "Cancel")) ImGui.CloseCurrentPopup();
+        if (Ui.Button(string.Empty, "No")) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
 
