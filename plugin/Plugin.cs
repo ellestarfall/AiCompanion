@@ -4258,7 +4258,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var called = spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion";
         if (config.SmallWindow) { Ui.Small("AI Companion###AiCompanionSmall", 250, ref windowOpen, called, DrawSmall, () => Resize(false)); return; }
         var online = config.FriendCodes.Count(friends.Online);
-        Ui.Window("AI Companion###AiCompanionMain2", new Vector2(680, 500), ref windowOpen, called, Version,
+        Ui.Window("AI Companion###AiCompanionMain2", new Vector2(700, 545), ref windowOpen, called, Version,
         [
             new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
             new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", config.SyncPaused ? "off" : online > 0 ? $"{online}" : string.Empty, config.SyncPaused ? "Paused" : online > 0 ? $"{online} online" : string.Empty),
