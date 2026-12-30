@@ -67,6 +67,8 @@ public sealed class Config : IPluginConfiguration
     public List<string> FriendCodes = [];
     /// <summary>Nothing goes out to friends and nothing comes in, but they stay on the list.</summary>
     public bool SyncPaused;
+    /// <summary>The list of friends is folded up, and the window is the tiny one.</summary>
+    public bool FriendsHidden, SmallWindow;
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
@@ -118,7 +120,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.60.2";
+    private const string Version = "0.61.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -3751,12 +3753,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 friendInput = string.Empty;
                 config.FriendCodes.Add(code!);
+                config.FriendsHidden = false;
                 PluginInterface.SavePluginConfig(config);
                 later.Enqueue(UseSync);
             }
         }
         if (syncNote.Length > 0) ImGui.TextDisabled(syncNote);
-        foreach (var code in config.FriendCodes.ToArray())
+        var showing = !config.FriendsHidden;
+        if (config.FriendCodes.Count > 0 && Ui.Fold(config.FriendCodes.Count == 1 ? "1 friend" : $"{config.FriendCodes.Count} friends", config.SyncPaused ? "paused" : $"{config.FriendCodes.Count(friends.Online)} online", ref showing))
+        {
+            config.FriendsHidden = !showing;
+            PluginInterface.SavePluginConfig(config);
+        }
+        if (showing) foreach (var code in config.FriendCodes.ToArray())
         {
             Ui.Dot(code, friends.Online(code) ? Ui.Good : Ui.Faint);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
@@ -3866,8 +3875,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawWindow()
     {
+        var called = spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion";
+        if (config.SmallWindow) { Ui.Small("AI Companion###AiCompanionSmall", 232, ref windowOpen, called, DrawSmall, () => Resize(false)); return; }
         var online = config.FriendCodes.Count(friends.Online);
-        Ui.Window("AI Companion###AiCompanionMain", new Vector2(600, 420), ref windowOpen, spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion", Version,
+        Ui.Window("AI Companion###AiCompanionMain", new Vector2(600, 420), ref windowOpen, called, Version,
         [
             new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
             new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", config.SyncPaused ? "off" : online > 0 ? $"{online}" : string.Empty, config.SyncPaused ? "Paused" : online > 0 ? $"{online} online" : string.Empty),
@@ -3880,7 +3891,44 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 case 'F': DrawFriends(); break;
                 default: DrawHome(); break;
             }
-        });
+        }, () => Resize(true));
+
+        void Resize(bool small) { config.SmallWindow = small; PluginInterface.SavePluginConfig(config); }
+    }
+
+    /// <summary>The home page, in the tiny window.</summary>
+    private void DrawSmall()
+    {
+        var half = (Ui.Width - ImGui.GetStyle().ItemSpacing.X) / 2f;
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
+        Ui.Dot(status, present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint);
+        ImGui.PopTextWrapPos();
+        DrawSpawn(half);
+        if (!keys.Any || aiStatus.Length > 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Ui.Warn);
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
+            ImGui.TextUnformatted(keys.Any ? aiStatus : "She needs an AI key to really talk.");
+            ImGui.PopTextWrapPos();
+            ImGui.PopStyleColor();
+            if (Ui.Button(Icon(FontAwesomeIcon.Key), keys.Any ? "Open Keys" : "Add a Key", width: Ui.Width)) { mainPage = 'K'; config.SmallWindow = false; PluginInterface.SavePluginConfig(config); }
+        }
+        if (Ui.Button(Icon(FontAwesomeIcon.Trash), "Wipe Memory", Ui.Kind.Danger, width: Ui.Width)) ImGui.OpenPopup("Wipe her memory?");
+        DrawWipe();
+    }
+
+    /// <summary>The buttons that bring her, send her away and load her look again.</summary>
+    private void DrawSpawn(float width)
+    {
+        if (Ui.Button(Icon(wanted ? FontAwesomeIcon.SignOutAlt : FontAwesomeIcon.Magic), wanted ? "Dismiss" : "Spawn", Ui.Kind.Main, width: width))
+        {
+            wanted = !wanted;
+            failures = 0;
+            cooldown = 0;
+        }
+        ImGui.SameLine();
+        if (Ui.Button(Icon(FontAwesomeIcon.SyncAlt), "Refresh", enabled: present, width: width)) later.Enqueue(Refresh);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Loads her look again");
     }
 
     private void DrawHome()
@@ -3888,15 +3936,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.Card();
         // Says why, if she isn't showing up.
         Ui.Dot(status, present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint);
-        if (Ui.Button(Icon(wanted ? FontAwesomeIcon.SignOutAlt : FontAwesomeIcon.Magic), wanted ? "Dismiss" : "Spawn", Ui.Kind.Main))
-        {
-            wanted = !wanted;
-            failures = 0;
-            cooldown = 0;
-        }
-        ImGui.SameLine();
-        if (Ui.Button(Icon(FontAwesomeIcon.SyncAlt), "Refresh", enabled: present)) later.Enqueue(Refresh);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Loads her look again");
+        DrawSpawn(0);
         Ui.EndCard();
 
         if (!keys.Any || aiStatus.Length > 0)

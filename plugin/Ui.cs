@@ -54,8 +54,9 @@ internal static class Ui
     public readonly record struct Page(char Id, string Icon, string Name, string Note = "", string Tip = "");
 
     /// <summary>A whole window. The content is drawn by the caller, for the page that's open.</summary>
+    /// <param name="smaller">Called when it's to become the small one. Without it there's no button for that.</param>
     /// <param name="foot">What it says at the bottom of the column, with a dot in front, and in which color.</param>
-    public static void Window(string id, Vector2 size, ref bool open, string name, string under, IReadOnlyList<Page> pages, ref char page, (string Text, Vector4 Color) foot, Action<char> content)
+    public static void Window(string id, Vector2 size, ref bool open, string name, string under, IReadOnlyList<Page> pages, ref char page, (string Text, Vector4 Color) foot, Action<char> content, Action? smaller = null)
     {
         Style();
         ImGui.SetNextWindowSize(size * Scale, ImGuiCond.FirstUseEver);
@@ -66,10 +67,18 @@ internal static class Ui
         if (shown)
         {
             var (at, whole) = (ImGui.GetWindowPos(), ImGui.GetWindowSize());
+            // Back from being small: with the same corner, but all of it on the screen.
+            if (smaller != null && corner is { } from0)
+            {
+                corner = null;
+                var (screen, room) = (ImGui.GetMainViewport().Pos, ImGui.GetMainViewport().Size);
+                at = Vector2.Max(screen, Vector2.Min(from0 - new Vector2(whole.X, 0), screen + room - whole));
+                ImGui.SetWindowPos(at);
+            }
             var draw = ImGui.GetWindowDrawList();
             draw.AddRectFilled(at + Vector2.One, at + new Vector2(S(SideWidth), whole.Y - 1), C(Side), S(12), ImDrawFlags.RoundCornersLeft);
             draw.AddLine(at + new Vector2(S(SideWidth), 1), at + new Vector2(S(SideWidth), whole.Y - 1), C(Edge));
-            Drag(at, new Vector2(whole.X - S(48), S(54)));
+            Drag(at, new Vector2(whole.X - S(smaller != null ? 82 : 48), S(54)));
 
             // Her name at the top of the column.
             using (Heading?.Invoke()) draw.AddText(at + new Vector2(S(16), S(13)), C(Text), Short(name, S(SideWidth - 26)));
@@ -103,14 +112,8 @@ internal static class Ui
             var title = string.Empty;
             foreach (var p in pages) if (p.Id == page) title = p.Name;
             using (Heading?.Invoke()) draw.AddText(at + new Vector2(S(SideWidth + 18), S(16)), C(Text), title);
-            ImGui.SetCursorPos(new Vector2(whole.X - S(42), S(12)));
-            if (ImGui.InvisibleButton("##close", new Vector2(S(30), S(30)))) open = false;
-            var hot = ImGui.IsItemHovered();
-            var cross = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) / 2f;
-            if (hot) draw.AddCircleFilled(cross, S(15), C(Accent, 0.2f));
-            var arm = S(5);
-            draw.AddLine(cross - new Vector2(arm, arm), cross + new Vector2(arm, arm), C(hot ? Text : Faint), S(1.8f));
-            draw.AddLine(cross + new Vector2(-arm, arm), cross + new Vector2(arm, -arm), C(hot ? Text : Faint), S(1.8f));
+            if (Corner(draw, new Vector2(whole.X - S(42), S(12)), Sign.Close)) open = false;
+            if (smaller != null && Corner(draw, new Vector2(whole.X - S(76), S(12)), Sign.Smaller)) { corner = at + new Vector2(whole.X, 0); smaller(); }
 
             ImGui.SetCursorPos(new Vector2(S(SideWidth + 16), S(54)));
             // Each page scrolls by itself, and starts at the top.
@@ -122,6 +125,72 @@ internal static class Ui
     }
 
     private static float headingHeight = 18f;
+    // The upper right corner of the one that's just been swapped for the other, so the buttons stay under the mouse.
+    private static Vector2? corner;
+    private enum Sign { Close, Smaller, Bigger }
+
+    /// <summary>A round button at the top right of a window.</summary>
+    private static bool Corner(ImDrawListPtr draw, Vector2 at, Sign sign)
+    {
+        ImGui.SetCursorPos(at);
+        var pressed = ImGui.InvisibleButton($"##{sign}", new Vector2(S(30), S(30)));
+        var hot = ImGui.IsItemHovered();
+        if (hot && sign != Sign.Close) ImGui.SetTooltip(sign == Sign.Smaller ? "Make it small" : "Make it big again");
+        var mid = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) / 2f;
+        if (hot) draw.AddCircleFilled(mid, S(15), C(Accent, 0.2f));
+        var (arm, color, thick) = (S(5), C(hot ? Text : Faint), S(1.8f));
+        switch (sign)
+        {
+            case Sign.Close:
+                draw.AddLine(mid - new Vector2(arm, arm), mid + new Vector2(arm, arm), color, thick);
+                draw.AddLine(mid + new Vector2(-arm, arm), mid + new Vector2(arm, -arm), color, thick);
+                break;
+            case Sign.Smaller: draw.AddLine(mid - new Vector2(arm, 0), mid + new Vector2(arm, 0), color, thick); break;
+            default: draw.AddRect(mid - new Vector2(arm, arm), mid + new Vector2(arm, arm), color, S(2), ImDrawFlags.None, thick); break;
+        }
+        return pressed;
+    }
+
+    /// <summary>The tiny version of a window: her name, and as much as the caller puts in it.</summary>
+    public static void Small(string id, float width, ref bool open, string name, Action content, Action bigger)
+    {
+        Style();
+        ImGui.SetNextWindowSizeConstraints(new Vector2(S(width), 0), new Vector2(S(width), S(600)));
+        if (corner is { } to) { ImGui.SetNextWindowPos(to, ImGuiCond.Always, new Vector2(1, 0)); corner = null; }
+        if (ImGui.Begin(id, ref open, ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            var at = ImGui.GetWindowPos();
+            var draw = ImGui.GetWindowDrawList();
+            Drag(at, new Vector2(S(width - 74), S(38)));
+            using (Heading?.Invoke()) draw.AddText(at + new Vector2(S(12), S(7)), C(Text), Short(name, S(width - 90)));
+            if (Corner(draw, new Vector2(S(width - 36), S(6)), Sign.Close)) open = false;
+            if (Corner(draw, new Vector2(S(width - 68), S(6)), Sign.Bigger)) { corner = at + new Vector2(S(width), 0); bigger(); }
+            ImGui.SetCursorPos(new Vector2(S(12), S(40)));
+            inCard = false;
+            content();
+        }
+        ImGui.End();
+        Unstyle();
+    }
+
+    /// <summary>A line to click that shows or hides what's under it.</summary>
+    /// <returns>True when it was just clicked.</returns>
+    public static bool Fold(string label, string note, ref bool shown)
+    {
+        var pressed = ImGui.InvisibleButton($"##fold{label}", new Vector2(Width, S(30)));
+        if (pressed) shown = !shown;
+        var (from, to, over) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), ImGui.IsItemHovered());
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(from, to, C(over ? Box * 1.25f : Box, 0.7f), S(8));
+        var (mid, a) = (new Vector2(from.X + S(16), (from.Y + to.Y) / 2f), S(4));
+        ReadOnlySpan<Vector2> way = shown ? [new(-a, -a / 2f), new(0, a / 2f), new(a, -a / 2f)] : [new(-a / 2f, -a), new(a / 2f, 0), new(-a / 2f, a)];
+        draw.AddLine(mid + way[0], mid + way[1], C(over ? Text : Faint), S(1.8f));
+        draw.AddLine(mid + way[1], mid + way[2], C(over ? Text : Faint), S(1.8f));
+        var y = mid.Y - ImGui.GetTextLineHeight() / 2f;
+        draw.AddText(new Vector2(from.X + S(30), y), C(Text), label);
+        if (note.Length > 0) draw.AddText(new Vector2(to.X - S(12) - ImGui.CalcTextSize(note).X, y), C(Faint), note);
+        return pressed;
+    }
 
     /// <summary>The top of the window, to move it by.</summary>
     private static void Drag(Vector2 at, Vector2 size)
