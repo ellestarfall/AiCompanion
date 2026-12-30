@@ -60,10 +60,14 @@ internal sealed unsafe class PartyRows : IDisposable
     private bool noted;
     private readonly int[] ints = new int[AllInts];
     private readonly nint[] texts = new nint[AllStrings];
-    // One for each text. The game looks at where a text is to see whether it's a new one, so another text always has to be somewhere else.
-    // It may hold on to these a little longer, so they're never given back. It's only a few bytes for each name.
+    // One for each text. The game may hold on to these a little longer, so they're never given back. It's only a few bytes for each name.
     private readonly Dictionary<string, nint> ours = [];
     private bool patched, broken;
+    // What each row of theirs should say: the number and the name. The game only looks at a text again when it changed it itself,
+    // so without this a row keeps the name of whoever was in it before.
+    private readonly Dictionary<int, (nint Number, nint Name)> says = [];
+    // Rows that were written to, so a real person who gets one later isn't left with a companion's name.
+    private readonly HashSet<int> written = [];
     private readonly List<int> shown = [];
     private string last = string.Empty;
 
@@ -82,6 +86,7 @@ internal sealed unsafe class PartyRows : IDisposable
     {
         if (broken || patched) return;
         shown.Clear();
+        says.Clear();
         if (Who.Count == 0) return;
         try
         {
@@ -123,7 +128,7 @@ internal sealed unsafe class PartyRows : IDisposable
                 her.ShieldsPercentage = her.EnmityPercent = her.EnmityLevel = her.StatusCount = 0;
                 her.CastTime = -1;
                 her.CastId = 0;
-                her.EntityId = MadeUp + (uint)i;
+                her.EntityId = Number(who.Name);
                 her.Targetable = true;
                 her.DisplayRow = under + 1 + i;
                 if (Target != 0 && Target == who.Address) numbers->TargetedEntityId = her.EntityId;
@@ -134,6 +139,7 @@ internal sealed unsafe class PartyRows : IDisposable
                 for (var n = 0; n < MemberStrings; n++) allTexts[text + n] = empty;
                 allTexts[text] = Text(PartyNames.Slot(count + i + 1));
                 allTexts[text + 1] = Text(PartyNames.Row(yours, who.Name));
+                says[row] = (allTexts[text], allTexts[text + 1]);
                 shown.Add(row);
             }
             numbers->PartyListCount = count + beside;
@@ -165,7 +171,57 @@ internal sealed unsafe class PartyRows : IDisposable
         return ours[text] = (nint)made;
     }
 
-    private void After(AddonEvent type, AddonArgs args) => PutBack();
+    /// <summary>Always the same for the same name, and far from anyone's real one.</summary>
+    private static uint Number(string name)
+    {
+        var sum = 17u;
+        foreach (var c in name) sum = sum * 31 + c;
+        return MadeUp + sum % 0xF000;
+    }
+
+    private void After(AddonEvent type, AddonArgs args)
+    {
+        try
+        {
+            if (!broken && (says.Count > 0 || written.Count > 0)) Write((AddonPartyList*)args.Addon.Address);
+        }
+        catch (Exception e) { Fail(e); }
+        finally { PutBack(); }
+    }
+
+    /// <summary>Puts the right name on each row, whatever the game thinks is there.</summary>
+    private void Write(AddonPartyList* addon)
+    {
+        if (addon == null) return;
+        foreach (var (row, text) in says)
+        {
+            Set(addon, row, text.Number, text.Name);
+            written.Add(row);
+        }
+        var numbers = PartyListNumberArray.Instance();
+        var strings = (nint*)PartyListStringArray.Instance();
+        if (numbers == null || strings == null) return;
+        foreach (var row in written.Where(r => !says.ContainsKey(r)).ToList())
+        {
+            written.Remove(row);
+            // Somebody real is there now.
+            var real = row < Most ? row < numbers->PartyListCount : row - Most < numbers->TrustCount;
+            if (real) Set(addon, row, strings[FirstString + row * MemberStrings], strings[FirstString + row * MemberStrings + 1]);
+        }
+    }
+
+    private static void Set(AddonPartyList* addon, int row, nint number, nint name)
+    {
+        ref var member = ref (row < Most ? ref addon->PartyMembers[row] : ref addon->TrustMembers[row - Most]);
+        Put(member.GroupSlotIndicator, number);
+        Put(member.Name, name);
+
+        static void Put(AtkTextNode* node, nint text)
+        {
+            if (node == null || text == 0) return;
+            if (node->NodeText.ToString() != (Marshal.PtrToStringUTF8(text) ?? string.Empty)) node->SetText((byte*)text);
+        }
+    }
 
     private void PutBack()
     {
