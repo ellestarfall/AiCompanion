@@ -17,7 +17,13 @@ public sealed class Memory
     private sealed record Saved(List<string> Notes, List<Line> Talk, List<Page>? Diary = null, int Undigested = 0, Dictionary<string, Weight>? Weights = null, Page? Now = null, List<Day>? Days = null, List<Page>? Events = null);
     /// <summary>One page of the diary you can read: a whole day the way she saw it.</summary>
     /// <param name="Written">What happened after this isn't in it yet.</param>
-    public sealed record Day(DateTime Date, string Text, string Mood, DateTime Written);
+    public sealed record Day(DateTime Date, string Text, string Mood, DateTime Written, int Kind = 0);
+    /// <summary>How pages are written nowadays. The last few from before get written anew.</summary>
+    public const int KindNow = 2;
+
+    /// <summary>"Person 1" was whoever stood nearest at that moment. Nobody can say any more who that was.</summary>
+    private static string Unnumbered(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\b(p)erson [1-9]\b", m => m.Value[0] == 'P' ? "Someone" : "someone", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static Line Unnumbered(Line l) => l.Hers || l.Own ? l with { Text = Unnumbered(l.Text) } : l;
     /// <summary>How much a note matters, from 1 for something passing to 3 for something she'd never forget, and when she made it.</summary>
     public sealed record Weight(int Matters, DateTime When);
 
@@ -65,6 +71,7 @@ public sealed class Memory
             {
                 if ((today - group.Key).Days > 3) continue;
                 var page = days.FirstOrDefault(d => d.Date == group.Key);
+                if (page is { Kind: < KindNow } && group.Count() >= 6) return group.Key;
                 var fresh = group.Where(x => page == null || x.When > page.Written).ToList();
                 var (said, all) = (fresh.Count(x => x.Said), fresh.Count);
                 if (group.Key < today ? page == null ? said >= 4 || all >= 6 : said >= 4 || all >= 8
@@ -148,15 +155,15 @@ public sealed class Memory
         {
             if (path.Length == 0 || !File.Exists(path)) return;
             if (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path)) is not { } saved) return;
-            notes.AddRange((saved.Notes ?? []).Where(n => !string.IsNullOrWhiteSpace(n)));
-            talk.AddRange((saved.Talk ?? []).Where(l => !string.IsNullOrWhiteSpace(l?.Text)).Select(Kept));
-            now = saved.Now;
-            days.AddRange((saved.Days ?? []).Where(d => !string.IsNullOrWhiteSpace(d?.Text)));
-            events.AddRange((saved.Events ?? []).Where(e => !string.IsNullOrWhiteSpace(e?.Text)));
-            diary.AddRange((saved.Diary ?? []).Where(p => !string.IsNullOrWhiteSpace(p?.Text)));
+            notes.AddRange((saved.Notes ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).Select(Unnumbered));
+            talk.AddRange((saved.Talk ?? []).Where(l => !string.IsNullOrWhiteSpace(l?.Text)).Select(Kept).Select(Unnumbered));
+            now = saved.Now is { } then ? then with { Text = Unnumbered(then.Text) } : null;
+            days.AddRange((saved.Days ?? []).Where(d => !string.IsNullOrWhiteSpace(d?.Text)).Select(d => d with { Text = Unnumbered(d.Text) }));
+            events.AddRange((saved.Events ?? []).Where(e => !string.IsNullOrWhiteSpace(e?.Text)).Select(e => e with { Text = Unnumbered(e.Text) }));
+            diary.AddRange((saved.Diary ?? []).Where(p => !string.IsNullOrWhiteSpace(p?.Text)).Select(p => p with { Text = Unnumbered(p.Text) }));
             // From before she kept a diary: she catches up on what's still there.
             undigested = saved.Diary == null ? talk.Count : saved.Undigested;
-            foreach (var (note, weight) in saved.Weights ?? []) weights[note] = weight;
+            foreach (var (note, weight) in saved.Weights ?? []) weights[Unnumbered(note)] = weight;
             LoadOld();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
@@ -253,7 +260,7 @@ public sealed class Memory
     {
         if (!File.Exists(OldPath)) return;
         foreach (var line in File.ReadLines(OldPath))
-            try { if (JsonSerializer.Deserialize<Line>(line) is { Text.Length: > 0 } l) old.Add(Kept(l)); }
+            try { if (JsonSerializer.Deserialize<Line>(line) is { Text.Length: > 0 } l) old.Add(Unnumbered(Kept(l))); }
             catch (JsonException) { }
         if (old.Count > MostOld) old.RemoveRange(0, old.Count - MostOld);
     }

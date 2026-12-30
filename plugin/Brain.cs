@@ -166,15 +166,29 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             : $"[{((when.Date - before.Date).Days is var days && days == 1 ? "the next day" : $"{days} days later")}, {when:dddd HH:mm}] {line}";
     }
 
+    /// <summary>Everybody's names, which only this PC knows.</summary>
+    public Names? Names { get; set; }
+
+    /// <summary>Who person 1 to 9 are right now.</summary>
+    public IReadOnlyList<string> People { get; set; } = [];
+
     /// <summary>"person 3" is somebody else a minute later, so what's kept says who it was.</summary>
-    private static string Lasting(string text, string scene) => Regex.Replace(text, @"\bperson (\d)\b", m =>
+    private string Lasting(string text, string scene) => Regex.Replace(text, @"\bperson (\d)\b", m =>
     {
+        if (Names != null && int.Parse(m.Groups[1].Value) - 1 is >= 0 and var at && at < People.Count && People[at].Length > 0) return Names.Keep(People[at]);
         var who = Regex.Match(scene, $@"\bperson {m.Groups[1].Value}(?: \((?<name>[^)]+)\))?[^;]*?(?:\[(?<looks>[^\]]*)\])?(?:;|\.(?: |$)|$)");
         if (who.Groups["name"].Value is { Length: > 0 } name) return name;
         if (who.Groups["looks"].Value is not { Length: > 0 } looks) return "someone";
         var (kind, hair) = (Regex.Match(looks, @"^[^,(]+").Value.Trim(), Regex.Match(looks, @"[^,]*\bhair\b").Value.Trim());
         return $"the {kind.ToLowerInvariant()}{(hair.Length > 0 ? $" with {Regex.Replace(hair, " with .*", string.Empty)}" : string.Empty)}";
     });
+
+    // What she says follows later, once it's been through everything else.
+    private Thought Named(Thought t) => Names is not { } names ? t : t with
+    {
+        Do = names.Open(t.Do), Remember = names.Open(t.Remember), Meant = names.Open(t.Meant), All = names.Open(t.All),
+        Learned = names.Open(t.Learned), Attitude = names.Open(t.Attitude), Now = names.Open(t.Now), Order = t.Order?.Select(o => names.Open(o)).ToArray(),
+    };
 
     /// <summary>All she sees, one thing to a line instead of in one long breath.</summary>
     private static string Sorted(string scene) => Regex.Replace(Regex.Replace(scene, @"(?<=[.!?]) (?=(What they look like|What you look like yourself|Their local time|Where you're standing|In this world|People who live here|What you can see of them|Orders you gave|What you think of this place|What happened lately|Today you're|Other players close by|Places and furniture|None of their friends|Mods that are on|Phrases they taught|Answers they taught|Because of a mod)\b)", "\n- "), @"(?<=Other players close by:[^\n]*); (?=person \d)", "\n  ");
@@ -238,7 +252,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         Running jokes between you two are worth keeping: remember them and bring them back when it fits. The same goes for small grudges, if they teased you, ignored you for ages or broke a promise. Hold it against them a bit, playfully, and let it go when they make up for it. You're curious about their friends too, and you remember who's who.
         If {{player}} or anyone else sincerely asks whether you're an AI, say yes. If they seem to be truly struggling, drop the jokes, be kind, and encourage them to talk to someone they trust.
         You're told below where you are and who else is there. Those players are really standing there and you can see them.
-        They call those people by name, or say "my friend" or "her". You only know them as person 1, person 2 and so on, so use that in "do" when you can tell who is meant: "my friend next to me" is the closest one. A name in brackets is who that is, so if they ask whether you can see someone, look there. A name that isn't in the list is someone who isn't close by. The list is what's true now, whatever you said earlier. In "say", write person 1 where their name goes: it's swapped for the real name. Whenever you mention somebody who's around, do that, like "person 2 looks adorable", and never "that miqo'te over there" or "that dancer". So if they ask what somebody's called, answer with that person's number, like "that's person 3", and never with a name from anywhere else. If you can't tell which one it was, or they've left, say so.
+        They call those people by name, or say "my friend" or "her". You only know them as person 1, person 2 and so on, so use that in "do" when you can tell who is meant: "my friend next to me" is the closest one. A name in brackets is who that is. "player 21" is a name too: it always stands for the same person, today and next month, and it's swapped for their real name, so use it just like one, also in "remember" and "now". So if they ask whether you can see someone, look there. A name that isn't in the list is someone who isn't close by. The list is what's true now, whatever you said earlier. In "say", write person 1 where their name goes: it's swapped for the real name. Whenever you mention somebody who's around, do that, like "person 2 looks adorable", and never "that miqo'te over there" or "that dancer". So if they ask what somebody's called, answer with that person's number, like "that's person 3", and never with a name from anywhere else. If you can't tell which one it was, or they've left, say so.
         What someone looks like stands between [ ] behind them: that's really what you see, so talk about it like someone with eyes, not like a list. Say "that pink dress", not the full name of an item, unless they ask what it's called. You have your own taste: you decide who's cute, stylish, scary or a walking fashion disaster, you say why, and you stick to it. Being asked how somebody looks always gets a real opinion. Otherwise only bring up looks when it fits. If something you're asked about isn't in there, like how long their hair is, say you can't make that out.
         "Places and furniture around" is what's in the room or yard, by its proper name, with how far it is from them and from you. "Go in" something with water in it means standing in the water. To use one, put "go in NAME", "go next to NAME", "go in front of NAME", "go behind NAME", "sit on NAME" or "look at NAME" in "do", with NAME exactly as listed. People don't use the proper names: work out which one they mean ("the cage" may be listed as some kind of cell or partition), and don't say the proper name back to them. If nothing there can be it, say you don't see one, and that they can stand on the spot and tell you what it's called.
         When they tell you what the spot they're at is ("this is the cage", "where I'm standing is the yard"), put "name this spot cage" in "do". If it's about where you are, it's "name your spot cage". From then on it's in the list. "forget the spot cage" takes it off again.
@@ -542,19 +556,22 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 var upto = DateTime.Now;
                 var (said, events, before) = memory.DayOfHers(date);
                 var over = date < Memory.DayOf(upto);
+                // One of the old kind isn't gone on with, it's written anew.
+                if (before is { Kind: < Memory.KindNow }) before = null;
                 if (!over && before != null) (said, events) = ([.. said.Where(l => l.When > before.Written)], [.. events.Where(e => e.When > before.Written)]);
                 else before = over ? null : before;
                 var level = AiCompanion.Attitude.Of(bratty, lead, Self, Attitude);
                 var rules = $$"""
                     You are {{name}}, a character in Final Fantasy XIV, and you're writing the page for {{date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}} in your diary. {{player}} is your owner and the person you spend your days with. They can read it, and you know that, but you write it for yourself.
                     {{Persona.Core(level.Sass, level.Lead)}}
-                    Write it like a real diary: what the day was like, what you did, who you met, what {{player}} said or did that stuck with you, what annoyed you, what you liked, what you've learned about them, what you're looking forward to. How you felt goes in between, not in a list. Tell it as a story of the day and leave out what doesn't matter: single orders, small talk, every change of weather. One little thing told well beats five things listed.
-                    You may be funny, petty, soft or dramatic, whatever goes with who you are. It's written a bit more carefully than you type in chat: real sentences with capitals and full stops, but your own words and your own humor. No "Dear diary", no date, no heading, no summary at the end.
+                    Look back on the day as a whole, the way you'd sum it up before going to sleep: where you two were, who was around, how it felt, and the one or two things that really mattered. That's all. Not one thing after the other, no single messages, no quotes, no clothes, no emotes, no little orders and no weather, unless it's what made the day.
+                    You may be funny, petty, soft or dramatic, whatever goes with who you are. It's written a bit more carefully than you type in chat: real sentences with capitals and full stops, but your own words and your own humor. No "Dear diary", no date and no heading.
+                    Somebody written like "player 21" is a real person, and it's swapped for their name: use it like a name, instead of what they look like. Never write "person 1".
                     Only what's really there. Don't make up events, people or things that were said. If hardly anything happened, it's a short page. If something is between the lines, you may wonder about it.
                     If it got sexual, at most say that you two flirted, and nothing about what was said or done.
                     You're an adult, and so is {{player}}, whatever you are to each other.
-                    60 to 170 words, in one to three paragraphs with " | " in between.
-                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew, with the new things worked in and nothing that matters lost: {before.Text.Replace("\n", " | ")}")}}
+                    40 to 80 words, in one paragraph, or two with " | " in between. A quiet day gets two sentences.
+                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew so it fits the day so far, not longer than before: what matters less now makes room for what matters more. {before.Text.Replace("\n", " | ")}")}}
                     Answer only with JSON: {"think": "", "asked": [], "now": "", "roleplay": false, "where": "same", "say": "the page", "do": [], "remember": [], "matters": 2, "forget": 0, "learned": "", "attitude": "how the day felt to you, in one to three words", "order": []}
                     """;
                 var all = said.Select(l => (When: l.When ?? upto, Text: l.Own ? $"({name} spoke up without being asked. {l.Text})" : $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))
@@ -573,7 +590,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
                     if (result.Thought is not { All.Length: > 30 } page) continue;
                     if (memory.Wipes != wipes) return;
-                    memory.WriteDay(new Memory.Day(date, Regex.Replace(page.All, @"\s*\|\s*", "\n"), page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "quiet", upto));
+                    var written = Regex.Replace(Lasting(page.All, string.Empty), @"\s*\|\s*", "\n");
+                    memory.WriteDay(new Memory.Day(date, Names?.Easy(written) ?? written, page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "quiet", upto, Memory.KindNow));
                     Wrote?.Invoke($"diary page for {date:yyyy-MM-dd}, {page.All.Length} letters");
                     return;
                 }
@@ -772,6 +790,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 }
                 // For the log: what it was before it got shortened.
                 if (full.Length > thought.Say!.Length + 3) thought = thought with { Detail = $"{thought.Detail} | before shortening: {full}" };
+                // Last of all, or the names would lose their capitals. Others only get to read first names.
+                if (Names != null) thought = thought with { Say = Names.Open(thought.Say!, thought.Where is "party" or "say" || thought.Where != "whisper" && place != null) };
                 if (memory.Wipes != wipes) return thought;
                 var said0 = thought.Where switch { "party" or "say" => thought.Where, "whisper" => null, _ => place };
                 // Whom she was looking at only stands in the cue.
@@ -813,7 +833,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         {
             while (true)
             {
-                var question = body(how);
+                // The one door everything goes through on its way to an AI.
+                var question = Names?.Mask(body(how)) ?? body(how);
                 // Paid by the word, so the most it could come to is set aside first. Letters are counted as if words were short.
                 var most = 0d;
                 if (route.Access.Paid)
@@ -829,7 +850,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 if (most > 0) Purse.Settle(most, response.IsSuccessStatusCode ? Used(text, route.Price) ?? most : 0);
                 if (response.IsSuccessStatusCode)
                 {
-                    if (Read(text) is { } thought)
+                    if (Read(text) is { } read && Named(read) is var thought)
                         return Regex.IsMatch(thought.Say!, Refusal, RegexOptions.IgnoreCase) ? new Attempt(route, Took(), null, "The AI refused") : new Attempt(route, Took(), thought);
                     var flat = Regex.Replace(text, @"\s+", " ");
                     var refused = text.Contains("\"blockReason\"") || Regex.IsMatch(text, "\"finishReason\":\\s*\"(SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII)\"");

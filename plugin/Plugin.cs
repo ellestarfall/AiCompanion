@@ -126,7 +126,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.68.0";
+    private const string Version = "0.69.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -200,6 +200,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly Brain brain;
     /// <summary>What she hasn't answered yet, with where it was said. Each place gets its own answer.</summary>
     private readonly List<(string Text, Channel Where, Errand? Errand, bool Felt)> unread = [];
+    private Names names = new(string.Empty);
     private Keys keys = new([]);
     private List<Access> keyRows = [];
     private string keyInput = string.Empty, keyAddress = string.Empty, keyCompany = string.Empty, keyProblem = string.Empty, aiStatus = string.Empty;
@@ -277,6 +278,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         moments.Greeted = config.Greeted;
         brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
+        brain.Names = names = new Names(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "names.json"));
         lately.Added = what => memory.Happened(what);
         brain.Wrote = line => ChatLog($"{DateTime.Now:HH:mm:ss}   {line}\n");
         ReadKeys();
@@ -1197,6 +1199,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         faces.Forget();
         moments.Greeted.Clear();
         lately.Clear();
+        this.names.Clear();
         deeds.Clear();
         demands.Load(null, null);
         if (posedBy.Length == 0 && idles.Hold is { Seated: false }) idles.Hold = null;
@@ -1787,7 +1790,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if ((!gone.TryGetValue(p.GameObjectId, out var away) || away > 180f) && circleSeen)
             {
                 reasons.Arrived(p.GameObjectId, tie);
-                if (tie >= Tie.Friend) lately.Add("a friend of theirs turned up");
+                if (tie >= Tie.Friend) lately.Add($"{names.Keep(p.Name.TextValue)}, a friend of theirs, turned up");
             }
             gone[p.GameObjectId] = 0;
         }
@@ -1842,12 +1845,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (near.Count == 0) return " No other players are close by.";
         var target = Targeted();
         // A name in her notes is one you told her, so she can tell that it's them.
-        var told = memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(n, @"[\p{L}'-]{3,}").Select(m => m.Value)).ToHashSet();
+        var told = memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(this.names.Mask(n), @"[\p{L}'-]{3,}").Select(m => m.Value)).ToHashSet();
         return " Other players close by: " + string.Join("; ", near.Select((p, i) =>
         {
             var d = p.Position - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
-            var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
+            // Somebody she has a number for goes by that. The name itself is taken out before it leaves this PC.
+            var called = this.names.Has(p.Name.TextValue) ? p.Name.TextValue : string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
             return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(p.GameObjectId == remarked.Who && Environment.TickCount64 - remarked.At < 900000 ? ", the one you two were just talking about," : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you, {HerSide(p.Position)}" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
         })) + "." + (remarked.Who != 0 && Environment.TickCount64 - remarked.At < 900000 && near.All(p => p.GameObjectId != remarked.Who) ? " The one you two were just talking about isn't close by any more, so it's none of these and nobody who lives here." : string.Empty) + Company(near);
     }
@@ -1895,7 +1899,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>A step in words. Names she hasn't heard from you stay here.</summary>
-    private string Worded(Answer a) => Deeds.Word(a, who => string.Join(' ', who.Split(' ').Where(typed.Contains)) is { Length: > 0 } heard ? heard : "someone");
+    private string Worded(Answer a) => Deeds.Word(a, who => People().Any(p => p.Name.TextValue == who) ? names.Keep(who) : string.Join(' ', who.Split(' ').Where(typed.Contains)) is { Length: > 0 } heard ? heard : "someone");
 
     private (long At, float? Up) stance;
 
@@ -2004,10 +2008,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         brain.Attitude = config.Attitude ??= string.Empty;
         var listed = again == null && !onlyFelt ? ModsForHer(message) : string.Empty;
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
+        this.names.Heard(typed);
+        // Only those standing close enough to be listed have a number, and 9 is whoever she's speaking up about.
+        brain.People = [.. Enumerable.Range(0, 9).Select(i => i == 8 ? greeting.Length > 0 ? People().Select(p => p.Name.TextValue).FirstOrDefault(n => n == greeting || n.Split(' ')[0] == greeting) ?? string.Empty : string.Empty : i < seen.Count ? seen[i] : string.Empty)];
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
         // Only when you ask what somebody said, and only what fits that. Names you haven't used yourself stay here.
         var lookUp = !onlyFelt && errand == null && Archive.Asks(Demands.ForHer(message));
-        var names = typed.Concat(memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(n, @"[\p{L}'-]{3,}").Select(m => m.Value))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = typed.Concat(memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(this.names.Mask(n), @"[\p{L}'-]{3,}").Select(m => m.Value))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var you0 = player.Name.TextValue;
         string Called(string who) => who.Contains(you0) ? owner : string.Join(' ', System.Text.RegularExpressions.Regex.Matches(who, @"[\p{L}'-]{2,}").Select(m => m.Value).Where(names.Contains)) is { Length: > 0 } known0 ? known0 : "someone";
         // Looking through years of memories shouldn't hold up the game.
@@ -2375,7 +2382,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     break;
                 case Reasons.Whim.Visit when near.FirstOrDefault(p => p.GameObjectId == act.Who) is { } pal && Vector3.Distance(pal.Position, player.Position) < 6f:
                     var hello0 = new[] { "wave", "poke", "chuckle", "blow kiss", "happy", "bow", "greeting", "joy" }.Where(reactions.Knows).ToArray();
-                    if (mind.Try(new Mind.Place { Kind = Mind.At.By, Who = pal.GameObjectId, Side = Spot.Front }, new Mind.Turn(pal.GameObjectId), null, false, reasons.Between(20f, 45f), hello0.Length > 0 ? [hello0[Random.Shared.Next(hello0.Length)]] : [], $"visits a friend, because {act.Why}")) lately.Add($"by yourself you went over to a friend of theirs for a bit, because {act.Why}");
+                    if (mind.Try(new Mind.Place { Kind = Mind.At.By, Who = pal.GameObjectId, Side = Spot.Front }, new Mind.Turn(pal.GameObjectId), null, false, reasons.Between(20f, 45f), hello0.Length > 0 ? [hello0[Random.Shared.Next(hello0.Length)]] : [], $"visits a friend, because {act.Why}")) lately.Add($"by yourself you went over to {names.Keep(pal.Name.TextValue)}, a friend of theirs, for a bit, because {act.Why}");
                     break;
                 case Reasons.Whim.Explore when Curious(player) is { } thing:
                     lookedAt.Enqueue(thing.Name);
@@ -2458,6 +2465,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             near.AddRange(Things().Select(t => (t.Name, Vector3.Distance(t.At, player.Position))));
             near.AddRange(People().Take(8).Select((p, i) => ($"person {i + 1}", Vector3.Distance(p.Position, player.Position))));
+            near.AddRange(People().Where(p => names.Has(p.Name.TextValue)).Select(p => (p.Name.TextValue, Vector3.Distance(p.Position, player.Position))));
         }
         // Something like a pillory hangs on a piece of clothing or jewelry.
         List<string> props = [];
@@ -2539,6 +2547,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (demands.Counts(now) is { }) PluginInterface.SavePluginConfig(config);
             return line;
         }
+        // Who's nearest changes all the time, so the order is about somebody and not about a number.
+        tells = [.. tells.Select(t => System.Text.RegularExpressions.Regex.Replace(t, @"\bperson \d\b", m => WithNames(m.Value, false) is var who && who != "them" ? names.Keep(who) : m.Value))];
         if (demands.Read(tells) is not { } order) { ChatLog($"   an order there's nothing to check about: {string.Join(" / ", tells)}\n"); return line; }
         demands.Give(order, now, DateTime.UtcNow, Environment.TickCount64 - whenSaid.At < 40000 ? whenSaid.You : null);
         whenSaid = default;
@@ -3343,12 +3353,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void EmoteByFriend(ushort emote, IGameObject? who)
     {
         if (!present || !dressed || !reactions.Answerable(emote)) return;
+        string Friend() => who != null ? $"{names.Keep(who.Name.TextValue)}, a friend of theirs," : "a friend of theirs";
         var hug = reactions.IsHug(emote);
         var reacts = who != null && mind.React(who.GameObjectId, reactions.AnswersTo(emote), Focus.Layer.Social, $"a friend's {reactions.Called(emote).Split('/')[^1]}", hug);
         ChatLog($"{DateTime.Now:HH:mm:ss}   a friend: {reactions.Called(emote)}{(reacts ? string.Empty : who == null ? ", but she can't tell who" : ", but she's busy")}\n");
         if (who == null) return;
         if (reacts) checks.Fine(Checks.Area.Reacting); else HopeForAnswer(emote, "a friend's", follower.Position);
-        if (reacts && reactions.EmotesWith(emote).FirstOrDefault() is { } name) lately.Add(hug ? "a friend of theirs hugged you, and you hugged them back" : $"a friend of theirs did the {name} emote at you, and you reacted");
+        if (reacts && reactions.EmotesWith(emote).FirstOrDefault() is { } name) lately.Add(hug ? $"{Friend()} hugged you, and you hugged them back" : $"{Friend()} did the {name} emote at you, and you reacted");
     }
 
 

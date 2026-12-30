@@ -16,7 +16,7 @@ internal static unsafe class Ui
 
     /// <summary>Which of the two looks she has on.</summary>
     public static bool Dark;
-    /// <summary>What the button for it at the bottom of the column does.</summary>
+    /// <summary>What the button for it at the top right does.</summary>
     public static Action? SwitchDark;
     private static Theme T => Dark ? Night : Day;
     // The one bit of color, from pink to violet.
@@ -174,7 +174,7 @@ internal static unsafe class Ui
             }
             Paper(at, whole);
             var draw = ImGui.GetWindowDrawList();
-            Drag(at, new Vector2(whole.X - S(smaller != null ? 92 : 54), S(56)));
+            Drag(at, new Vector2(whole.X - S(smaller != null ? 128 : 54), S(56)));
 
             // Her name at the top of the column, and how she is right under it.
             using (Heading?.Invoke()) { draw.AddText(at + new Vector2(S(24), S(20)), C(Text), Short(name, S(SideWidth - 36))); headingHeight = ImGui.GetTextLineHeight(); }
@@ -207,16 +207,7 @@ internal static unsafe class Ui
                 if (p.Note.Length > 0) draw.AddText(new Vector2(to.X - S(12) - ImGui.CalcTextSize(p.Note).X, mid - ImGui.GetTextLineHeight() / 2f), C(Faint), p.Note);
                 y += row + S(4);
             }
-            if (foot.Text.Length > 0 && y < whole.Y - S(46))
-            {
-                draw.AddText(at + new Vector2(S(24), whole.Y - S(22) - ImGui.GetTextLineHeight()), C(Faint, 0.8f), under);
-                if (SwitchDark != null)
-                {
-                    ImGui.SetCursorPos(new Vector2(S(SideWidth - 38), whole.Y - S(46)));
-                    if (IconButton(char.ConvertFromUtf32(Dark ? 0xf185 : 0xf186), "##dark")) SwitchDark();
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip(Dark ? "Light mode" : "Dark mode");
-                }
-            }
+            if (foot.Text.Length > 0 && y < whole.Y - S(46)) draw.AddText(at + new Vector2(S(24), whole.Y - S(22) - ImGui.GetTextLineHeight()), C(Faint, 0.8f), under);
 
             // The page's name, and the way out.
             var title = string.Empty;
@@ -224,6 +215,7 @@ internal static unsafe class Ui
             using (Heading?.Invoke()) draw.AddText(at + new Vector2(S(SideWidth + 20), S(20)), C(Text), title);
             if (Corner(draw, new Vector2(whole.X - S(48), S(16)), Sign.Close)) open = false;
             if (smaller != null && Corner(draw, new Vector2(whole.X - S(84), S(16)), Sign.Smaller)) { corner = at + new Vector2(whole.X, 0); smaller(); }
+            if (smaller != null && SwitchDark != null && Corner(draw, new Vector2(whole.X - S(120), S(16)), Sign.Light)) SwitchDark();
 
             // Each page scrolls by itself, and starts at the top. There's room around the cards for their shadows.
             ImGui.SetCursorPos(new Vector2(S(SideWidth), S(56)));
@@ -240,7 +232,7 @@ internal static unsafe class Ui
     private static float headingHeight = 18f;
     // The upper right corner of the one that's just been swapped for the other, so the buttons stay under the mouse.
     private static Vector2? corner;
-    private enum Sign { Close, Smaller, Bigger }
+    private enum Sign { Close, Smaller, Bigger, Light }
 
     /// <summary>A small button at the top right of a window.</summary>
     private static bool Corner(ImDrawListPtr draw, Vector2 at, Sign sign)
@@ -248,7 +240,7 @@ internal static unsafe class Ui
         ImGui.SetCursorPos(at);
         var pressed = ImGui.InvisibleButton($"##{sign}", new Vector2(S(30), S(30)));
         var hot = Ease(ImGui.GetID($"c{sign}"), ImGui.IsItemHovered());
-        if (ImGui.IsItemHovered() && sign != Sign.Close) ImGui.SetTooltip(sign == Sign.Smaller ? "Make it small" : "Make it big again");
+        if (ImGui.IsItemHovered() && sign != Sign.Close) ImGui.SetTooltip(sign switch { Sign.Smaller => "Make it small", Sign.Bigger => "Make it big again", _ => Dark ? "Light mode" : "Dark mode" });
         var (from, to) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
         var mid = (from + to) / 2f;
         if (hot > 0) { Shadow(draw, from, to, S(9), S(6), hot); draw.AddRectFilled(from, to, C(T.Card, hot), S(9)); }
@@ -260,6 +252,7 @@ internal static unsafe class Ui
                 draw.AddLine(mid + new Vector2(-arm, arm), mid + new Vector2(arm, -arm), color, thick);
                 break;
             case Sign.Smaller: draw.AddLine(mid - new Vector2(arm, 0), mid + new Vector2(arm, 0), color, thick); break;
+            case Sign.Light: Icon(draw, char.ConvertFromUtf32(Dark ? 0xf185 : 0xf186), mid, color); break;
             default: draw.AddRect(mid - new Vector2(arm, arm), mid + new Vector2(arm, arm), color, S(2), ImDrawFlags.None, thick); break;
         }
         return pressed;
