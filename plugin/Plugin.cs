@@ -134,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.42.4";
+    private const string Version = "0.43.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -538,7 +538,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 ChatLog($"{DateTime.Now:HH:mm:ss}   a friend has her\n");
                 reactions.Release();
-                todo.Clear();
+                { todo.Clear(); danceSpot = null; }
                 if (posedBy.Length == 0 || idles.Hold is { Seated: true }) idles.Hold = null;
             }
             heldByFriend = MathF.Max(heldByFriend, 0.5f);
@@ -593,13 +593,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             follower.AtPlace = false;
             stay = true;
+            if (danceWith is { } middle)
+            {
+                if (Vector3.Distance(middle, follower.Position) > 0.3f) follower.Face(MathF.Atan2(middle.X - follower.Position.X, middle.Z - follower.Position.Z));
+                sinceStep = 0;
+            }
             if (sitAfterWalk) follower.SitHere();
             sitAfterWalk = false;
         }
         if (follower.NoWayThere)
         {
             follower.NoWayThere = false;
-            Trouble("i can't find a way in there", "You couldn't find a way to walk to that place.");
+            // Then she dances where she is.
+            if (danceWith != null) danceWith = null;
+            else Trouble("i can't find a way in there", "You couldn't find a way to walk to that place.");
         }
         idles.Chair = follower.InChair;
         if (actor.Settled && !dressed)
@@ -610,7 +617,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             clothesTried = false;
             unseen = 0;
             ChatLog($"   back in what she had on: {wardrobe.WearLast(actor.ObjectIndex, spawnedName)}\n");
-            if (modsRestored.Add(spawnedName) && mods.Restore(actor.ObjectIndex, Others(), spawnedName)) respawn = true;
+            if (modsRestored.Add(spawnedName) && mods.Restore(actor.ObjectIndex, Others(), spawnedName)) Redraw();
             if (retarget && Targets.Target == null && Objects.FirstOrDefault(o => o.Address == actor.Address) is { } herself) Targets.Target = herself;
             retarget = false;
             if (!respawn && whenBack is { } then)
@@ -942,7 +949,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ChatLog($"{DateTime.Now:HH:mm:ss} heard \"{message}\", does: {string.Join(", ", steps.Select(s => $"{s.Wish} {s.Emote}{s.Worn}".Trim()))}\n");
             soon.Add((0.35f, () =>
             {
-                todo.Clear();
+                { todo.Clear(); danceSpot = null; }
                 todo.AddRange(steps);
                 sinceStep = 99f;
             }));
@@ -1850,6 +1857,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var away = fighting || player is ICharacter { OnlineStatus.RowId: 17 };
         var yours = away ? null : YourDance(you);
         var (company, moving) = (0, new List<string>());
+        var dancers = new List<Vector3>();
+        if (yours != null) dancers.Add(player.Position);
         if (!away)
             foreach (var o in Objects)
             {
@@ -1857,8 +1866,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (!pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) && !pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.PartyMember)
                     && !party.Any(m => m.Name == o.Name.TextValue)) continue;
                 company++;
-                if (reactions.DanceOf((Character*)o.Address) is { } theirs) moving.Add(theirs);
+                if (reactions.DanceOf((Character*)o.Address) is { } theirs) { moving.Add(theirs); dancers.Add(o.Position); }
             }
+        // Done dancing, told something else, or you're leaving: back to you.
+        if (danceWith != null && (!dancing.Joined && dancePending <= 0 || Vector3.Distance(player.Position, dancedFrom) > 7f))
+        {
+            danceWith = null;
+            stay = false;
+        }
         var most = DanceFloor.Most(moving.Count, company, dancing.Joined);
         dancePending = MathF.Max(0, dancePending - 0.25f);
         if (reactions.Held != null) dancePending = 0;
@@ -1868,7 +1883,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             case DanceFloor.Step.Join:
                 dancedWith = yours != null ? "they're dancing" : $"{moving.Count} of the {company} friends and party members around them are dancing. Your owner wasn't dancing";
                 ChatLog($"{DateTime.Now:HH:mm:ss}   dances because {dancedWith}\n");
-                StartDancing(yours ?? moving.GroupBy(d => d).MaxBy(g => g.Count())?.Key, near, yours != null);
+                StartDancing(yours ?? moving.GroupBy(d => d).MaxBy(g => g.Count())?.Key, near, yours != null, dancers, player.Position);
                 break;
             case DanceFloor.Step.Stop when reactions.Held is { } dance && (reactions.IsDance(dance.Name) || Mods.Alike(dance.Name, lastDance)): reactions.Release(); break;
         }
@@ -1965,7 +1980,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Comes over and dances. With one of your dance mods if there's one that works for her.</summary>
-    private void StartDancing(string? yours, float near, bool you)
+    // The middle of the group she went to dance with, and where you were then.
+    private Vector3? danceWith, danceSpot;
+    private Vector3 danceMiddle;
+    private Vector3 dancedFrom;
+
+    private void StartDancing(string? yours, float near, bool you, List<Vector3> dancers, Vector3 player)
     {
         var her = actor.ObjectIndex;
         var own = mods.Own(her, Others());
@@ -1989,14 +2009,26 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lately.Add($"you joined in dancing with {(you ? "them" : "their friends")}{(mod != null ? $", with the dance from the mod \"{mod}\"" : string.Empty)}");
         ChatLog($"{DateTime.Now:HH:mm:ss}   joins in dancing: {dance}{(mod != null ? $" with \"{mod}\"" : string.Empty)} | {(you ? "you" : "friends")}: {yours ?? "-"} | {modded.Count} modded dances to choose from\n");
         List<Answer> steps = [];
-        // Over to you first. If she was told to wait where she is, she dances there.
-        if (!stay && near > 2.6f) steps.Add(new Answer(string.Empty, Wish.Go));
+        // Over to the others first. If she was told to wait where she is, she dances there.
+        var walks = false;
+        if (!stay)
+        {
+            var spot = follower.SpotAmong(dancers, out var middle);
+            if (spot is { } there)
+            {
+                (danceSpot, danceMiddle, dancedFrom, walks) = (there, middle, player, true);
+                steps.Add(new Answer(string.Empty, Wish.Go));
+            }
+            else if (Vector3.Distance(middle, follower.Position) is > 0.3f and < 4f) follower.Face(MathF.Atan2(middle.X - follower.Position.X, middle.Z - follower.Position.Z));
+            else if (near > 2.6f) steps.Add(new Answer(string.Empty, Wish.Go));
+            ChatLog($"   dancing with {dancers.Count}: {(walks ? $"goes {Vector3.Distance(spot!.Value, follower.Position):F1} m to join them" : "close enough already, or no room")}\n");
+        }
         var on = modded.FirstOrDefault(m => m.Mod == mod && m.Dance == dance).Hers;
         if (mod != null && !on && mods.All().Values.Count(n => n == mod) == 1) steps.Add(new Answer(string.Empty, Wish.ModOn, Emote: mod));
         else steps.Add(new Answer(string.Empty, Wish.Emote, Emote: dance));
         todo.AddRange(steps);
         sinceStep = 99f;
-        dancePending = 25f;
+        dancePending = walks ? 40f : 25f;
     }
 
     /// <summary>Her body, the way animation files call it, or a question mark.</summary>
@@ -2086,7 +2118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         addToWhatSheDoes = false;
         soon.Add((typing + 0.3f + Chance() * 0.6f, () =>
         {
-            if (!extra) todo.Clear();
+            if (!extra) { todo.Clear(); danceSpot = null; }
             todo.AddRange(all);
             // What she's in the middle of gets to happen first.
             sinceStep = extra ? 0 : 99f;
@@ -2115,7 +2147,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (sinceStep < 90f && (sinceStep < 0.5f || sinceStep < (follower.Wandering ? 3600f : 25f) && (!follower.Settled || reactions.Performing))) return;
         var step = todo[0];
         // She can do this in any pose, so nothing else has to stop for it.
-        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f)
+        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f && !(danceWith != null && follower.Visiting && sinceStep < 25f))
         {
             todo.RemoveAt(0);
             Obey(step);
@@ -2159,6 +2191,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Obey(Answer answer)
     {
         if (!present) return;
+        // Told where to be: that goes before staying with the ones she danced with.
+        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander) danceWith = null;
         // She can't walk off with a pillory.
         if (answer.Wish is Wish.GetUp or Wish.Follow or Wish.Go or Wish.Wander or Wish.Place && answer.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget)) UndoMod(s => s.Prop);
         if (answer.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place) posedBy = string.Empty;
@@ -2211,6 +2245,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 sitAfterWalk = answer.Sit;
                 visiting = Objects.LocalPlayer?.GameObjectId ?? 0;
                 follower.ComeClose();
+                break;
+            case Wish.Go when danceSpot is { } floor:
+                danceSpot = null;
+                danceWith = danceMiddle;
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = false;
+                visiting = 0;
+                follower.GetUp();
+                follower.GoToPlace(floor, true);
                 break;
             case Wish.Go:
                 stay = false;
@@ -2428,13 +2471,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 else
                 {
                     whenBack = () => PlayMod(folder, name);
-                    respawn = true;
+                    Redraw();
                 }
                 break;
             case ModSwitch.Result.Done:
                 // Off again: same thing, or she'd keep the modded animation.
                 whenBack = null;
-                respawn = true;
+                Redraw();
                 break;
             case ModSwitch.Result.Already: Trouble(on ? "That one's already on." : "That one's already off.", "The mod was already that way."); break;
             case ModSwitch.Result.Shared:
@@ -2517,13 +2560,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             // Not to be seen yet: modded clothes can take a while to load. So it's looked at again, instead of taking it for fine.
             if (++unseen <= 30) checkClothes = 0.4f;
-            else { unseen = 0; ChatLog("   clothes: she couldn't be checked, she's not showing\n"); watchdog.Tell("clothes", "Her clothes couldn't be checked because she wasn't showing"); if (!clothesRedrawn) { clothesRedrawn = true; respawn = true; } }
+            else { unseen = 0; ChatLog("   clothes: she couldn't be checked, she's not showing\n"); watchdog.Tell("clothes", "Her clothes couldn't be checked because she wasn't showing"); if (!clothesRedrawn) { clothesRedrawn = true; Redraw(); } }
             return;
         }
         unseen = 0;
         if (wrong.Length == 0) { ChatLog($"   clothes checked: what's on the screen is what she's in{(clothesTried ? ", now" : string.Empty)}\n"); return; }
         ChatLog($"   clothes on the screen aren't what she's in: {string.Join(",", wrong)}{(!clothesTried ? ", putting them on again" : clothesRedrawn ? ", and drawing her again didn't help" : ", drawing her again")}\n");
-        if (clothesTried) { if (!clothesRedrawn) { clothesRedrawn = true; respawn = true; } return; }
+        if (clothesTried) { if (!clothesRedrawn) { clothesRedrawn = true; Redraw(); } return; }
         clothesTried = true;
         wardrobe.Settle(actor.ObjectIndex);
         checkClothes = 1f;
@@ -2550,7 +2593,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (modsChanged > 0 && (modsChanged -= dt) <= 0)
         {
             ChatLog("   her mods were changed in Penumbra: drawing her again\n");
-            respawn = true;
+            Redraw();
             return;
         }
         if ((lookForChanges -= dt) > 0) return;
@@ -2562,7 +2605,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         lookedLike = now;
         if (was is not { } before || before == now) return;
         // Another face or body only shows when she's made anew.
-        if (before.Body != now.Body) { ChatLog("   her body was changed: drawing her again\n"); respawn = true; }
+        if (before.Body != now.Body) { ChatLog("   her body was changed: drawing her again\n"); Redraw(); }
         else if (checkClothes <= 0) { clothesTried = clothesRedrawn = false; checkClothes = 0.5f; }
     }
 
@@ -2614,7 +2657,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         done = [];
                         (config.Outfit, config.OutfitPieces) = (answer.Emote, Pieces(wardrobe.Wears(her)));
                         // The mods that go with it only load when she's made anew.
-                        if (wardrobe.WantsRedraw(design)) respawn = true;
+                        if (wardrobe.WantsRedraw(design)) Redraw();
                     }
                     break;
                 }
@@ -3009,10 +3052,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
         catch (Exception e) { Log.Warning(e, "Couldn't save the seat log."); seatLogs = 40; }
     }
 
+    /// <summary>She has to be made anew, for new clothes or mods. The place it's asked from is noted, in case it happens too often.</summary>
+    private void Redraw([System.Runtime.CompilerServices.CallerMemberName] string by = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+    {
+        if (!respawn) watchdog.Event($"drawn again, by {by} {line}");
+        respawn = true;
+    }
+
     private void Remove(string newStatus)
     {
+        watchdog.Event($"taken away: {newStatus}");
         voices.Speaker = 0;
-        todo.Clear();
+        { todo.Clear(); danceSpot = null; }
+        danceSpot = null;
         embraced = slappyTold = false;
         hold.Clear();
         hands.Clear();
@@ -3036,7 +3088,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!Commands.ProcessCommand($"/glamour reapplyautomation p|{spawnedName}@{player.HomeWorld.Value.Name}"))
             Log.Warning("Glamourer isn't loaded.");
         // Penumbra's own redraw doesn't do anything for her.
-        soon.Add((0.3f, () => { if (present) respawn = true; }));
+        soon.Add((0.3f, () => { if (present) Redraw(); }));
     }
 
     private void OnMenuOpened(IMenuOpenedArgs args)

@@ -168,7 +168,7 @@ public static class Mods
            && !Regex.IsMatch(name, @"\b(sfx|sounds?|music only|vfx only|poses?)\b(?!.*danc)", RegexOptions.IgnoreCase);
 
     /// <summary>With these mods on the emote somebody's doing, is it still a dance? Without any it's the game's own.</summary>
-    public static bool StillDance(IReadOnlyCollection<string> on) => on.All(Dances);
+    public static bool StillDance(IReadOnlyCollection<string> on) => on.Count == 0 || on.Any(Dances);
 
     public static bool Alike(string a, string b) => Plain(a) == Plain(b);
 
