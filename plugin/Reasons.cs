@@ -15,6 +15,9 @@ public sealed class Reasons(int seed = 0)
 {
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
 
+    /// <summary>From submissive (0) to dominant (100). Whoever follows watches you and stays close, whoever leads does as she likes.</summary>
+    public int Lead { get; set; } = 50;
+
     public enum Whim { Nothing, LookAtYou, LookAtSomeone, Greet, Stroll, Closer, Gesture, Visit, Explore, Rest, Dance }
 
     /// <param name="Doing">In the middle of an emote.</param>
@@ -107,20 +110,20 @@ public sealed class Reasons(int seed = 0)
         // People you know are more interesting than strangers. Those are only for when there's nobody else and it's been quiet for long.
         var look = friends.Count > 0 ? friends[random.Next(friends.Count)] : Bored > 180 && a.Near.Count > 0 ? a.Near[random.Next(a.Near.Count)] : default;
         if (look.Id != 0) Could(Whim.LookAtSomeone, 45, friends.Count > 0 ? 3f : 1.5f, look.Id, "it's quiet, so you look around");
-        Could(Whim.LookAtYou, 75, a.Away ? 1f : 3f, 0, a.Away ? "they've been away for a while" : "it's quiet, and you like looking at them");
+        Could(Whim.LookAtYou, 75 / Bearing.Watches(Lead), (a.Away ? 1f : 3f) * Bearing.Watches(Lead), 0, a.Away ? "they've been away for a while" : "it's quiet, and you like looking at them");
         if (a.Roams)
         {
             Could(Whim.Gesture, gestureAfter, 2f, 0, a.Late ? "it's late" : a.Away ? "they're away and nothing's happening" : "nothing's happening", a.Late ? "tired" : "bored");
-            Could(Whim.Closer, 600, a.Away ? 0.3f : 1f, 0, "it's quiet and you want to be closer");
+            Could(Whim.Closer, 600 / Bearing.Clings(Lead), (a.Away ? 0.3f : 1f) * Bearing.Clings(Lead), 0, Bearing.Leads(Lead) ? "it's quiet and you want them to notice you" : "it's quiet and you want to be closer");
             // With friends around she stays, and so she does if it's only been a minute.
-            if (friends.Count(p => p.Tie >= Tie.Friend) == 0 && Bored > (a.Away ? 150 : 300)) Could(Whim.Stroll, strollAfter, a.Away ? 4f : 2f, 0, a.Away ? "they've been away for a while and you got restless" : "you were bored");
+            if (friends.Count(p => p.Tie >= Tie.Friend) == 0 && Bored > (a.Away ? 150 : 300)) Could(Whim.Stroll, strollAfter / Bearing.Roams(Lead), (a.Away ? 4f : 2f) * Bearing.Roams(Lead), 0, a.Away ? "they've been away for a while and you got restless" : "you were bored");
         }
         // Nobody's minding her, so she finds herself something to do. Not one thing right after the other.
-        if (a.Roams && a.Ignored > 120 && Bored > 90 && Since(Whim.Visit, 200) && Since(Whim.Explore, 200) && Since(Whim.Rest, 240) && Since(Whim.Dance, 300))
+        if (a.Roams && a.Ignored > Bearing.Waits(Lead) && Bored > 90 && Since(Whim.Visit, 200 / Bearing.Roams(Lead)) && Since(Whim.Explore, 200 / Bearing.Roams(Lead)) && Since(Whim.Rest, 240) && Since(Whim.Dance, 300))
         {
             var pals = a.Near.Where(p => p.Tie >= Tie.Friend && !p.Doing).ToList();
-            if (pals.Count > 0) Could(Whim.Visit, 420, 4f, pals[random.Next(pals.Count)].Id, "they're busy, so you kept a friend of theirs company");
-            if (a.Things) Could(Whim.Explore, 360, 3f, 0, "nobody needed you, so you had a look around");
+            if (pals.Count > 0) Could(Whim.Visit, 420 / Bearing.Roams(Lead), 4f * Bearing.Roams(Lead), pals[random.Next(pals.Count)].Id, "they're busy, so you kept a friend of theirs company");
+            if (a.Things) Could(Whim.Explore, 360 / Bearing.Roams(Lead), 3f * Bearing.Roams(Lead), 0, "nobody needed you, so you had a look around");
             if (!a.Bad) Could(Whim.Rest, 900, a.Seats ? 2.5f : 1.2f, 0, "you'd been standing around for ages");
             if (!a.Late && a.Near.Count < 12) Could(Whim.Dance, 1200, 1f, 0, "you were bored and nobody was looking");
         }

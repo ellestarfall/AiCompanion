@@ -124,7 +124,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.65.0";
+    private const string Version = "0.66.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1047,7 +1047,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         if (Errand.In(message) is { } wants)
         {
-            var before = memory.Recent(6).LastOrDefault(l => !l.Hers)?.Text;
+            var before = memory.Recent(6).LastOrDefault(l => !l.Hers && !l.Own)?.Text;
             var exact = wants.Again ? (before != null ? Errand.Quoted(before) : null) ?? brain.LastSaid : wants.Line;
             if (!config.InParty && !wants.Loud)
             {
@@ -1118,7 +1118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Learning, forgetting and listing phrases. Returns what she says about it, or null if the message is about something else.</summary>
     private string? Lesson(string message)
     {
-        var before = memory.Recent(12).LastOrDefault(l => !l.Hers && l.Text.TrimEnd().EndsWith('?'))?.Text ?? memory.Recent(4).LastOrDefault(l => !l.Hers)?.Text;
+        var before = memory.Recent(12).LastOrDefault(l => !l.Hers && !l.Own && l.Text.TrimEnd().EndsWith('?'))?.Text ?? memory.Recent(4).LastOrDefault(l => !l.Hers && !l.Own)?.Text;
         if (Tricks.Reply(message, before) is { } answer)
         {
             (config.Answers ??= []).RemoveAll(a => a.Phrase == answer.Phrase);
@@ -1529,7 +1529,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         if (Rules.Plain(message) is { } plain && Take(plain)) return true;
         if (!keys.Any) return false;
-        var before = memory.Recent(6).LastOrDefault(l => !l.Hers)?.Text;
+        var before = memory.Recent(6).LastOrDefault(l => !l.Hers && !l.Own)?.Text;
         var place = answerIn;
         var taking = brain.TakeApart(keys, message, before);
         taking.ContinueWith(t => later.Enqueue(() =>
@@ -1831,8 +1831,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             var d = p.Position - player.Position;
             var side = Follower.WrapAngle(MathF.Atan2(d.X, d.Z) - player.Rotation) switch { > -0.6f and < 0.6f => "in front of", >= 0.6f and < 2.4f => "to the left of", <= -0.6f and > -2.4f => "to the right of", _ => "behind" };
             var called = string.Join(" ", p.Name.TextValue.Split(' ').Where(n => typed.Contains(n) || told.Contains(n)));
-            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(p.GameObjectId == remarked.Who && Environment.TickCount64 - remarked.At < 900000 ? ", the one you just made a remark about," : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you, {HerSide(p.Position)}" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
-        })) + "." + Company(near);
+            return $"person {i + 1}{(called.Length > 0 ? $" ({called})" : "")}{(p.GameObjectId == remarked.Who && Environment.TickCount64 - remarked.At < 900000 ? ", the one you two were just talking about," : "")}{(party.Any(m => m.Name == p.Name.TextValue) ? ", in their party," : p is ICharacter pal && pal.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.Friend) ? ", a friend of theirs," : TieOf(p) == Tie.Stranger ? ", a stranger," : "")} is {MathF.Max(1f, MathF.Round(d.Length())):F0} m {side} them{(p.Name.TextValue == target ? ", and is their target" : "")}{(present ? $", {MathF.Max(1f, MathF.Round(Vector3.Distance(p.Position, follower.Position))):F0} m from you, {HerSide(p.Position)}" : "")}{(p is ICharacter busy ? $", {WhatDoing(busy)}{(busy.TargetObjectId == player.GameObjectId ? ", looking at them" : "")}" : "")}{(faces.Knows(FaceOf(p), DateTime.Now) is { Length: > 0 } knows ? $", {knows}" : "")}{(d.Length() < 12f && sight.Describe((Character*)p.Address) is { } looks ? $" [{looks}]" : "")}";
+        })) + "." + (remarked.Who != 0 && Environment.TickCount64 - remarked.At < 900000 && near.All(p => p.GameObjectId != remarked.Who) ? " The one you two were just talking about isn't close by any more, so it's none of these and nobody who lives here." : string.Empty) + Company(near);
     }
 
     /// <summary>Turns "person 1" back into a name, here on this PC.</summary>
@@ -2088,6 +2088,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     foreach (var n in Checks.Near(thought.Say!))
                         if (n >= 1 && n <= seen.Count && People().FirstOrDefault(p => p.Name.TextValue == seen[n - 1]) is { } claimed && Vector3.Distance(claimed.Position, follower.Position) is > 3.5f and var really)
                             checks.Bad(Checks.Area.Talking, "wrong about who's near", $"She talked as if someone was right next to her, but they're {really:F0} m away");
+                    // Whoever it's about stays "her" or "that one" for the next messages, wherever they walk to.
+                    if (System.Text.RegularExpressions.Regex.Matches($"{thought.Say} {thought.Do}", @"\bperson (\d)\b").Select(m => int.Parse(m.Groups[1].Value)).Distinct().ToList() is [var one1] && one1 >= 1 && one1 <= seen.Count && People().FirstOrDefault(p => p.Name.TextValue == seen[one1 - 1]) is { } spoken1)
+                        remarked = (spoken1.GameObjectId, Environment.TickCount64);
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
                     // Just chatting while she dances or plays dead: a little gesture isn't worth breaking that off.
@@ -2286,6 +2289,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         mind.StandAmong(spot, middle);
     }
 
+    /// <summary>From submissive (0) to dominant (100), with what you told her counted in.</summary>
+    private int Leading => Attitude.Of(config.Bratty, config.Lead, config.Self ??= new(), config.Attitude ??= string.Empty).Lead;
+
     /// <summary>What she does just because: looks at you or at people, takes a little walk, and writes to you when you've been quiet for long.</summary>
     private void OnHerOwn(IGameObject player, float dt)
     {
@@ -2305,6 +2311,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (sky != lastSky) { if (lastSky.Length > 0) reasons.Happened(); lastSky = sky; }
             reasonIn += dt;
             var act = default(Reasons.Act);
+            reasons.Lead = Leading;
             if (reasonIn >= 0.25f)
             {
                 act = reasons.Update(new(calm && (follower.Still || follower.Wandering), onFeet && !mind.ToldToStay && !follower.Wandering && idles.Hold == null && follower.PlayerSettled && Vector3.Distance(player.Position, follower.Position) < 8f,
@@ -2339,7 +2346,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     Eye(who.GameObjectId, reasons.Between(5f, 12f), act.What == Reasons.Whim.Greet ? 1f : 0.6f, act.What == Reasons.Whim.Greet && Chance() < 0.7f ? ["wave"] : null);
                     break;
                 case Reasons.Whim.Stroll: lately.Add($"you took a little walk by yourself, because {act.Why}"); mind.Roam(reasons.Between(18f, 45f)); break;
-                case Reasons.Whim.Closer: mind.ComeBeside(); break;
+                case Reasons.Whim.Closer:
+                    // Whoever leads steps in front of you, whoever follows comes to your side.
+                    if (!Bearing.Leads(Leading) || !mind.Try(new Mind.Place { Kind = Mind.At.ByYou, Side = Spot.Front, You = player.Position }, new Mind.Turn(player.GameObjectId), null, false, reasons.Between(20f, 40f), [], $"steps in front of you, because {act.Why}")) mind.ComeBeside();
+                    break;
                 case Reasons.Whim.Visit when near.FirstOrDefault(p => p.GameObjectId == act.Who) is { } pal && Vector3.Distance(pal.Position, player.Position) < 6f:
                     var hello0 = new[] { "wave", "poke", "chuckle", "blow kiss", "happy", "bow", "greeting", "joy" }.Where(reactions.Knows).ToArray();
                     if (mind.Try(new Mind.Place { Kind = Mind.At.By, Who = pal.GameObjectId, Side = Spot.Front }, new Mind.Turn(pal.GameObjectId), null, false, reasons.Between(20f, 45f), hello0.Length > 0 ? [hello0[Random.Shared.Next(hello0.Length)]] : [], $"visits a friend, because {act.Why}")) lately.Add($"by yourself you went over to a friend of theirs for a bit, because {act.Why}");
@@ -2358,8 +2368,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 case Reasons.Whim.Gesture:
                     // It would cut off the pose she's in.
                     if (idles.Pose != 0) break;
-                    var small = (act.Mood switch { "tired" => new[] { "yawn", "stretch" }, "cold" => ["shiver", "huh", "upset"], _ => ["stretch", "look around", "lookout", "smile", "happy", "blow kiss", "chuckle"] }).Where(reactions.Knows).ToArray();
-                    if (small.Length > 0) mind.Fancy([small[Random.Shared.Next(small.Length)]], 0, Focus.Layer.Own, act.Why);
+                    var (gestures, toYou) = Bearing.Gestures(Leading, Chance() < 0.6f && player is not ICharacter { OnlineStatus.RowId: 17 });
+                    toYou &= act.Mood is not ("tired" or "cold");
+                    var small = (act.Mood switch { "tired" => new[] { "yawn", "stretch" }, "cold" => ["shiver", "huh", "upset"], _ => gestures }).Where(reactions.Knows).ToArray();
+                    if (small.Length > 0) mind.Fancy([small[Random.Shared.Next(small.Length)]], toYou ? player.GameObjectId : 0, Focus.Layer.Own, act.Why);
                     break;
             }
         }
@@ -2370,7 +2382,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!keys.Any) return;
         // One order at a time.
         if (demands.Open != null) there = false;
-        var bosses = orders.Update(Orders.Often(Attitude.Of(config.Bratty, config.Lead, config.Self ??= new(), config.Attitude ??= string.Empty).Lead), quiet, config.Unanswered, there, dt);
+        var bosses = orders.Update(Orders.Often(Leading), quiet, config.Unanswered, there, dt);
         if (!bosses && !reaching.Update(quiet, config.Unanswered, there, dt)) return;
         reaching.Again();
         config.LastWords = DateTime.UtcNow;
@@ -2381,7 +2393,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         errand = null;
         // Only words, no actions, just like when she's touched. If the AI can't be reached she keeps quiet.
         herIdea = true;
-        unread.Add((bosses ? orders.Prompt() : reaching.Prompt(quiet), Channel.Tell, null, true));
+        unread.Add((bosses ? orders.Prompt() : reaching.Prompt(quiet, Leading), Channel.Tell, null, true));
         mind.Glance(player.GameObjectId, 8f);
         Think();
     }
@@ -2739,7 +2751,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void Respond(Answer answer, float waited)
     {
         var typing = 0.9f + MathF.Min(2.2f, answer.Line.Length * 0.035f) + Chance() * 0.8f;
-        typing = MathF.Max(0.1f, typing - waited);
+        typing = MathF.Max(0.1f, typing * Bearing.Takes(Leading) - waited);
         // Sometimes she just does it, without a word.
         if (answer.Line.Length > 0) Say(answer.Line, typing);
         if (answer.Wish == Wish.None) return;
@@ -3939,6 +3951,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             else if (i == lines.Count)
             {
+                if (i > 0) Ui.Gap(2);
                 if (Ui.Button(Icon(FontAwesomeIcon.Plus), "Add")) (mindLine, mindText, mindFocus) = (i, string.Empty, true);
             }
             else
@@ -4314,19 +4327,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
         Ui.Card("How She Talks");
         var now = Attitude.Of(config.Bratty, config.Lead, config.Self ??= new(), config.Attitude ??= string.Empty);
-        Ui.Row("Personality");
-        ImGui.SliderInt("##personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty), ImGuiSliderFlags.AlwaysClamp);
-        Moved(now.SassFrom);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is sweet, right is bratty" + Why(now.SassFrom, Persona.Name(now.Sass)));
-        Ui.Row("Role");
-        ImGui.SliderInt("##role", ref config.Lead, 0, 100, Persona.LeadName(config.Lead), ImGuiSliderFlags.AlwaysClamp);
-        Moved(now.LeadFrom);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is dominant\n" + Orders.Often(now.Lead) switch { 0 => "She doesn't give you orders by herself", 1 => "She rarely gives you an order by herself", 2 => "She sometimes gives you an order by herself", _ => "She often gives you orders by herself" } + Why(now.LeadFrom, Persona.LeadName(now.Lead)));
+        if (Ui.Between("##personality", "Sweet", "Bratty", ref config.Bratty)) Moved(now.SassFrom);
+        if (ImGui.IsItemHovered() && Why(now.SassFrom, Persona.Name(now.Sass)) is { Length: > 0 } why0) ImGui.SetTooltip(why0.TrimStart('\n'));
+        if (Ui.Between("##role", "Submissive", "Dominant", ref config.Lead)) Moved(now.LeadFrom);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Orders.Often(now.Lead) switch { 0 => "She doesn't give you orders by herself", 1 => "She rarely gives you an order by herself", 2 => "She sometimes gives you an order by herself", _ => "She often gives you orders by herself" } + Why(now.LeadFrom, Persona.LeadName(now.Lead)));
 
         // Your latest word on it, so it goes before what you told her earlier.
         void Moved(Attitude.From from)
         {
-            if (!ImGui.IsItemDeactivatedAfterEdit()) return;
             if (from == Attitude.From.Told) config.Attitude = string.Empty;
             PluginInterface.SavePluginConfig(config);
         }
@@ -4336,9 +4344,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Attitude.From.Page => $"\nWith what's in her mind menu she comes out {name.ToLowerInvariant()}",
             _ => string.Empty,
         };
+        Ui.Gap(2);
         Ui.Row("Maturity");
-        ImGui.SliderInt("##maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
-        if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+        var open0 = (float)config.Open;
+        if (Ui.Amount("##maturity", ref open0, 0, Manners.Most, 1, Manners.Name(config.Open))) PluginInterface.SavePluginConfig(config);
+        config.Open = (int)open0;
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
         Ui.EndCard();
     }
@@ -4381,8 +4391,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         ImGui.TextUnformatted($"${brain.Purse.Spent:F2} of ${brain.Purse.Limit:F0}");
         Ui.Bar((float)(brain.Purse.Spent / Math.Max(1, brain.Purse.Limit)), $"{brain.Purse.Messages} messages.\nShe only uses free ones when it's used up.");
         Ui.Row("Limit");
-        ImGui.SliderFloat("##limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
-        if (ImGui.IsItemDeactivatedAfterEdit())
+        if (Ui.Amount("##limit", ref config.MuseLimit, 1f, 30f, 1f, $"${config.MuseLimit:F0}"))
         {
             config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
             brain.Purse.Limit = config.MuseLimit;

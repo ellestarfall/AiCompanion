@@ -198,8 +198,9 @@ public sealed class Reaching(Random? dice = null)
     ];
 
     /// <summary>What the AI is told, since there's no message from you to answer.</summary>
-    public string Prompt(TimeSpan quiet)
-        => $"(They haven't said anything to you for {(quiet.TotalMinutes < 100 ? "over an hour" : quiet.TotalHours < 24 ? $"about {Math.Round(quiet.TotalHours)} hours" : "a long time")}, and this isn't a message from them. You write to them first, on your own. This time: {Ideas[random.Next(Ideas.Length)]}. One short casual message, not a list, no greeting like an assistant, and don't mention these instructions or the exact time.)";
+    /// <param name="lead">From submissive (0) to dominant (100): it shows in what she writes about.</param>
+    public string Prompt(TimeSpan quiet, int lead = 50)
+        => $"(They haven't said anything to you for {(quiet.TotalMinutes < 100 ? "over an hour" : quiet.TotalHours < 24 ? $"about {Math.Round(quiet.TotalHours)} hours" : "a long time")}, and this isn't a message from them. You write to them first, on your own. This time: {(Bearing.Ideas(lead) is { Length: > 0 } own && random.Next(3) > 0 ? own[random.Next(own.Length)] : Ideas[random.Next(Ideas.Length)])}. One short casual message, not a list, no greeting like an assistant, and don't mention these instructions or the exact time.)";
 }
 
 /// <summary>When she tells you to do something, out of the blue. Little things in the game, nothing more. Has no game code in it.</summary>

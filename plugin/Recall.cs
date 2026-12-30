@@ -92,7 +92,7 @@ public static class Recall
             // Nothing's kept from it: lists of words for years of talk would slow down the whole game.
             var near = false;
             foreach (var word in look) if (lines[i].Text.Contains(word, StringComparison.OrdinalIgnoreCase)) { near = true; break; }
-            if (near && Words(Said(lines[i])) is var has && wanted.Overlaps(has)) all.Add((i, has));
+            if (near && !lines[i].Own && Words(Said(lines[i])) is var has && wanted.Overlaps(has)) all.Add((i, has));
         }
         var written = pages.Select((p, i) => (At: i, p.Text)).Where(p => wanted.Any(w => p.Text.Contains(w, StringComparison.OrdinalIgnoreCase))).Select(p => (p.At, Has: Words(p.Text))).ToList();
         var total = lines.Count + pages.Count;
@@ -112,7 +112,7 @@ public static class Recall
             var first = lines[at].Hers && at > 0 && !lines[at - 1].Hers ? at - 1 : at;
             var last = first == at && !lines[at].Hers && at + 1 < lines.Count && lines[at + 1].Hers ? at + 1 : at;
             for (var i = first; i <= last; i++) used.Add(i);
-            var bit = string.Join(" / ", Enumerable.Range(first, last - first + 1).Select(i => $"{(lines[i].Hers ? "you" : "them")}: \"{Cut(Said(lines[i]))}\""));
+            var bit = string.Join(" / ", Enumerable.Range(first, last - first + 1).Select(i => lines[i].Own ? "by yourself" : $"{(lines[i].Hers ? "you" : "them")}: \"{Cut(Said(lines[i]))}\""));
             found.Add((s, lines[at].When ?? DateTime.MinValue, at, $"{Day(lines[at].When)}, {bit}"));
         }
         return [.. found.OrderByDescending(f => f.Score).ThenByDescending(f => f.When).Take(most).OrderBy(f => f.When).ThenBy(f => f.Order).Select(f => f.Text)];

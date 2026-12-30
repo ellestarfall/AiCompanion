@@ -38,9 +38,9 @@ public static class Attitude
         var (l, lFrom) = One(Math.Clamp(lead, 0, 100), Rank(told), Rank(page));
         return new(s, l, sFrom, lFrom);
 
-        // The slider still tilts her one way or the other within that.
+        // What you told her goes first, until the slider's moved. Her Personality page only leans on it: it once held the slider down in one third, so that moving it did nothing.
         static (int, From) One(int slider, int said, int written) => said != 0 ? (said > 0 ? 75 + slider / 4 : slider / 4, From.Told)
-            : written != 0 ? (written > 0 ? 63 + slider * 37 / 100 : slider * 37 / 100, From.Page) : (slider, From.Slider);
+            : written != 0 ? (Math.Clamp(slider + (written > 0 ? 10 : -10), 0, 100), From.Page) : (slider, From.Slider);
     }
 
     /// <summary>What the AI is told about it, once, after everything else about her.</summary>
