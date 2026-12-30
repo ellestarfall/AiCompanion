@@ -134,6 +134,23 @@ public sealed class Demands
     /// <summary>Does a line of hers tell you to undress? Her talking about her own clothes, or what you did, isn't that.</summary>
     public static bool TellsToStrip(string line) => Regex.IsMatch(line, @"^\W*(?:(?:now|so|ok|okay|good|then|and|go|just|get over here and)\W+)*strip\b(?! ?(?:club|mall|poker|show|is|was))|\bstrip (?:now|for me|down|off|naked|then|loser|slave|right now)\b|(?<!\bi )\bget (?:naked|undressed|nude)\b|\b(?:take|get|rip) (?:off )?(?:all )?(?:of )?(?:ur|your|those|that|them)\b[^.,;!?]{0,20}\b(?:clothes|pants|top|shirt|skirt|dress|bottoms?|underwear|panties|bra|robe)(?: off)?\b(?<=\boff\b.*)|\boff with (?:everything|it all|(?:all )?(?:ur|your|the|those) (?:clothes|pants|top|shirt|skirt|dress|bottoms?|underwear))\b|\bout of (?:ur|your|those) (?:clothes|pants|dress)\b|\b(?:clothes|everything) off(?: now|,|$|\.|!)", Any);
 
+    /// <summary>Her line without the part about undressing. Empty if nothing's left of it.</summary>
+    public static string WithoutThat(string line)
+    {
+        if (!TellsToStrip(line)) return line;
+        var kept = Regex.Split(line, @"(?<=[.!?,])\s+|\s+(?=and\b|then\b)", Any).Where(p => !TellsToStrip(p) && !Regex.IsMatch(p, @"\b(strip\w*|naked|undress\w*|clothes)\b", Any)).Select(p => Regex.Replace(p.Trim(), @"^(and|then)( then)? ", string.Empty, Any)).Where(p => p.Length > 0).ToList();
+        var left = string.Join(' ', kept).Trim().TrimEnd(',');
+        return left.Split(' ').Length < 2 || TellsToStrip(left) ? string.Empty : left;
+    }
+
+    /// <summary>What's left of a message for her to do herself. "Tell me to kneel" and "order me to beg" are about what she should tell you, and nothing for her to do.</summary>
+    public static string ForHer(string message)
+    {
+        const string end = @"(?:(?![.!?\n]|,? (?:and |then |but )*(?:you|u|yourself)\b).)*";
+        var s = Regex.Replace(message, @"\b(?:(?:i|you|u) (?:want|need|have|got|gotta|should|can|could|would|must|to|you|u|please|just|love|like|it|if|when|'d|\s)* )?(?:tell me (?:to|what to)|(?:order|command|instruct|boss|force) me|make me (?!a\b|an\b|some\b|the\b|happy|laugh|smile)|(?:give|gimme) ?(?:me )?(?:\w+ ){0,4}(?:orders?|commands?)|have me (?=\w))" + end, " ", Any);
+        return Regex.Replace(s, @"\s+", " ").Trim(' ', ',');
+    }
+
     /// <summary>Reads the list she writes down with an order. Null if there's nothing in it to look for.</summary>
     public Demand? Read(IEnumerable<string> lines)
     {
@@ -143,7 +160,7 @@ public sealed class Demands
         {
             var s = Regex.Replace(raw.Trim().Trim('"', '.', '!'), @"\s+", " ");
             if (s.Length is 0 or > 120) continue;
-            if (Strips(s)) return null;
+            if (Strips(s)) continue;
             if (Regex.Match(s, @"^(?:hold(?: it)?|keep it up|keep doing it|stay)?(?: for)? ?(?<n>\d+(?:\.\d+)?|a|one|two|three|five|ten) (?<u>sec\w*|min\w*)$", Any) is { Success: true } h) { d.Hold = Time(h); held = true; continue; }
             if (Regex.Match(s, @"^within ?(?<n>\d+(?:\.\d+)?|a|one|two|three|five|ten) (?<u>sec\w*|min\w*)$", Any) is { Success: true } w) { d.Within = Math.Max(20f, Time(w)); timed = true; continue; }
             if (Regex.IsMatch(s, @"^(?:hold it |stay (?:there |like that )?|keep it up )?(?:un)?til (?:i|you|told)\b", Any)) { d.Until = held = true; d.Hold = 90f + random.NextSingle() * 120f; continue; }

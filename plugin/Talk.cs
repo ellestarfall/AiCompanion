@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back, Floor, Leash }
+public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back, Floor }
 
 /// <summary>What she says, and what she does about it.</summary>
 public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1);
@@ -219,7 +219,7 @@ public sealed class Talk(int seed = 0)
         var answer = Reply(message, string.Empty, exists, nearby, target);
         last = before;
         return !answer.Missing && answer.Wish is Wish.Go or Wish.Wander or Wish.Seat or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Wait or Wish.Jump or Wish.Spin
-            or Wish.Emote or Wish.NextPose or Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Undress or Wish.Dress or Wish.Outfit or Wish.ModOn or Wish.ModOff or Wish.ModPlay or Wish.Nudge or Wish.Turn or Wish.Target or Wish.Again or Wish.Keep or Wish.Party or Wish.Leash ? answer : null;
+            or Wish.Emote or Wish.NextPose or Wish.LookAtMe or Wish.LookAway or Wish.SameWay or Wish.Undress or Wish.Dress or Wish.Outfit or Wish.ModOn or Wish.ModOff or Wish.ModPlay or Wish.Nudge or Wish.Turn or Wish.Target or Wish.Again or Wish.Keep or Wish.Party ? answer : null;
     }
 
     /// <summary>

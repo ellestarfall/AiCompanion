@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using System;
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
@@ -404,30 +406,45 @@ internal sealed unsafe class CompanionActor
         return float.IsFinite(at.X + at.Y + at.Z) && at.Length() < 4f ? (at.Z + off.Z, at.Y + off.Y) : null;
     }
 
-    /// <summary>Where a joint really is, as it's drawn right now. The first of these names it has. Null if it can't be read.</summary>
-    /// <param name="ahead">Which way that person's front is.</param>
-    public static Vector3? Joint(Character* chara, out Vector3 ahead, params ReadOnlySpan<string> names)
+    /// <summary>The joints that say how somebody holds themselves, in the order of <see cref="Frame"/>.</summary>
+    private static readonly string[] Joints = ["j_kao", "j_kubi", "j_sebo_c", "j_kosi", "j_asi_a_l", "j_asi_b_l", "j_asi_c_l", "j_asi_d_l", "j_asi_d_r", "j_te_l", "j_te_r"];
+    // Where they are in each skeleton, since looking for them by name takes a while.
+    private static readonly Dictionary<nint, (int Count, int[] At)> found = [];
+
+    /// <summary>Where someone's joints really are, as they're drawn right now. Null if it can't be read.</summary>
+    private static Vector3[]? Frame(Character* chara)
     {
-        ahead = Vector3.UnitZ;
         var drawn = chara == null ? null : chara->GameObject.DrawObject;
         if (drawn == null || !drawn->IsVisible || drawn->Object.GetObjectType() != FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectType.CharacterBase) return null;
         var skeleton = ((CharacterBase*)drawn)->Skeleton;
         if (skeleton == null || skeleton->PartialSkeletonCount == 0 || skeleton->PartialSkeletons == null) return null;
         var pose = skeleton->PartialSkeletons[0].GetHavokPose(0);
         if (pose == null || pose->Skeleton == null || pose->ModelInSync == 0) return null;
-        var count = Math.Min(pose->ModelPose.Length, pose->Skeleton->Bones.Length);
-        foreach (var name in names)
-            for (var i = 0; i < count; i++)
-            {
-                if (pose->Skeleton->Bones[i].Name.String != name) continue;
-                var t = pose->ModelPose[i].Translation;
-                var turn = (Quaternion)skeleton->Transform.Rotation;
-                ahead = Vector3.Transform(Vector3.UnitZ, turn);
-                var at = (Vector3)skeleton->Transform.Position + Vector3.Transform(new Vector3(t.X, t.Y, t.Z) * (Vector3)skeleton->Transform.Scale, turn);
-                return float.IsFinite(at.X + at.Y + at.Z) && Vector3.Distance(at, chara->GameObject.Position) < 8f ? at : null;
-            }
-        return null;
+        var count = pose->Skeleton->Bones.Length;
+        if (count is < 20 or > 1024 || pose->ModelPose.Length < count) return null;
+        var key = (nint)pose->Skeleton;
+        if (!found.TryGetValue(key, out var known) || known.Count != count || known.At[0] >= 0 && pose->Skeleton->Bones[known.At[0]].Name.String != Joints[0])
+        {
+            var places = new int[Joints.Length];
+            Array.Fill(places, -1);
+            for (var i = 0; i < count; i++) if (Array.IndexOf(Joints, pose->Skeleton->Bones[i].Name.String) is >= 0 and var which) places[which] = i;
+            if (found.Count > 60) found.Clear();
+            found[key] = known = (count, places);
+        }
+        if (known.At.Any(i => i < 0)) return null;
+        var (at, turn, scale) = ((Vector3)skeleton->Transform.Position, (Quaternion)skeleton->Transform.Rotation, (Vector3)skeleton->Transform.Scale);
+        var all = new Vector3[Joints.Length];
+        for (var i = 0; i < all.Length; i++)
+        {
+            var t = pose->ModelPose[known.At[i]].Translation;
+            all[i] = at + Vector3.Transform(new Vector3(t.X, t.Y, t.Z) * scale, turn);
+            if (!float.IsFinite(all[i].X + all[i].Y + all[i].Z) || Vector3.Distance(all[i], chara->GameObject.Position) > 8f) return null;
+        }
+        return all;
     }
+
+    /// <summary>How upright somebody really is on the screen, whatever the game thinks: about 1 is standing straight, and half of that is on all fours.</summary>
+    public static float? Upright(Character* chara) => Frame(chara) is { } j ? Stance.Upright(j) : null;
 
     /// <summary>Only for show on her target bar.</summary>
     private void GiveStats(Character* chara)

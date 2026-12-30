@@ -69,8 +69,6 @@ public sealed class Config : IPluginConfiguration
     public bool SyncPaused;
     /// <summary>The list of friends is folded up, and the window is the tiny one.</summary>
     public bool FriendsHidden, SmallWindow;
-    /// <summary>She has you on a leash. Only a drawing.</summary>
-    public bool Leashed;
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
@@ -124,7 +122,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.62.0";
+    private const string Version = "0.63.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -663,7 +661,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         OnHerOwn(player, dt);
         Part("her own ideas");
         WatchOrders(player, dt);
-        MindLeash(player, dt);
         Part("looking after her orders");
         if ((saveNow -= dt) <= 0) { saveNow = 10f; SaveNow(); }
         var emote = reactions.Update(follower, dt);
@@ -745,7 +742,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Part(!drawnBefore && actor.Drawn ? "the game building her with her mods" : "moving her");
         WatchMotion(live, dt);
         friends.Job = config.Job;
-        if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, config.InParty, dt, config.Leashed);
+        if (actor.Drawn && dressed && !respawn) friends.Tell(actor, body, act, spawnedName, player, voice, config.InParty, dt);
         Part("telling friends about her");
         if (actor.Drawn && !actor.OutOfReach) clicker.Update(actor, follower.Position, overWindow, viewport, dt);
         status = !actor.Drawn ? "Loading model..." : mind.Stays ? "Staying put" : follower.Wandering ? "Wandering" : $"{follower.Gait}, {follower.Mode}";
@@ -989,8 +986,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         var plainTalk = noRule;
         noRule = false;
-        // That one always works, and at once, whatever the AI makes of it.
-        if (config.Leashed && (Leash.Asked(message) == false || System.Text.RegularExpressions.Regex.IsMatch(message, @"^\W*(red|stop|enough)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))) PutLeash(false);
         if (HearMeaning(message)) return;
         if (demands.Open != null && Demands.CallsOff(Roleplay.Spoken(message))) demands.Drop("they didn't want to, and that's fine");
         if (!plainTalk && HearRule(message)) return;
@@ -1062,7 +1057,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             return;
         }
         // Something you taught her: she does it right away, and only what she says about it takes some thought.
-        if (Taught(Roleplay.Spoken(message)) is { } steps)
+        if (Taught(Demands.ForHer(Roleplay.Spoken(message))) is { } steps)
         {
             alreadyDoing = true;
             steps = Talk.Sensible(steps);
@@ -1844,6 +1839,31 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>A step in words. Names she hasn't heard from you stay here.</summary>
     private string Worded(Answer a) => Deeds.Word(a, who => string.Join(' ', who.Split(' ').Where(typed.Contains)) is { Length: > 0 } heard ? heard : "someone");
 
+    private (long At, float? Up) stance;
+
+    /// <summary>The game says she's standing, but on the screen she's down low, since a mod changes how she stands. Then it's how upright she is, otherwise null.</summary>
+    private float? Low()
+    {
+        if (!present || !actor.Settled || !follower.Standing || follower.UsingSeat || reactions.Busy || reactions.Held != null) return null;
+        if (Environment.TickCount64 - stance.At > 300) stance = (Environment.TickCount64, CompanionActor.Upright(actor.Live));
+        return stance.Up is < 0.72f ? stance.Up : null;
+    }
+
+    /// <summary>The mods she was told to turn on that change how she stands.</summary>
+    private List<ModChoice> StandsBy() => [.. mods.TurnedOn(spawnedName).Where(m => mods.Animations(m.Folder, null)?.Keys.Any(k => k is "resident/idle" or "normal/idle") == true)];
+
+    /// <summary>Told to get up, she has to be up on the screen as well. A mod that keeps her down goes off then.</summary>
+    private void ReallyUp()
+    {
+        if (Low() is not { } low) return;
+        // The next thing she's told may be just that.
+        if (deeds.All.Any(d => d.How == Deeds.How.Waiting && d.What.Contains("mod", StringComparison.Ordinal))) return;
+        var by = StandsBy();
+        ChatLog($"   still down ({low:F2} upright), by {(by.Count == 0 ? "no mod she turned on" : string.Join(", ", by.Select(m => m.Name)))}\n");
+        if (by.Count == 0) { deeds.Fail("a mod that's on for you keeps you down low, and it isn't one you turned on yourself"); return; }
+        foreach (var m in by) SwitchMod(new Answer(string.Empty, Wish.ModOff, Emote: m.Name));
+    }
+
     /// <summary>She begins with something she was told, or that a rule says. What comes with it is seen to here: a new pose ends the old one, and she can't walk off with a pillory.</summary>
     private void Began(Answer step)
     {
@@ -1851,6 +1871,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         carried++;
         // Only moving about while she dances on keeps what belongs to the dance.
         if ((step.Wish is Wish.GetUp or Wish.Follow or Wish.Wander || step.Wish is Wish.Go or Wish.Place && step.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget) && !(mind.Dancing && mind.Partying))) UndoMod(s => s.Prop);
+        if (step.Wish == Wish.GetUp && mind.Applying == Focus.Layer.Order) soon.Add((follower.Standing && Low() != null ? 0.1f : 2.5f, ReallyUp));
         if (step.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place or Wish.Floor || step is { Wish: Wish.Emote, At.Length: 0 } && reactions.Lasts(step.Emote)) posedBy = string.Empty;
         // Kneeling lasts until she's asked for something else to do with her legs.
         if (step.Kneel) idles.Hold = (true, KneelPose);
@@ -1906,7 +1927,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         felt = alreadyDoing = false;
         if (again == null) room = Scenes(answerIn).Room(message, onlyFelt);
         // What you do yourself between asterisks isn't an order.
-        var order = Roleplay.Spoken(message);
+        // Nor is what she's to tell you to do.
+        var order = Demands.ForHer(Roleplay.Spoken(message));
         asking = message;
         var turn = ++asked;
         // Where this answer belongs, even if you say something somewhere else before it's there.
@@ -1921,7 +1943,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var (scene, owner, wide, level) = (Scene() + listed, player.Name.TextValue.Split(' ')[0], room, config.Bratty);
         var known = emoteNames ??= string.Join(", ", reactions.Names.Where(n => !n.StartsWith("change pose") && n is not ("sit" or "sit on ground" or "stand up" or "draw weapon" or "sheathe weapon")));
         // Only when you ask what somebody said, and only what fits that. Names you haven't used yourself stay here.
-        var lookUp = !onlyFelt && errand == null && Archive.Asks(message);
+        var lookUp = !onlyFelt && errand == null && Archive.Asks(Demands.ForHer(message));
         var names = typed.Concat(memory.Notes.SelectMany(n => System.Text.RegularExpressions.Regex.Matches(n, @"[\p{L}'-]{3,}").Select(m => m.Value))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var you0 = player.Name.TextValue;
         string Called(string who) => who.Contains(you0) ? owner : string.Join(' ', System.Text.RegularExpressions.Regex.Matches(who, @"[\p{L}'-]{2,}").Select(m => m.Value).Where(names.Contains)) is { Length: > 0 } known0 ? known0 : "someone";
@@ -1979,7 +2001,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     {
                         if (Mods.Exactly(part, n => mods.All().Values.Any(v => Mods.Alike(v, n))) is { } sure) { steps.Add(sure); continue; }
                         if (Demands.Teaches(part) is { } shown && part.StartsWith("name ", StringComparison.OrdinalIgnoreCase) | shown.Forget) { TakeMeaning(shown); continue; }
-                        if (Leash.Asked(part) is { } leash) { steps.Add(new Answer(string.Empty, Wish.Leash, Other: !leash)); continue; }
                         if (WayBack.Returns(part)) { steps.Add(new Answer(string.Empty, Wish.Back)); continue; }
                         if (ToPlace(part, out var unknown) is { } there) { steps.Add(there); continue; }
                         if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
@@ -2072,8 +2093,16 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         next = steps.Skip(1).ToList();
                     }
                 }
-                if (thought.Say != null && Demands.TellsToStrip(answer.Line)) { ChatLog($"   no such orders, instead of: {answer.Line}\n"); answer = answer with { Line = "nah, what u wear is up to u. ask me for another one" }; }
-                else if (thought is { Say: not null, Order: { Length: > 0 } tells }) answer = answer with { Line = TakeOrder(tells, answer.Line) };
+                var tells = thought.Order ?? [];
+                if (thought.Say != null && Demands.TellsToStrip(answer.Line))
+                {
+                    // That one she doesn't give. The rest stands, and if there's no rest it's another one.
+                    var rest = Demands.WithoutThat(answer.Line);
+                    ChatLog($"   no such orders, instead of: {answer.Line}\n");
+                    if (rest.Length == 0) (rest, tells) = ("kneel. now", ["do kneel"]);
+                    answer = answer with { Line = rest };
+                }
+                if (thought.Say != null && tells.Length > 0) answer = answer with { Line = TakeOrder(tells, answer.Line) };
                 if (thought.Say != null && !onlyFelt && thought.Learned.Length > 0 && Lessons.Add(config.Learned ??= [], thought.Learned, DateTime.Now))
                 {
                     PluginInterface.SavePluginConfig(config);
@@ -2299,89 +2328,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Think();
     }
 
-    private readonly Leash leash = new();
-    private readonly Dictionary<string, Leash> friendLeashes = [];
-    private float tightFor, tightQuiet;
-    private long leashDrawn;
-
-    private void PutLeash(bool on)
-    {
-        if (config.Leashed == on) return;
-        config.Leashed = on;
-        (tightFor, tightQuiet) = (0, 60f);
-        leash.Drop();
-        PluginInterface.SavePluginConfig(config);
-        lately.Add(on ? "you put them on the leash" : "the leash came off them");
-        ChatLog($"{DateTime.Now:HH:mm:ss}   leash: {(on ? "on" : "off")}\n");
-    }
-
-    /// <summary>It only looks like it pulls, so if you go too far she says something. Not often.</summary>
-    private void MindLeash(IGameObject player, float dt)
-    {
-        if (!config.Leashed || !present || demands.Open != null || mind.ToldToStay) { tightFor = 0; return; }
-        tightQuiet -= dt;
-        tightFor = Vector3.Distance(player.Position, follower.Position) is > Leash.Length + 2f and < 25f ? tightFor + dt : 0;
-        if (tightFor < 5f || tightQuiet > 0 || Condition[ConditionFlag.InCombat] || Condition[ConditionFlag.BoundByDuty] || thinking || !keys.Any) return;
-        (tightFor, tightQuiet) = (0, 240f);
-        mind.Glance(player.GameObjectId, 6f);
-        Soon("You have them on a leash as play, and it's pulled tight because they've wandered off from you. Whisper something teasing about that.", Channel.Tell);
-    }
-
-    /// <summary>Yours and your friends' leashes, drawn on this screen only.</summary>
-    private void DrawLeashes()
-    {
-        var passed = leashDrawn == 0 ? 0f : MathF.Min((Environment.TickCount64 - leashDrawn) / 1000f, 0.1f);
-        var hers = config.Leashed && present && actor.Settled && Objects.LocalPlayer is not null && !Condition[ConditionFlag.BetweenAreas];
-        if (!hers) leash.Drop();
-        if (!hers && friendLeashes.Count == 0 && !friends.Leashed.Any()) { leashDrawn = 0; return; }
-        leashDrawn = Environment.TickCount64;
-        try
-        {
-            if (hers) DrawLeash(leash, actor.Live, (Character*)Objects.LocalPlayer!.Address, passed);
-            var there = new HashSet<string>();
-            foreach (var (id, her, owner) in friends.Leashed)
-            {
-                if (!Objects.Any(o => o.Address == owner)) continue;
-                there.Add(id);
-                if (!friendLeashes.TryGetValue(id, out var theirs)) friendLeashes[id] = theirs = new Leash();
-                DrawLeash(theirs, (Character*)her, (Character*)owner, passed);
-            }
-            foreach (var gone in friendLeashes.Keys.Except(there).ToList()) friendLeashes.Remove(gone);
-        }
-        catch (Exception e) { Log.Debug(e, "Couldn't draw the leash."); leash.Drop(); }
-    }
-
-    private void DrawLeash(Leash rope, Character* her, Character* you, float dt)
-    {
-        if (CompanionActor.Joint(her, out _, "n_hte_r", "j_te_r") is not { } hand || CompanionActor.Joint(you, out var ahead, "j_kubi") is not { } neck) { rope.Drop(); return; }
-        rope.Update(hand, neck + ahead * 0.05f - Vector3.UnitY * 0.01f, MathF.Min(her->GameObject.Position.Y, you->GameObject.Position.Y), dt);
-        var points = rope.Rope;
-        if (points.Length == 0) return;
-        var cameras = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
-        var camera = cameras == null || cameras->CurrentCamera == null ? (Vector3?)null : (Vector3)cameras->CurrentCamera->Object.Position;
-        Span<Vector2> on = stackalloc Vector2[Leash.Points];
-        Span<float> wide = stackalloc float[Leash.Points];
-        Span<bool> seen = stackalloc bool[Leash.Points];
-        for (var i = 0; i < points.Length; i++)
-        {
-            seen[i] = GameGui.WorldToScreen(points[i], out on[i]) && GameGui.WorldToScreen(points[i] + Vector3.UnitY * 0.1f, out var above) && (wide[i] = Math.Clamp(Vector2.Distance(above, on[i]) * 0.18f, 1.2f, 14f)) > 0
-                      // Not through walls and furniture.
-                      && (camera is not { } eye || !GameWorld.Ray(eye, Vector3.Lerp(points[i], eye, 0.03f), true));
-        }
-        var draw = ImGui.GetBackgroundDrawList();
-        uint edge = ImGui.GetColorU32(new Vector4(0.05f, 0.03f, 0.04f, 0.95f)), body = ImGui.GetColorU32(new Vector4(0.45f, 0.14f, 0.22f, 1f)), shine = ImGui.GetColorU32(new Vector4(0.85f, 0.45f, 0.55f, 0.55f)), metal = ImGui.GetColorU32(new Vector4(0.82f, 0.8f, 0.78f, 1f));
-        for (var layer = 0; layer < 3; layer++)
-            for (var i = 0; i + 1 < points.Length; i++)
-            {
-                if (!seen[i] || !seen[i + 1]) continue;
-                var w = (wide[i] + wide[i + 1]) / 2f;
-                draw.AddLine(on[i], on[i + 1], layer == 0 ? edge : layer == 1 ? body : shine, layer == 0 ? w + 2f : layer == 1 ? w : w * 0.25f);
-                // Round where two pieces meet.
-                if (layer < 2 && i > 0) draw.AddCircleFilled(on[i], (layer == 0 ? w + 2f : w) / 2f, layer == 0 ? edge : body);
-            }
-        if (seen[^1]) { draw.AddCircleFilled(on[^1], wide[^1] * 0.75f + 1f, edge); draw.AddCircleFilled(on[^1], wide[^1] * 0.75f, metal); }
-    }
-
     private int saidToHer;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> wornWords = [];
     private string lastToHer = string.Empty;
@@ -2431,7 +2377,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         try
         {
             var now = Seen(player);
-            return $" What you can see of them this very moment: they're {now.Told(ModForHer)}.{(config.Leashed ? $" You have them on a leash and hold the other end, it's {(now.Away > Leash.Length ? "pulled tight" : "hanging loose")}." : string.Empty)}{demands.Told(now, DateTime.UtcNow)}";
+            return $" What you can see of them this very moment: they're {now.Told(ModForHer)}.{demands.Told(now, DateTime.UtcNow)}";
         }
         catch (Exception e) { Log.Debug(e, "Couldn't look at you."); return string.Empty; }
     }
@@ -2483,7 +2429,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (demands.Counts(now) is { }) PluginInterface.SavePluginConfig(config);
             return line;
         }
-        if (tells.Any(Demands.Strips)) { ChatLog("   no such orders\n"); return "nah, what u wear is up to u"; }
         if (demands.Read(tells) is not { } order) { ChatLog($"   an order there's nothing to check about: {string.Join(" / ", tells)}\n"); return line; }
         demands.Give(order, now, DateTime.UtcNow);
         tell = default;
@@ -2693,6 +2638,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var does = l.Doing is { } d ? $"doing {(reactions.Knows(d.Name) ? $"the \"{d.Name}\" emote" : $"what the mod \"{d.Name}\" does")}{(d.Told ? " and keeping it up until they tell you to stop" : string.Empty)}"
             : follower.Wandering ? "wandering around nearby on your own" : follower.InChair ? "sitting on a seat" : follower.Seated && idles.Hold is (true, KneelPose) ? "kneeling on the ground"
             : posedBy.Length > 0 ? $"in the pose from the mod \"{posedBy}\"" : follower.Seated ? "sitting down" : string.Empty;
+        // What's to be seen goes before what the game thinks.
+        if (Low() != null) does += $"{(does.Length > 0 ? ", " : string.Empty)}down low like on all fours and not up on your feet{(StandsBy() is [var stands, ..] ? $", because the mod \"{ModForHer(stands.Name)}\" is on. \"stand up\" ends that" : string.Empty)}";
         var where = l.Place.Kind switch
         {
             Mind.At.By => $"staying {(l.Place.Side switch { Spot.Front => "in front of", Spot.Behind => "behind", Spot.Left or Spot.Right => $"to the {l.Place.Side.ToString().ToLowerInvariant()} of", _ => "with" })} {Who(l.Place.Who)}, because they sent you there",
@@ -2810,7 +2757,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 else idles.Next(follower.Seated);
                 break;
             case Wish.Party: JoinParty(!answer.Other); break;
-            case Wish.Leash: PutLeash(!answer.Other); break;
             case Wish.Keep:
                 config.FollowGap = answer.For;
                 closenessFor = 0;
@@ -3541,10 +3487,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Wish.Follow => () => !mind.ToldToStay,
             Wish.Go when step.At.Length == 0 && !step.Sit => () => Vector3.Distance(Objects.LocalPlayer?.Position ?? default, follower.Position) < 4.5f,
             Wish.Sit or Wish.Seat => () => follower.Seated || follower.UsingSeat || follower.InChair,
-            Wish.GetUp => () => follower.Standing,
+            Wish.GetUp => () => follower.Standing && Low() == null,
             Wish.Emote when step.At.Length == 0 && reactions.Lasts(step.Emote) => () => reactions.Held is { } held && held.Name.Equals(step.Emote, StringComparison.OrdinalIgnoreCase),
             Wish.Party => () => config.InParty != step.Other,
-            Wish.Leash => () => config.Leashed != step.Other,
             Wish.LookAtMe => () => follower.InChair || Objects.LocalPlayer is { } me0 && FacesNow(me0.Position),
             Wish.Target when !step.Other => () => follower.InChair || (step.At.Length == 0 ? Objects.LocalPlayer : People().FirstOrDefault(p => p.Name.TextValue == step.At)) is { } whom && FacesNow(whom.Position),
             Wish.Go when step.At.Length > 0 => () => People().FirstOrDefault(p => p.Name.TextValue == step.At) is not { } them || Vector3.Distance(them.Position, follower.Position) < 3f,
@@ -3712,7 +3657,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         viewport = ImGui.GetMainViewport().Pos;
         overWindow = ImGui.GetIO().WantCaptureMouse;
         Ui.Scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        DrawLeashes();
         DrawMenu();
         DrawParty();
         if (windowOpen) DrawWindow();
