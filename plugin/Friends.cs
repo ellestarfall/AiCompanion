@@ -254,6 +254,9 @@ internal sealed unsafe class Friends(Func<Clicker> clicker, IObjectTable objects
         }
     }
 
+    /// <summary>It should be connected, but isn't.</summary>
+    public bool Waits => sync is { Connected: false };
+
     /// <summary>Yours was sent away.</summary>
     public void Gone()
     {

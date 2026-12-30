@@ -20,6 +20,9 @@ public sealed class Deeds
     /// <summary>Oldest first. Kept over a reload.</summary>
     public List<Deed> All { get; private set; } = [];
 
+    /// <summary>One is over: whether it worked, or not.</summary>
+    public Action<Deed>? Ended;
+
     public Deed? Current => All.LastOrDefault(d => d.How == How.Doing);
 
     /// <summary>She's been told to do these. Whatever was still waiting is off.</summary>
@@ -40,7 +43,9 @@ public sealed class Deeds
     /// <summary>What she's doing worked, or not.</summary>
     public void End(bool worked, string why = "")
     {
-        if (Current is { } d) (d.How, d.Why) = (worked ? How.Done : How.Failed, why);
+        if (Current is not { } d) return;
+        (d.How, d.Why) = (worked ? How.Done : How.Failed, why);
+        Ended?.Invoke(d);
     }
 
     /// <summary>Something went wrong. That's about what she's doing, or what she just did.</summary>
@@ -50,6 +55,7 @@ public sealed class Deeds
         var d = Current ?? All.LastOrDefault(x => x.How is How.Done or How.Failed && time - x.When < TimeSpan.FromSeconds(12));
         if (d == null) { Add("what they asked", How.Failed, now); d = All[^1]; }
         (d.How, d.Why) = (How.Failed, why);
+        Ended?.Invoke(d);
     }
 
     /// <summary>She said she'd do it, but there's no such thing.</summary>

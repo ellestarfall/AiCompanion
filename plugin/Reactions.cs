@@ -62,6 +62,10 @@ internal sealed unsafe class Reactions(IDataManager data)
     private readonly Dictionary<ushort, string> names = new();
     private HashSet<ushort> playing = [], before = [];
     private ushort next, lastLaugh;
+    private bool answering;
+
+    /// <summary>How many times she's answered an emote or a touch with one of her own.</summary>
+    public int Answered { get; private set; }
 
     /// <summary>An emote with no end of its own, like playing dead or dancing: how it starts, goes on and stops.</summary>
     /// <param name="Planted">Lying down and the like: she stays that way even if you walk off.</param>
@@ -138,6 +142,7 @@ internal sealed unsafe class Reactions(IDataManager data)
             if (name == "comeon" && !before.Contains(id) && (targeted || !targetsOther)) beckoned = true;
             if (before.Contains(id) || !aimed || !Answers.TryGetValue(name, out var options) || !Reacts(Focus.Layer.You, her.Still)) continue;
             next = options[random.Next(options.Length)];
+            answering = true;
             patience = 2f;
             wait = 0.7f + random.NextSingle() * 0.9f;
             if (her.Standing) her.FacePlayer();
@@ -153,7 +158,7 @@ internal sealed unsafe class Reactions(IDataManager data)
             else if ((patience -= dt) <= 0) Held = null;
         }
 
-        if (next == 0) return 0;
+        if (next == 0) { answering = false; return 0; }
         // Something she was told to do waits until she's stopped walking. A reaction just doesn't happen.
         if (!her.Still || !her.Standing && !her.Seated)
         {
@@ -165,6 +170,7 @@ internal sealed unsafe class Reactions(IDataManager data)
         var play = her.Seated ? SeatedVersion(next, her.InChair ? 3 : 2) : next;
         next = 0;
         if (play == 0) return 0;
+        if (answering) { answering = false; Answered++; }
         Committed = true; // Finishes it before she follows you again.
         busy = 0.6f; // After that, Acting says when it's over.
         return play;
@@ -317,13 +323,16 @@ internal sealed unsafe class Reactions(IDataManager data)
     private HashSet<ushort> yourLast = [];
 
     /// <summary>The emote somebody has just begun, if it's one a companion would react to, or zero.</summary>
-    public ushort Begun(Character* who)
+    public ushort Begun(Character* who) => Begun(who, ref yourLast);
+
+    /// <param name="last">What they were doing before. Whoever asks keeps their own.</param>
+    public ushort Begun(Character* who, ref HashSet<ushort> last)
     {
         var now = new HashSet<ushort>();
         ushort found = 0;
         foreach (var id in who->Timeline.TimelineSequencer.TimelineIds)
-            if (id != 0 && now.Add(id) && !yourLast.Contains(id) && Answerable(id)) found = id;
-        yourLast = now;
+            if (id != 0 && now.Add(id) && !last.Contains(id) && Answerable(id)) found = id;
+        last = now;
         return found;
     }
 
@@ -333,6 +342,7 @@ internal sealed unsafe class Reactions(IDataManager data)
     {
         if (!Answers.TryGetValue(Name(id), out var options) || !Reacts(Focus.Layer.Social, still)) return false;
         next = options[random.Next(options.Length)];
+            answering = true;
         patience = 2f;
         wait = 0.6f + random.NextSingle() * 0.8f;
         return true;
@@ -352,6 +362,7 @@ internal sealed unsafe class Reactions(IDataManager data)
         };
         if (options.Length == 0 || !Reacts(Focus.Layer.Social)) return;
         next = options[random.Next(options.Length)];
+            answering = true;
         patience = 2f;
         wait = 0.1f;
     }

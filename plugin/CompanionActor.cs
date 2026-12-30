@@ -151,6 +151,45 @@ internal sealed unsafe class CompanionActor
         return true;
     }
 
+    private const VisibilityFlags Unseen = VisibilityFlags.Model | VisibilityFlags.Nameplate;
+
+    /// <summary>
+    /// Out of sight, but still there. Making her anew takes the game a moment, and everything stops for it. So that's only done when it has to be.
+    /// Called again and again while she's hidden.
+    /// </summary>
+    /// <returns>Whether she's still there.</returns>
+    public bool Hide()
+    {
+        var chara = Get();
+        if (chara == null || !Drawn) return false;
+        if ((chara->GameObject.RenderFlags & Unseen) != Unseen) { ReleaseTargets((GameObject*)chara); chara->GameObject.RenderFlags |= Unseen; }
+        chara->GameObject.TargetableStatus &= ~ObjectTargetableFlags.IsTargetable;
+        return true;
+    }
+
+    /// <summary>Back in sight, at this place.</summary>
+    /// <returns>Whether she was still there.</returns>
+    public bool Return(Vector3 position, float rotation)
+    {
+        var chara = Get();
+        if (chara == null || !Drawn || chara->GameObject.DrawObject == null) return false;
+        if (oneShot != 0) Finish("CUT by going away");
+        chara->SetMode(CharacterModes.Normal, 0);
+        chara->Timeline.BaseOverride = 0;
+        chara->Timeline.TimelineSequencer.SetSlotSpeed(0, 1f);
+        chara->Timeline.TimelineSequencer.PlayTimeline(Idle);
+        chara->GameObject.SetPosition(position.X, position.Y, position.Z);
+        chara->GameObject.SetRotation(rotation);
+        chara->GameObject.RenderFlags &= ~Unseen;
+        putAt = null;
+        Led = null;
+        movedAt = -100000;
+        currentTimeline = 0;
+        lastGait = default;
+        plain = Acting = false;
+        return true;
+    }
+
     /// <summary>Returns the character, or null if the game has removed or replaced it.</summary>
     private Character* Get()
     {

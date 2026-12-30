@@ -185,6 +185,9 @@ public sealed class Rules
     public const float Close = 8f;
     private static string Mark(Rule r, string key) => $"{r.Who.ToLowerInvariant()}/{r.When}/{r.Emote}/{(r.Hours >= 1 ? "while" : "")}/{key}";
 
+    /// <summary>For how many seconds the oldest one has been due.</summary>
+    public float Due(DateTime now) => waiting.Count == 0 ? 0 : (float)waiting.Max(w => (now - w.At).TotalSeconds);
+
     /// <summary>Somewhere else now: nobody left, it was you two who did.</summary>
     public void Moved() { missing.Clear(); doing.Clear(); since.Clear(); }
 

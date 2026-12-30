@@ -48,6 +48,9 @@ public sealed class Watchdog(Action<string> write)
     private float next, notReady, apart, off, lifted, still;
     private int slow;
 
+    /// <summary>What she's up to, and why, in the plugin's own words. Goes into every report.</summary>
+    public Func<string>? State;
+
     public int Reports { get; private set; }
     public string Latest { get; private set; } = string.Empty;
 
@@ -66,10 +69,12 @@ public sealed class Watchdog(Action<string> write)
     }
 
     /// <summary>She's been put there anew.</summary>
-    public void Arrived()
+    /// <param name="travel">Only because you came out of a loading screen, got off a mount or the like. That's no blinking.</param>
+    public void Arrived(bool travel = false)
     {
         Clear();
-        Event("appeared");
+        Event(travel ? "back with you" : "appeared");
+        if (travel) return;
         arrivals.RemoveAll(a => now - a > 60);
         arrivals.Add(now);
         if (arrivals.Count >= 5) { Tell("blinking", $"She was taken away and put back {arrivals.Count} times within a minute"); arrivals.Clear(); }
@@ -95,10 +100,15 @@ public sealed class Watchdog(Action<string> write)
     private static float After(string text) => Regex.Match(text, @"after ([\d.]+)s") is { Success: true } m && float.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 1f;
 
     /// <param name="took">How long the plugin needed for this frame, in milliseconds.</param>
-    public void Took(double took)
+    /// <param name="parts">What that time went into.</param>
+    public void Took(double took, IReadOnlyList<(string Part, double Took)>? parts = null)
     {
         if (took < 40) return;
-        Event($"a frame took {took:F0} ms");
+        var most = parts is { Count: > 0 } ? parts.GroupBy(p => p.Part).Select(g => (Part: g.Key, Took: g.Sum(p => p.Took))).OrderByDescending(p => p.Took).ToList() : [];
+        var by = most.Count == 0 ? string.Empty : $": {string.Join(", ", most.Take(3).Where(p => p.Took >= 5).Select(p => $"{p.Part} {p.Took:F0}"))}";
+        Event($"a frame took {took:F0} ms{by}");
+        // Long enough to be felt, every time.
+        if (took >= 150) { Tell($"hang {(most.Count > 0 ? most[0].Part : "")}", $"The game hung for {took:F0} ms{by}"); return; }
         // Once can be a mod being loaded.
         if (++slow < 3) return;
         slow = 0;
@@ -177,6 +187,7 @@ public sealed class Watchdog(Action<string> write)
         Latest = what;
         var lines = new List<string> { $"#{Reports} {DateTime.Now:yyyy-MM-dd HH:mm:ss}  {what}" };
         if (more > 0) lines.Add($"   This happened {more} more {(more == 1 ? "time" : "times")} since the last report about it.");
+        if (State?.Invoke() is { Length: > 0 } state) lines.Add($"   What she was up to: {state}");
         if (events.Count > 0) lines.Add("   What happened before:");
         lines.AddRange(events.Select(e => $"     {e.What}"));
         if (seen.Count > 0) lines.Add("   Her last seconds:");

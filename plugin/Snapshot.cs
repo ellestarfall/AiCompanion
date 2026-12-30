@@ -21,6 +21,8 @@ public sealed class Snapshot
     public string LastDance { get; set; } = string.Empty;
     public string DidDance { get; set; } = string.Empty;
     public bool NoDancing { get; set; }
+    /// <summary>What you told her that has her stay somewhere, or nothing. Null in files from before this was noted.</summary>
+    public string? AskedToStay { get; set; }
     /// <summary>She had joined in with others dancing.</summary>
     public bool Joined { get; set; }
     /// <summary>Where you're in the middle of roleplaying.</summary>
