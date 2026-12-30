@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AiCompanion;
 
-public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place }
+public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back }
 
 /// <summary>What she says, and what she does about it.</summary>
 public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1);
@@ -212,6 +212,7 @@ public sealed class Talk(int seed = 0)
         if (Named(message) is { } named) return named;
         if (Pace(message) is { } pace) return pace;
         if (IsHalt(message)) return new Answer(string.Empty, Wish.Wait);
+        if (WayBack.Returns(message) && !Has(message, @"[,;]|\b(and|then)\b")) return new Answer(string.Empty, Wish.Back);
         if (Little.In(message, nearby, target) is { } little) return little.Missing ? null : little;
         if (message.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 12 || Has(message, @"\b(don'?t|not|never|didn'?t|did|were|was|if|when|why|how|used to|yesterday|earlier|remember)\b")) return null;
         var before = last;
@@ -259,6 +260,7 @@ public sealed class Talk(int seed = 0)
     public Answer? Action(string wording, Func<string, bool> exists, IEnumerable<string> emotes, IReadOnlyList<string> nearby, string? target)
     {
         if (Named(wording) is { } named) return named;
+        if (WayBack.Returns(wording)) return new Answer(string.Empty, Wish.Back);
         var before = last;
         var answer = Reply(wording, string.Empty, exists, nearby, target);
         last = before;

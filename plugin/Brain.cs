@@ -132,6 +132,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         If they say you got it wrong or didn't move, don't just apologize: put the right action in "do" again, now.
         Allowed in "do", exactly as written:
         {{string.Join(", ", Actions)}}
+        "come back" is to them. "go back to your spot" is to where you were before they sent you off, facing the same way as then: use it for "come back to where you were standing" or "that's not where you were".
         "come closer" puts you right up against them, nearly touching. Use it whenever they want you close, closer or really close. "come here" is only standing beside them.
         Small orders count too, and you do exactly as much as they ask: "back up a tiny bit" is "step back a tiny bit", not "back up". You can say how much: "a tiny bit", "a little", "two steps", "a lot". "left" and "right" are yours unless they say "my left". "target" and "look at" work for them and for anyone nearby.
         You nod with "do yes" and shake your head with "do no". Add "twice" or "3 times" to jump, spin or an emote to repeat it.
@@ -204,7 +205,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
 
     public static readonly string[] Actions =
     [
-        "follow me", "wait here", "walk around on your own", "jog around on your own", "walk around for 1 minute", "jog around for 1 minute", "come back", "come here", "come closer", "back up", "step back a little", "step closer a little", "step forward a little", "step to your left a little", "step to your right a little", "stand exactly where i am", "move aside", "follow closer", "follow from further away", "stand on my left", "stand on my right", "stand in front of me", "stand behind me",
+        "follow me", "wait here", "walk around on your own", "jog around on your own", "walk around for 1 minute", "jog around for 1 minute", "come back", "go back to your spot", "come here", "come closer", "back up", "step back a little", "step closer a little", "step forward a little", "step to your left a little", "step to your right a little", "stand exactly where i am", "move aside", "follow closer", "follow from further away", "stand on my left", "stand on my right", "stand in front of me", "stand behind me",
         "sit down", "sit on the ground", "sit on that seat", "sit on a different seat", "sit on the seat next to me", "sit next to me", "sit in front of me", "sit on my left", "sit on my right", "kneel", "kneel in front of me", "stand up", "change pose", "default standing pose", "pose naturally", "only walk", "run normally",
         "look at me", "look away", "look the same way", "target me", "target person 1", "stop targeting", "turn around", "turn left", "turn right", "turn left a little", "do it again", "join the party", "leave the party", "jump", "spin", "wave", "hug", "laugh", "bow", "cheer",
         "take off your hat", "take off your top", "take off your gloves", "take off your bottoms", "take off your shoes", "take off your glasses", "take off your jewelry", "take off your clothes", "put your top back on", "put your clothes back on", "change outfit", "turn on the NAME mod", "turn off the NAME mod", "play the NAME mod",

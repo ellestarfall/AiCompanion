@@ -378,3 +378,29 @@ public static class Taste
         return $" What you think of this place: {Feelings[(int)((uint)seed % Feelings.Length)]}. {(days <= 1 ? "It's the first time you two are here together." : days < 6 ? $"You two have been here on {days} days." : "You two are here all the time.")}";
     }
 }
+
+/// <summary>Going back to where she was, and going on with what she did. Has no game code in it.</summary>
+public static class WayBack
+{
+    private const System.Text.RegularExpressions.RegexOptions Any = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+
+    /// <summary>"Come back to where you're standing now", "go back to your spot". Not "come back", which is to you.</summary>
+    public static bool Returns(string message)
+        => System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:go|goes|come|get|walk|run|head|move|return|be|step)\b(?:\s+(?:right|straight|all the way|then|over))*\s+(?:back\s+)?(?:(?:in)?to\s+|at\s+|in\s+)?(?:(?:your|the|that|ur)\s+(?:exact\s+)?(?:(?:same|old|last|original|previous|first|dance|dancing)\s+)*(?:spot|place|position)\b(?!\s+(?:of|next|by|in|on|near|behind)\b)|(?:exactly\s+)?where\s+(?:you|u|ya)(?:\s+(?:are|were|was|just|had|have|stood|danced|stand)\b|['’]?re\b))", Any)
+           && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:don'?t|do not|never|didn'?t|did you|why)\b", Any);
+
+    /// <summary>With the AI's "come back", which would be to you, turned into that. And put in if it's missing: after what she does at someone else, before the rest.</summary>
+    public static List<Answer> Settle(List<Answer> steps)
+    {
+        var all = steps.ToList();
+        var at = all.FindIndex(s => s.Wish is Wish.Go or Wish.Nudge && s.At.Length == 0 || s.Wish is Wish.Follow or Wish.Back);
+        if (at < 0) { at = all.FindLastIndex(s => s.At.Length > 0) + 1; all.Insert(at, new Answer(string.Empty)); }
+        all[at] = new Answer(string.Empty, Wish.Back);
+        // Facing the same way comes with it.
+        return [.. all.Where((s, i) => i == at || !(i > at && s.Wish is Wish.Turn or Wish.SameWay or Wish.LookAway) && s.Wish is not (Wish.Back or Wish.Follow or Wish.Wait) && !(s.Wish is Wish.Go or Wish.Nudge && s.At.Length == 0))];
+    }
+
+    /// <summary>"Continue dancing".</summary>
+    public static bool Continues(string message) => System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:continu\w*|keep(?:\s+on)?|carry\s+on|resume|go\s+on|(?:go|get|come)\s+back\s+to)\b(?:\s+(?:with|to|on|the|your|that|same))*\s+danc", Any)
+        && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:another|different|other|new)\b.{0,12}\bdanc", Any);
+}

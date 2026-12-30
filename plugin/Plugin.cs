@@ -1,3 +1,5 @@
+using Dalamud.Interface.ManagedFontAtlas;
+using Dalamud.Interface;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -134,7 +136,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.44.2";
+    private const string Version = "0.45.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -210,6 +212,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private string geminiInput, groqInput, museInput, aiStatus = string.Empty;
     private bool thinking;
 
+    private const string Short = "/aic";
+    private readonly bool shortCommand;
+    private readonly Dalamud.Interface.ManagedFontAtlas.IFontHandle heading;
     private bool windowOpen, wanted, present, stay, overWindow;
     private string spawnedName = string.Empty, nameInput, status = "Not spawned";
     // How near she likes to be. It drifts a little, as it would with anyone.
@@ -295,7 +300,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         chat = new ChatLink(Interop, Log) { OnTell = message => Hear(message, true), OnSent = message => Hear(message, false), OnCommand = OnCommand, IsTarget = () => actor.Address != 0 && Targets.Target?.Address == actor.Address };
         clicker = new Clicker(GameGui, Targets, Objects);
 
-        Commands.AddHandler(Command, new CommandInfo((_, args) =>
+        void Typed(string _, string args)
         {
             if (args.Trim().Equals("report", StringComparison.OrdinalIgnoreCase)) later.Enqueue(() => SaveReport());
             // Not mentioned anywhere on purpose.
@@ -307,7 +312,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 Chat.Print("Noted, with what she was just doing.", "AI Companion");
             });
             else ToggleWindow();
-        }) { HelpMessage = "Open the AI Companion window." });
+        }
+        Commands.AddHandler(Command, new CommandInfo(Typed) { HelpMessage = "Open the AI Companion window. /aic does the same." });
+        // Some other plugin may have it already. Then it stays theirs.
+        shortCommand = !Commands.Commands.ContainsKey(Short) && Commands.AddHandler(Short, new CommandInfo(Typed) { ShowInHelp = false });
+        heading = PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(kit => kit.AddDalamudDefaultFont(Dalamud.Interface.UiBuilder.DefaultFontSizePx * 1.4f)));
+        Ui.Icons = () => PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push();
+        Ui.Heading = () => heading.Push();
         PluginInterface.UiBuilder.Draw += Draw;
         PluginInterface.UiBuilder.OpenMainUi += ToggleWindow;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleWindow;
@@ -593,6 +604,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             follower.AtPlace = false;
             stay = true;
+            if (backFacing is { } facing) { follower.Face(facing); sinceStep = 0; backFacing = null; }
             if (danceWith is { } middle)
             {
                 if (Vector3.Distance(middle, follower.Position) > 0.3f) follower.Face(MathF.Atan2(middle.X - follower.Position.X, middle.Z - follower.Position.Z));
@@ -604,6 +616,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (follower.NoWayThere)
         {
             follower.NoWayThere = false;
+            backFacing = null;
             // Then she dances where she is.
             if (danceWith != null) danceWith = null;
             else Trouble("i can't find a way in there", "You couldn't find a way to walk to that place.");
@@ -1718,6 +1731,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     foreach (var part in thought.Do.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         if (Mods.Exactly(part, n => mods.All().Values.Any(v => Mods.Alike(v, n))) is { } sure) { steps.Add(sure); continue; }
+                        if (WayBack.Returns(part)) { steps.Add(new Answer(string.Empty, Wish.Back)); continue; }
                         if (ToPlace(part, out var unknown) is { } there) { steps.Add(there); continue; }
                         if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
                         // One of the phrases you taught her. If it's the one you just said, she's at it already.
@@ -1745,8 +1759,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         else if (talk.Command(order, reactions.Knows, people, TargetedPlayer()) is { } told) steps.Add(told);
                     }
                     // For "back up a bit" and the like, it matters how much.
-                    var little = steps.Any(s => s.Wish == Wish.Place) ? null : Little.In(order, people, TargetedPlayer());
-                    if (steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
+                    var returns = WayBack.Returns(order);
+                    if (returns) steps = WayBack.Settle(steps);
+                    var little = returns || steps.Any(s => s.Wish == Wish.Place) ? null : Little.In(order, people, TargetedPlayer());
+                    if (!returns && steps.All(s => s.Wish != Wish.Place)) steps = Little.Settle(steps, talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _), little is { Missing: false } ? little : null);
                     if (steps.Any(t => Little.Is(t.Wish))) lastDone = string.Empty;
                     thought = thought with { Say = WithNames(thought.Say!, true) };
                     answer = new Answer(thought.Say);
@@ -1775,7 +1791,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     else if (onlyFelt || onlyTalk) steps.Clear();
                     if (onlyTalk) lastDone = $" You just did what \"{message}\" means.";
                     // The AI left part of it out, and it's plain what was meant.
-                    if (!onlyTalk && !onlyFelt && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
+                    if (!onlyTalk && !onlyFelt && !returns && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
                         && talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _) is { Count: > 1 } whole && whole.Count > steps.Count) steps = whole;
                     steps = Talk.Sensible(steps);
                     if (steps.Count > 0)
@@ -1883,6 +1899,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 company++;
                 if (reactions.DanceOf((Character*)o.Address) is { } theirs) { moving.Add(theirs); dancers.Add(o.Position); }
             }
+        if (spotFrom is { } from && (!stay && !follower.Visiting && backFacing == null || Vector3.Distance(player.Position, from) > 7f))
+        {
+            if (stay) stay = false;
+            spotFrom = null;
+        }
+        if (reactions.Held is { } doing0 && (reactions.IsDance(doing0.Name) || Mods.Alike(doing0.Name, lastDance))) didDance = (doing0.Name, Environment.TickCount64);
         // Done dancing, told something else, or you're leaving: back to you.
         if (danceWith != null && (!dancing.Joined && dancePending <= 0 || Vector3.Distance(player.Position, dancedFrom) > 7f))
         {
@@ -2032,6 +2054,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private List<Answer> WithModdedDance(List<Answer> steps, string message)
     {
         if (!present) return steps;
+        // "Keep dancing" is the same dance, not another one.
+        if (WayBack.Continues(message) && didDance.Name.Length > 0 && Environment.TickCount64 - didDance.At < 600000 && steps.FindLastIndex(s => s.At.Length == 0 && (s.Wish == Wish.Emote && reactions.IsDance(s.Emote) || s.Wish is Wish.ModOn or Wish.ModPlay)) is >= 0 and var same)
+        {
+            steps[same] = steps[same] with { Wish = reactions.Knows(didDance.Name) ? Wish.Emote : Wish.ModPlay, Emote = didDance.Name };
+            return steps;
+        }
         var about = System.Text.RegularExpressions.Regex.IsMatch(message, @"\bdanc|\bboogie|\bgroove", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         for (var i = 0; i < steps.Count; i++)
         {
@@ -2172,6 +2200,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         next = [];
         if (all.Count == 0) return;
         all = WithModdedDance(all, Roleplay.Spoken(asking));
+        // Sent off to someone or something: this is what "go back to your spot" is about. Not when that's the first thing, then it's the spot from before.
+        if (follower.Standing && all[0].Wish != Wish.Back && all.Any(a => a.At.Length > 0 && a.Wish is Wish.Emote or Wish.Go or Wish.Place || a.Wish is Wish.Wander || a.Wish == Wish.Go && reactions.Held != null || a.Wish == Wish.Back))
+            leftFrom = (follower.Position, follower.Rotation, ClientState.TerritoryType);
         before = [.. all.Take(8)];
         var extra = addToWhatSheDoes;
         addToWhatSheDoes = false;
@@ -2183,6 +2214,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
             sinceStep = extra ? 0 : 99f;
         }));
     }
+
+    // Where she was before she was sent somewhere else, and which way she faced.
+    private (Vector3 At, float Facing, uint Zone)? leftFrom;
+    // The way to face once she's back there, and where you were then. She stays on her spot until you leave.
+    private float? backFacing;
+    private Vector3? spotFrom;
+    // The dance she did last, to go on with it.
+    private (string Name, long At) didDance;
 
     private bool addToWhatSheDoes;
 
@@ -2206,7 +2245,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (sinceStep < 90f && (sinceStep < 0.5f || sinceStep < (follower.Wandering ? 3600f : 25f) && (!follower.Settled || reactions.Performing))) return;
         var step = todo[0];
         // She can do this in any pose, so nothing else has to stop for it.
-        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f && !(danceWith != null && follower.Visiting && sinceStep < 25f))
+        if ((Clothes.Is(step.Wish) || Mods.Is(step.Wish) || step.Wish is Wish.Pace or Wish.Target or Wish.Party || step.Wish == Wish.LookAtMe && reactions.Held != null) && sinceStep >= 0.5f && !((danceWith != null && follower.Visiting || backFacing != null) && sinceStep < 25f))
         {
             todo.RemoveAt(0);
             Obey(step);
@@ -2251,7 +2290,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if (!present) return;
         // Told where to be: that goes before staying with the ones she danced with.
-        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander) danceWith = null;
+        if (answer.Wish is Wish.Wait or Wish.Follow or Wish.Go or Wish.Place or Wish.Wander or Wish.Back) { danceWith = null; spotFrom = null; backFacing = null; }
         // She can't walk off with a pillory.
         if (answer.Wish is Wish.GetUp or Wish.Follow or Wish.Go or Wish.Wander or Wish.Place && answer.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget)) UndoMod(s => s.Prop);
         if (answer.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place) posedBy = string.Empty;
@@ -2304,6 +2343,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 sitAfterWalk = answer.Sit;
                 visiting = Objects.LocalPlayer?.GameObjectId ?? 0;
                 follower.ComeClose();
+                break;
+            case Wish.Back:
+                if (leftFrom is not { } left || left.Zone != ClientState.TerritoryType) { ChatLog("   back to her spot: she doesn't know which\n"); break; }
+                ChatLog($"   back to her spot: {Vector3.Distance(left.At, follower.Position):F1} m\n");
+                if (Objects.LocalPlayer is { } whose) spotFrom = whose.Position;
+                backFacing = left.Facing;
+                emoteAfterWalk = string.Empty;
+                sitAfterWalk = false;
+                visiting = 0;
+                follower.GetUp();
+                follower.GoToPlace(left.At, true);
                 break;
             case Wish.Go when danceSpot is { } floor:
                 danceSpot = null;
@@ -3186,6 +3236,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         viewport = ImGui.GetMainViewport().Pos;
         overWindow = ImGui.GetIO().WantCaptureMouse;
+        Ui.Scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
         DrawMenu();
         DrawParty();
         if (windowOpen) DrawWindow();
@@ -3225,7 +3276,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawJobs()
     {
-        if (!ImGui.BeginCombo("Job", JobName(config.Job), ImGuiComboFlags.HeightLarge)) return;
+        if (!ImGui.BeginCombo("##job", JobName(config.Job), ImGuiComboFlags.HeightLarge)) return;
         foreach (var row in Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>())
         {
             var job = (int)row.RowId;
@@ -3239,7 +3290,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawVoices()
     {
-        if (!ImGui.BeginCombo("Voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
+        if (!ImGui.BeginCombo("##voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
         VoiceOption("Automatic", 0, string.Empty);
         // Hers first, then everyone else's.
         if (present && herVoices is { } hers) VoiceGroup(hers);
@@ -3294,17 +3345,85 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Where you write down who she is. Opened with a command only.</summary>
     private void DrawMind()
     {
-        ImGui.SetNextWindowSize(new Vector2(420, 560), ImGuiCond.FirstUseEver);
-        if (ImGui.Begin("Her Mind###AiCompanionMind", ref mindOpen))
+        var self = config.Self ??= new();
+        string Count(char part) => self.Lines(part).Count is > 0 and var n ? $"{n}" : string.Empty;
+        string Tip(char part) => Sheet.Parts.First(s => s.Letter == part).Tip;
+        Ui.Window("Her Mind###AiCompanionMind2", new Vector2(620, 500), ref mindOpen, "Her Mind", spawnedName.Split(' ')[0],
+        [
+            new('W', Icon(FontAwesomeIcon.IdCard), "Profile", Tip: "Who you are, who she is, and what you are to each other"), new('P', Icon(FontAwesomeIcon.Heart), "Personality", Count('P'), Tip('P')),
+            new('B', Icon(FontAwesomeIcon.Walking), "Behavior", Count('B'), Tip('B')), new('L', Icon(FontAwesomeIcon.ThumbsUp), "Likes", Count('L'), Tip('L')),
+            new('D', Icon(FontAwesomeIcon.ThumbsDown), "Dislikes", Count('D'), Tip('D')), new('O', Icon(FontAwesomeIcon.EllipsisH), "Anything Else", Count('O'), Tip('O')),
+        ], ref mindPage, (string.Empty, Ui.Faint), page =>
         {
-            var self = config.Self ??= new();
-            ImGui.SetNextItemWidth(160f);
-            config.Bossy = Math.Clamp(config.Bossy, 0, Orders.Names.Length - 1);
-            if (ImGui.Combo("Gives You Orders", ref config.Bossy, Orders.Names, Orders.Names.Length)) PluginInterface.SavePluginConfig(config);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("How often she messages you on her own to tell you what to do");
-            DrawMind(self);
+            if (mindPart != page) (mindPart, mindLine) = (page, -1);
+            if (page == 'W') DrawProfile(self); else DrawPart(self, page);
+        });
+        // Closed while a line was open: nothing's being typed any more.
+        if (!mindOpen) mindLine = -1;
+    }
+
+    private void DrawProfile(Sheet self)
+    {
+        void Saves(string tip)
+        {
+            if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+            if (tip.Length > 0 && ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
         }
-        ImGui.End();
+        void Long(string title, string tip, ref string text, int rows)
+        {
+            text ??= string.Empty;
+            Ui.Card(title);
+            ImGui.InputTextMultiline($"##{title}", ref text, 1000, new Vector2(Ui.Width, rows * ImGui.GetTextLineHeight() + 14f * Ui.Scale));
+            Saves(tip);
+            Ui.EndCard();
+        }
+        self.You ??= string.Empty;
+        self.Her ??= string.Empty;
+        Ui.Card("Names");
+        Ui.Row("You");
+        ImGui.InputTextWithHint("##you", "Names, with commas in between", ref self.You, 200);
+        Saves("Names, nicknames or code words that mean you, the player");
+        Ui.Row("Her");
+        ImGui.InputTextWithHint("##her", "Names, with commas in between", ref self.Her, 200);
+        Saves("Other names and nicknames for her");
+        Ui.EndCard();
+        Long("About You", "Who you are", ref self.AboutYou, 4);
+        Long("About Her", "Who she is: age, race, job, where she's from, her past", ref self.AboutHer, 6);
+        Long("What You Are to Each Other", "Like: we're sisters, I'm the older one", ref self.Between, 4);
+    }
+
+    /// <summary>Every line is shown whole, and a click on it opens it for editing.</summary>
+    private void DrawPart(Sheet self, char letter)
+    {
+        if (letter == 'B')
+        {
+            Ui.Card();
+            Ui.Row("Gives You Orders");
+            config.Bossy = Math.Clamp(config.Bossy, 0, Orders.Names.Length - 1);
+            if (ImGui.Combo("##orders", ref config.Bossy, Orders.Names, Orders.Names.Length)) PluginInterface.SavePluginConfig(config);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("How often she messages you on her own to tell you what to do");
+            Ui.EndCard();
+        }
+        var lines = self.Lines(letter);
+        for (var i = 0; i <= lines.Count; i++)
+        {
+            if (mindLine == i)
+            {
+                Ui.Card();
+                var done = EditLine(self, letter, i, Ui.Width);
+                Ui.EndCard();
+                if (done) break;
+            }
+            else if (i == lines.Count)
+            {
+                if (Ui.Button(Icon(FontAwesomeIcon.Plus), "Add")) (mindLine, mindText, mindFocus) = (i, string.Empty, true);
+            }
+            else
+            {
+                if (Ui.Line(lines[i], $"##line{i}", self.IsHers(lines[i]))) (mindLine, mindText, mindFocus) = (i, Wrapped(lines[i], ImGui.GetContentRegionAvail().X - 60f * Ui.Scale), true);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(self.IsHers(lines[i]) ? "She added this. Click to edit" : "Click to edit");
+            }
+        }
     }
 
     private void DrawWipe()
@@ -3313,19 +3432,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!ImGui.BeginPopupModal("Wipe her memory?", ref sure, ImGuiWindowFlags.AlwaysAutoResize)) return;
         ImGui.TextUnformatted("She'll forget everything about you and all your conversations, and the chat she kept is deleted.\nThis can't be undone.");
         ImGui.Spacing();
-        if (ImGui.Button("Yes, wipe it", new Vector2(120, 0)))
+        if (Ui.Button(string.Empty, "Yes, Wipe It", Ui.Kind.Danger))
         {
             later.Enqueue(WipeMemory);
             ImGui.CloseCurrentPopup();
         }
         ImGui.SameLine();
-        if (ImGui.Button("Cancel", new Vector2(120, 0))) ImGui.CloseCurrentPopup();
+        if (Ui.Button(string.Empty, "Cancel")) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
 
     private void DrawKey(string label, ref string input)
     {
-        ImGui.InputText(label, ref input, 200, ImGuiInputTextFlags.Password);
+        ImGui.InputText($"##{label}", ref input, 200, ImGuiInputTextFlags.Password);
         if (ImGui.IsItemDeactivatedAfterEdit())
         {
             (geminiInput, groqInput, museInput) = (geminiInput.Trim(), groqInput.Trim(), museInput.Trim());
@@ -3368,16 +3487,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>A drop-down with your code to give to friends, a box to add theirs, and the ones you've added.</summary>
-    private void DrawSync(float width)
+    private void DrawFriends()
     {
-        var online = config.FriendCodes.Count(friends.Online);
-        if (!ImGui.CollapsingHeader($"Friends{(online > 0 ? $" ({online} online)" : string.Empty)}###Friends")) return;
-        if (ImGui.Button($"Your Code: {me.Code}", new Vector2(width, 0))) { ImGui.SetClipboardText(me.Code); syncNote = "Copied"; }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click to copy it, and give it to friends.\nYou see each other's companions once you've both added each other.");
-        ImGui.SetNextItemWidth(width - 50 - ImGui.GetStyle().ItemSpacing.X);
+        Ui.Card("Your Code");
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(me.Code);
+        ImGui.SameLine();
+        if (Ui.Button(Icon(FontAwesomeIcon.Copy), "Copy")) { ImGui.SetClipboardText(me.Code); syncNote = "Copied"; }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Give it to friends.\nYou see each other's companions once you've both added each other.");
+        Ui.EndCard();
+
+        Ui.Card("Friends");
+        ImGui.SetNextItemWidth(Ui.Width - 62 * Ui.Scale);
         var entered = ImGui.InputTextWithHint("##friend", "Friend's code", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.SameLine();
-        entered |= ImGui.Button("Add", new Vector2(50, 0));
+        entered |= Ui.Button(string.Empty, "Add");
         if (entered)
         {
             var code = SyncCode.Read(friendInput);
@@ -3393,18 +3517,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (syncNote.Length > 0) ImGui.TextDisabled(syncNote);
         foreach (var code in config.FriendCodes.ToArray())
         {
-            if (ImGui.SmallButton($"X##{code}"))
+            Ui.Dot(code, friends.Online(code) ? Ui.Good : Ui.Faint);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
+            Ui.ToRight();
+            if (Ui.IconButton(Icon(FontAwesomeIcon.Times), $"##remove{code}"))
             {
                 config.FriendCodes.Remove(code);
                 PluginInterface.SavePluginConfig(config);
                 later.Enqueue(UseSync);
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
-            ImGui.SameLine();
-            if (friends.Online(code)) ImGui.TextUnformatted($"{code} (online)");
-            else ImGui.TextDisabled(code);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
         }
+        Ui.EndCard();
     }
 
     private char mindPart = 'P';
@@ -3413,88 +3537,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private string mindText = string.Empty;
     private bool mindFocus;
 
-    /// <summary>One tab for each part. Every line is shown whole, and a click on it opens it for editing.</summary>
-    private void DrawMind(Sheet self)
-    {
-        if (!ImGui.BeginTabBar("##mind")) return;
-        var whoOpen = ImGui.BeginTabItem("Profile###mindW");
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Who you are, who she is, and what you are to each other");
-        if (whoOpen)
-        {
-            if (mindPart != 'W') (mindPart, mindLine) = ('W', -1);
-            var room = ImGui.GetContentRegionAvail().X;
-            void Ask(string title, string tip, ref string text, float rows)
-            {
-                ImGui.TextUnformatted(title);
-                text ??= string.Empty;
-                if (rows > 1) ImGui.InputTextMultiline($"##{title}", ref text, 1000, new Vector2(room, rows * ImGui.GetTextLineHeight() + 8f), ImGuiInputTextFlags.NoHorizontalScroll);
-                else { ImGui.SetNextItemWidth(room); ImGui.InputTextWithHint($"##{title}", "Names, with commas in between", ref text, 200); }
-                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
-                ImGui.Spacing();
-            }
-            if (ImGui.BeginChild("##profile", Vector2.Zero, false))
-            {
-                room = ImGui.GetContentRegionAvail().X;
-                Ask("Your Names", "Names, nicknames or code words that mean you, the player", ref self.You, 1);
-                Ask("Her Names", "Other names and nicknames for her", ref self.Her, 1);
-                Ask("About You", "Who you are", ref self.AboutYou, 5);
-                Ask("About Her", "Who she is: age, race, job, where she's from, her past", ref self.AboutHer, 7);
-                Ask("What You Are to Each Other", "Like: we're sisters, I'm the older one", ref self.Between, 5);
-            }
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        foreach (var (letter, name, tip, _) in Sheet.Parts)
-        {
-            var lines = self.Lines(letter);
-            var open = ImGui.BeginTabItem($"{name}{(lines.Count > 0 ? $" ({lines.Count})" : string.Empty)}###mind{letter}");
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
-            if (!open) continue;
-            if (mindPart != letter) (mindPart, mindLine) = (letter, -1);
-            if (ImGui.BeginChild("##lines", Vector2.Zero, false))
-            {
-                for (var i = 0; i <= lines.Count; i++)
-                {
-                    ImGui.PushID(i);
-                    var width = ImGui.GetContentRegionAvail().X;
-                    if (mindLine == i) { if (EditLine(self, letter, i, width)) { ImGui.PopID(); break; } }
-                    else if (i == lines.Count)
-                    {
-                        if (ImGui.Button("Add")) (mindLine, mindText, mindFocus) = (i, string.Empty, true);
-                    }
-                    else
-                    {
-                        ImGui.PushTextWrapPos(0);
-                        ImGui.TextUnformatted(lines[i]);
-                        ImGui.PopTextWrapPos();
-                        if (ImGui.IsItemHovered()) ImGui.SetTooltip(self.IsHers(lines[i]) ? "She added this. Click to edit" : "Click to edit");
-                        if (ImGui.IsItemClicked()) (mindLine, mindText, mindFocus) = (i, Wrapped(lines[i], width - 30f), true);
-                        ImGui.Separator();
-                    }
-                    ImGui.PopID();
-                }
-            }
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        ImGui.EndTabBar();
-    }
-
     /// <returns>True once it's done.</returns>
     private bool EditLine(Sheet self, char part, int line, float width)
     {
         if (mindFocus) { ImGui.SetKeyboardFocusHere(); mindFocus = false; }
         var rows = Math.Clamp(mindText.Count(c => c == '\n') + 2, 3, 12);
-        ImGui.InputTextMultiline("##edit", ref mindText, 1000, new Vector2(width, rows * ImGui.GetTextLineHeight() + 8f));
-        var save = ImGui.Button("Save");
+        ImGui.InputTextMultiline("##edit", ref mindText, 1000, new Vector2(width, rows * ImGui.GetTextLineHeight() + 14f * Ui.Scale));
+        var save = Ui.Button(string.Empty, "Save", Ui.Kind.Main);
         ImGui.SameLine();
-        var cancel = ImGui.Button("Cancel");
+        var cancel = Ui.Button(string.Empty, "Cancel");
         var remove = false;
         if (line < self.Lines(part).Count)
         {
             ImGui.SameLine();
-            remove = ImGui.Button("Remove");
+            remove = Ui.Button(string.Empty, "Remove", Ui.Kind.Danger);
         }
         if (save || remove) Forget(self.Change(part, line, remove ? string.Empty : mindText));
         if (save || cancel || remove) mindLine = -1;
@@ -3564,83 +3620,115 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }));
     }
 
+    private static string Icon(FontAwesomeIcon icon) => icon.ToIconString();
+    private char mainPage = 'H', mindPage = 'W';
+
     private void DrawWindow()
     {
-        if (ImGui.Begin($"AI Companion {Version}###AiCompanion", ref windowOpen, ImGuiWindowFlags.AlwaysAutoResize))
+        var online = config.FriendCodes.Count(friends.Online);
+        Ui.Window("AI Companion###AiCompanionMain", new Vector2(600, 420), ref windowOpen, spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion", Version,
+        [
+            new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
+            new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", online > 0 ? $"{online}" : string.Empty, online > 0 ? $"{online} online" : string.Empty),
+        ], ref mainPage, (present ? "Here" : wanted ? "On her way" : "Away", present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint), page =>
         {
-            const float width = 200f;
-            if (ImGui.Button(wanted ? "Dismiss" : "Spawn", new Vector2(width, 0)))
+            switch (page)
             {
-                wanted = !wanted;
-                failures = 0;
-                cooldown = 0;
+                case 'C': DrawCharacter(); break;
+                case 'K': DrawKeys(); break;
+                case 'F': DrawFriends(); break;
+                default: DrawHome(); break;
             }
-            // Says why, if she isn't showing up.
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(status);
+        });
+    }
 
-            ImGui.BeginDisabled(!present);
-            if (ImGui.Button("Refresh", new Vector2(width, 0))) later.Enqueue(Refresh);
-            ImGui.EndDisabled();
-
-            if (ImGui.Button("Wipe Memory", new Vector2(width, 0))) ImGui.OpenPopup("Wipe her memory?");
-            DrawWipe();
-
-            // Closed by default, so the window stays small.
-            if (ImGui.CollapsingHeader("Character"))
-            {
-                ImGui.SetNextItemWidth(width);
-                ImGui.InputText("Name", ref nameInput, 21);
-                if (ImGui.IsItemDeactivatedAfterEdit() && nameInput != config.Name)
-                {
-                    config.Name = nameInput;
-                    PluginInterface.SavePluginConfig(config);
-                    later.Enqueue(() => { if (present) Remove("Changing name..."); cooldown = 0.5f; });
-                }
-                if (present && ImGui.IsItemHovered()) ImGui.SetTooltip($"Listed as {spawnedName} in Glamourer and Penumbra");
-
-                ImGui.SetNextItemWidth(width);
-                DrawVoices();
-
-                ImGui.SetNextItemWidth(width);
-                DrawJobs();
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("What she's listed as in the party");
-
-                ImGui.SetNextItemWidth(width);
-                ImGui.SliderInt("Personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
-                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
-
-                ImGui.SetNextItemWidth(width);
-                ImGui.SliderInt("Maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
-                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
-            }
-
-            // Open for someone who has no key yet, so it's easy to find.
-            if (ImGui.CollapsingHeader("AI Keys", keys.Any ? ImGuiTreeNodeFlags.None : ImGuiTreeNodeFlags.DefaultOpen))
-            {
-                ImGui.SetNextItemWidth(width);
-                DrawKey("Muse Key", ref museInput);
-                if (keys.Muse.Length > 0)
-                {
-                    ImGui.SetNextItemWidth(width);
-                    ImGui.SliderFloat("Monthly Limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
-                    if (ImGui.IsItemDeactivatedAfterEdit())
-                    {
-                        config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
-                        brain.Purse.Limit = config.MuseLimit;
-                        PluginInterface.SavePluginConfig(config);
-                    }
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip($"About ${brain.Purse.Spent:F2} used this month, over {brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
-                }
-                ImGui.SetNextItemWidth(width);
-                DrawKey("Groq Key", ref groqInput);
-                ImGui.SetNextItemWidth(width);
-                DrawKey("Gemini Key", ref geminiInput);
-            }
-            DrawSync(width);
+    private void DrawHome()
+    {
+        Ui.Card();
+        // Says why, if she isn't showing up.
+        Ui.Dot(status, present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint);
+        if (Ui.Button(Icon(wanted ? FontAwesomeIcon.SignOutAlt : FontAwesomeIcon.Magic), wanted ? "Dismiss" : "Spawn", Ui.Kind.Main))
+        {
+            wanted = !wanted;
+            failures = 0;
+            cooldown = 0;
         }
-        ImGui.End();
+        ImGui.SameLine();
+        if (Ui.Button(Icon(FontAwesomeIcon.SyncAlt), "Refresh", enabled: present)) later.Enqueue(Refresh);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Loads her look again");
+        Ui.EndCard();
+
+        if (!keys.Any || aiStatus.Length > 0)
+        {
+            Ui.Card(mark: Ui.Warn);
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
+            ImGui.TextUnformatted(keys.Any ? aiStatus : "She needs an AI key to really talk.");
+            ImGui.PopTextWrapPos();
+            if (Ui.Button(Icon(FontAwesomeIcon.Key), keys.Any ? "Open Keys" : "Add a Key")) mainPage = 'K';
+            Ui.EndCard();
+        }
+
+        Ui.Card("Memory");
+        if (Ui.Button(Icon(FontAwesomeIcon.Trash), "Wipe Memory", Ui.Kind.Danger)) ImGui.OpenPopup("Wipe her memory?");
+        DrawWipe();
+        Ui.EndCard();
+    }
+
+    private void DrawCharacter()
+    {
+        Ui.Card("Who She Is");
+        Ui.Row("Name");
+        ImGui.InputText("##name", ref nameInput, 21);
+        if (ImGui.IsItemDeactivatedAfterEdit() && nameInput != config.Name)
+        {
+            config.Name = nameInput;
+            PluginInterface.SavePluginConfig(config);
+            later.Enqueue(() => { if (present) Remove("Changing name..."); cooldown = 0.5f; });
+        }
+        if (present && ImGui.IsItemHovered()) ImGui.SetTooltip($"Listed as {spawnedName} in Glamourer and Penumbra");
+        Ui.Row("Voice");
+        DrawVoices();
+        Ui.Row("Job");
+        DrawJobs();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("What she's listed as in the party");
+        Ui.EndCard();
+
+        Ui.Card("How She Talks");
+        Ui.Row("Personality");
+        ImGui.SliderInt("##personality", ref config.Bratty, 0, 100, Persona.Name(config.Bratty));
+        if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Left is submissive, right is bratty");
+        Ui.Row("Maturity");
+        ImGui.SliderInt("##maturity", ref config.Open, 0, Manners.Most, Manners.Name(config.Open), ImGuiSliderFlags.AlwaysClamp);
+        if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
+        Ui.EndCard();
+    }
+
+    private void DrawKeys()
+    {
+        Ui.Card("Keys");
+        Ui.Row("Muse");
+        DrawKey("Muse Key", ref museInput);
+        Ui.Row("Groq");
+        DrawKey("Groq Key", ref groqInput);
+        Ui.Row("Gemini");
+        DrawKey("Gemini Key", ref geminiInput);
+        Ui.EndCard();
+        if (keys.Muse.Length == 0) return;
+
+        Ui.Card("Muse This Month");
+        ImGui.TextUnformatted($"${brain.Purse.Spent:F2} of ${brain.Purse.Limit:F0}");
+        Ui.Bar((float)(brain.Purse.Spent / Math.Max(1, brain.Purse.Limit)), $"{brain.Purse.Messages} messages.\nShe switches to the free ones when it's used up.");
+        Ui.Row("Limit");
+        ImGui.SliderFloat("##limit", ref config.MuseLimit, 1f, 30f, "$%.0f");
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
+            brain.Purse.Limit = config.MuseLimit;
+            PluginInterface.SavePluginConfig(config);
+        }
+        Ui.EndCard();
     }
 
     public void Dispose()
@@ -3652,6 +3740,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= ToggleWindow;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleWindow;
         Commands.RemoveHandler(Command);
+        if (shortCommand) Commands.RemoveHandler(Short);
+        (Ui.Icons, Ui.Heading) = (null, null);
+        heading.Dispose();
         try
         {
             void All()
