@@ -134,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.43.0";
+    private const string Version = "0.44.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -756,7 +756,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>You said something in the party. She answers when you say her name or have her targeted.</summary>
     private void PartyLine(string text)
     {
-        if (PartyTalk.ForHer(text, spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address)) is not { } hers) return;
+        if (PartyTalk.ForHer(HerName(text), spawnedName, actor.Address != 0 && (Targets.Target?.Address == actor.Address || Targets.SoftTarget?.Address == actor.Address)) is not { } hers) return;
         Hear(hers, false, true);
     }
 
@@ -861,6 +861,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         answerIn = inParty ? Channel.Party : config.Aloud ? Channel.Say : Channel.Tell;
         errand = null;
+        asking = message;
         if (config.LastWords != default && DateTime.UtcNow - config.LastWords > TimeSpan.FromMinutes(10)) silence = (DateTime.UtcNow - config.LastWords, DateTime.UtcNow);
         (config.LastWords, config.Unanswered) = (DateTime.UtcNow, 0);
         reaching.Again();
@@ -1318,6 +1319,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         if (steps.Count == 0) return;
         if (reactions.Held != null) reactions.Release();
+        steps = WithModdedDance(steps, string.Join(' ', rule.Does));
         todo.AddRange(steps);
         sinceStep = 99f;
     }
@@ -1599,6 +1601,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>Turns "person 1" back into a name, here on this PC.</summary>
+    /// <summary>A nickname of hers at the start or the end of a message counts as calling her.</summary>
+    private string HerName(string text)
+    {
+        foreach (var n in Sheet.Names(config.Self?.Her).Where(n => n.Length > 1).OrderByDescending(n => n.Length))
+        {
+            var called = System.Text.RegularExpressions.Regex.Replace(text, $@"^(\W*(?:(?:hey|hi|ok|okay) )?){System.Text.RegularExpressions.Regex.Escape(n)}(?=[\s,:!.-]|$)|(?<=[\s,]){System.Text.RegularExpressions.Regex.Escape(n)}(?=[.!?]*$)", m => m.Groups[1].Value + spawnedName.Split(' ')[0], System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (called != text) return called;
+        }
+        return text;
+    }
+
     private string WithNames(string text, bool firstOnly) => System.Text.RegularExpressions.Regex.Replace(text, @"\bperson (\d)\b", m =>
     {
         var i = m.Groups[1].Value[0] - '1';
@@ -1979,6 +1992,64 @@ public sealed unsafe class Plugin : IDalamudPlugin
         return dancedAs.Real ? emote : null;
     }
 
+    /// <summary>The dances she can pick from that are mods. Never adult ones: those are only for when you ask for them.</summary>
+    private List<(string Dance, string Mod, bool Hers)> ModdedDances()
+    {
+        var her = actor.ObjectIndex;
+        var own = mods.Own(her, Others());
+        var hers = mods.Listing(her).Where(m => m.On).Select(m => m.Folder).ToHashSet();
+        var all = mods.All().Values.GroupBy(n => n).ToDictionary(g => g.Key, g => g.Count());
+        var body = Race();
+        var (left, lewd) = (0, 0);
+        List<(string, string, bool)> Among(Func<Mods.Entry, bool> which)
+        {
+            var found = new List<(string, string, bool)>();
+            foreach (var m in mods.Listing(0).Where(which))
+            {
+                var isHers = hers.Contains(m.Folder);
+                // She can only turn one on if that doesn't change yours, and if there's no mistaking which one it is.
+                if (!isHers && (!own || all.GetValueOrDefault(m.Name) != 1) || !Mods.Dances(m.Name)) { if (Mods.Adult(m.Name)) lewd++; continue; }
+                if (mods.About(m.Folder) is not { } about ? !isHers && !m.On : Mods.AdultText(about)) { lewd++; continue; }
+                var moves = mods.Changed(m.Folder, m.Name).Where(c => c.StartsWith("Emote: ")).Select(c => c[7..].ToLowerInvariant()).Where(reactions.IsDance).ToList();
+                if (moves.Count == 0) continue;
+                if (mods.SetForAdults(her, m.Folder, m.Name)) { lewd++; continue; }
+                // Made for other bodies: she'd just do the plain dance, or look odd.
+                if (body != "?" && mods.Animations(m.Folder, null) is { Races.Count: > 0 } made && !made.Races.Contains(body) && !made.Races.Contains("c0101") && !made.Races.Contains("c0201")) { left++; continue; }
+                foreach (var d in moves) found.Add((d, m.Name, isHers));
+            }
+            return found;
+        }
+        // What's on for you or for her comes first. The others only if there's nothing else, before she does a plain one.
+        var dances = Among(m => m.On || hers.Contains(m.Folder));
+        if (dances.Count == 0) dances = Among(m => !m.On && !hers.Contains(m.Folder));
+        ChatLog($"   dance mods: {dances.Count} to choose from, {lewd} left out as adult, {left} made for another body{(own ? string.Empty : ", and she shares a collection, so she can't turn any on")}\n");
+        return dances;
+    }
+
+    /// <summary>Told to dance, but not which one: then it's a modded one. And an adult one only if you asked for that.</summary>
+    private List<Answer> WithModdedDance(List<Answer> steps, string message)
+    {
+        if (!present) return steps;
+        var about = System.Text.RegularExpressions.Regex.IsMatch(message, @"\bdanc|\bboogie|\bgroove", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            var free = step is { Wish: Wish.Emote, At.Length: 0 } && reactions.IsDance(step.Emote) && Mods.AnyDance(message, step.Emote);
+            var lewd = about && step.Wish is Wish.ModOn or Wish.ModPlay && about && Mods.Find(mods.All(), step.Emote) is [var one] && !Mods.Meant(message, one.Name)
+                       && (Mods.Adult(one.Name) || Mods.AdultText(mods.About(one.Folder) ?? string.Empty) || mods.SetForAdults(actor.ObjectIndex, one.Folder, one.Name));
+            if (!free && !lewd) continue;
+            var (dance, mod) = dancing.Pick(null, ModdedDances(), lastDance);
+            if (mod == null) { if (lewd) steps[i] = step with { Wish = Wish.Emote, Emote = "dance" }; continue; }
+            var on = mods.Listing(actor.ObjectIndex).Any(m => m.On && m.Name == mod);
+            steps[i] = on ? step with { Wish = Wish.Emote, Emote = dance } : step with { Wish = Wish.ModOn, Emote = mod };
+            lastDance = mod;
+            lately.Add($"you danced, with the dance from their mod \"{mod}\"");
+            ChatLog($"{DateTime.Now:HH:mm:ss}   told to dance: {dance} with \"{mod}\"{(lewd ? $", instead of \"{step.Emote}\", which is an adult one" : string.Empty)}\n");
+            break;
+        }
+        return steps;
+    }
+
     /// <summary>Comes over and dances. With one of your dance mods if there's one that works for her.</summary>
     // The middle of the group she went to dance with, and where you were then.
     private Vector3? danceWith, danceSpot;
@@ -1987,22 +2058,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void StartDancing(string? yours, float near, bool you, List<Vector3> dancers, Vector3 player)
     {
-        var her = actor.ObjectIndex;
-        var own = mods.Own(her, Others());
-        var hers = mods.Listing(her).Where(m => m.On).Select(m => m.Folder).ToHashSet();
-        // Only what's on for you or for her. A mod you've turned off is off for a reason.
-        var modded = new List<(string Dance, string Mod, bool Hers)>();
-        var body = Race();
-        foreach (var m in mods.Listing(0).Where(m => m.On || hers.Contains(m.Folder)))
-        {
-            var isHers = hers.Contains(m.Folder);
-            if (!isHers && !own || !Mods.Dances(m.Name)) continue;
-            var moves = mods.Changed(m.Folder, m.Name).Where(c => c.StartsWith("Emote: ")).Select(c => c[7..].ToLowerInvariant()).Where(reactions.IsDance).ToList();
-            if (moves.Count == 0) continue;
-            // Made for other bodies: she'd just do the plain dance, or look odd.
-            if (body != "?" && mods.Animations(m.Folder, null) is { Races.Count: > 0 } found && !found.Races.Contains(body) && !found.Races.Contains("c0101") && !found.Races.Contains("c0201")) continue;
-            foreach (var d in moves) modded.Add((d, m.Name, isHers));
-        }
+        var modded = ModdedDances();
         var (dance, mod) = dancing.Pick(yours, modded, lastDance);
         if (!reactions.Knows(dance)) dance = "dance";
         lastDance = mod ?? dance;
@@ -2113,6 +2169,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         next = [];
         if (all.Count == 0) return;
+        all = WithModdedDance(all, Roleplay.Spoken(asking));
         before = [.. all.Take(8)];
         var extra = addToWhatSheDoes;
         addToWhatSheDoes = false;
@@ -3358,6 +3415,34 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void DrawMind(Sheet self)
     {
         if (!ImGui.BeginTabBar("##mind")) return;
+        var whoOpen = ImGui.BeginTabItem("Profile###mindW");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Who you are, who she is, and what you are to each other");
+        if (whoOpen)
+        {
+            if (mindPart != 'W') (mindPart, mindLine) = ('W', -1);
+            var room = ImGui.GetContentRegionAvail().X;
+            void Ask(string title, string tip, ref string text, float rows)
+            {
+                ImGui.TextUnformatted(title);
+                text ??= string.Empty;
+                if (rows > 1) ImGui.InputTextMultiline($"##{title}", ref text, 1000, new Vector2(room, rows * ImGui.GetTextLineHeight() + 8f), ImGuiInputTextFlags.NoHorizontalScroll);
+                else { ImGui.SetNextItemWidth(room); ImGui.InputTextWithHint($"##{title}", "Names, with commas in between", ref text, 200); }
+                if (ImGui.IsItemDeactivatedAfterEdit()) PluginInterface.SavePluginConfig(config);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+                ImGui.Spacing();
+            }
+            if (ImGui.BeginChild("##profile", Vector2.Zero, false))
+            {
+                room = ImGui.GetContentRegionAvail().X;
+                Ask("Your Names", "Names, nicknames or code words that mean you, the player", ref self.You, 1);
+                Ask("Her Names", "Other names and nicknames for her", ref self.Her, 1);
+                Ask("About You", "Who you are", ref self.AboutYou, 5);
+                Ask("About Her", "Who she is: age, race, job, where she's from, her past", ref self.AboutHer, 7);
+                Ask("What You Are to Each Other", "Like: we're sisters, I'm the older one", ref self.Between, 5);
+            }
+            ImGui.EndChild();
+            ImGui.EndTabItem();
+        }
         foreach (var (letter, name, tip, _) in Sheet.Parts)
         {
             var lines = self.Lines(letter);
@@ -3457,7 +3542,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         coring = true;
         var wipes = memory.Wipes;
         var (she, you) = (spawnedName.Split(' ')[0], Objects.LocalPlayer?.Name.TextValue.Split(' ')[0] ?? "them");
-        brain.Core(keys, self.Question(she, you), [.. notes.Select(n => Sheet.Clear(n, she, you))]).ContinueWith(t => later.Enqueue(() =>
+        brain.Core(keys, self.Question(she, you), [.. notes.Select(n => Sheet.Clear(self.Known(n, you), she, you))]).ContinueWith(t => later.Enqueue(() =>
         {
             coring = false;
             if (memory.Wipes != wipes) return;

@@ -164,8 +164,29 @@ public static class Mods
     public static bool Dances(string name)
         => Regex.IsMatch(name, @"danc|choreo|night ?-?life|night ?-?club|twerk|shuffle|ballet|waltz|tango|salsa|samba|macarena|hip ?-?hop|k-?pop|j-?pop|tik ?-?tok|\brave|\bgroov|\bsway|\bjig\b|fortnite|\bmmd\b|go-?go\b|pole ?(work|routine)|\bbop\b|\btwist\b", RegexOptions.IgnoreCase)
            // Adult animations often sit on dance emotes and say so in their name. Those are never a dance she joins in with.
-           && !Regex.IsMatch(name, @"ivcs|nsfw|nflb|18\+|\bsex|\blewd|\berp\b", RegexOptions.IgnoreCase)
+           && !Adult(name)
            && !Regex.IsMatch(name, @"\b(sfx|sounds?|music only|vfx only|poses?)\b(?!.*danc)", RegexOptions.IgnoreCase);
+
+    /// <summary>Is it a mod for adults, going by its name, or the name of an option?</summary>
+    public static bool Adult(string name)
+        => Regex.IsMatch(name, @"ivcs|(?<!\bnon[- ]?|\bnot |\bno )nsfw|nflb|18 ?\+|\+ ?18|\bsex|\blewd|\berp\b|\berotic|\bhentai|\bporn|\bnud(e|ity)\b|\bnaked\b|strip ?(tease|club|per|dance)|\blap ?dance|\bhorny\b|\bslut|\bxxx\b|\bfuck|\bnot safe for work|\badults? ?only|\bfor adults\b|\bboob ?job|\bblow ?job|\bride me\b|\borgasm|\bmasturbat", RegexOptions.IgnoreCase);
+
+    /// <summary>And going by what its maker wrote about it. Plenty of harmless dances mention what body they were made with, so that alone says nothing.</summary>
+    public static bool AdultText(string about) => Adult(Regex.Replace(about, @"ivcs\d*", string.Empty, RegexOptions.IgnoreCase));
+
+    /// <summary>Did they ask for an adult dance, or for this mod by its name?</summary>
+    public static bool Meant(string message, string mod)
+        => Regex.IsMatch(message, @"\b(nsfw|not safe for work|lewd\w*|sexy|sexual\w*|dirty|naughty|erotic|adult|strip\w*|slutty|18\+|lap ?dance|nude|naked|horny)\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(message, @"\b(no|not|non|without|don'?t|nothing)\W+(?:\w+\W+){0,3}(nsfw|lewd|sexy|dirty|adult|sexual)\b", RegexOptions.IgnoreCase)
+           || Told(message).Any(w => w is not ("nsfw" or "ivcs" or "dance" or "dancing" or "dancer" or "pack" or "her" or "him" or "again" or "please" or "some" or "something" or "start") && Told(mod).Contains(w));
+
+    /// <summary>They only said to dance, so which one is up to her. Not if they named one, or want the plain one.</summary>
+    /// <param name="emote">The dance it would be.</param>
+    public static bool AnyDance(string message, string emote)
+    {
+        if (Regex.IsMatch(message, @"\b(default|normal|regular|plain|basic|vanilla|unmodded|un-modded|original|standard)\b|\b(without|no) (?:\w+ )?mods?\b", RegexOptions.IgnoreCase)) return false;
+        return !Regex.Split(emote.ToLowerInvariant().Replace("'", string.Empty), @"[^\w]+").Any(w => w.Length > 2 && w is not ("dance" or "the" or "step" or "lali" or "get") && Regex.IsMatch(message.Replace("'", string.Empty), $@"\b{Regex.Escape(w)}\b", RegexOptions.IgnoreCase))
+               && !Regex.IsMatch(message, @"\b(lali|step dance|get fantasy)\b", RegexOptions.IgnoreCase);
+    }
 
     /// <summary>With these mods on the emote somebody's doing, is it still a dance? Without any it's the game's own.</summary>
     public static bool StillDance(IReadOnlyCollection<string> on) => on.Count == 0 || on.Any(Dances);

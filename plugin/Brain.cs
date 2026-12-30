@@ -147,6 +147,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         For chairs, benches or any other furniture, use one of the "seat" ones. "sit down" on its own is on the ground unless they're in a chair.
         or "pose " and a number from 0 to 6 if {{player}} asks for a numbered pose ("sit in pose 2" if sitting),
         or "do " and one of these emotes, spelled exactly like this: {{emotes}}.
+        Told to dance, without which dance? Then it's "do dance", and one of the modded dances they have gets picked for you, never an adult one. Only name another dance, or a mod, if they did. An adult dance mod is only for when they plainly ask for that.
         Emotes like play dead, sleep and dances go on until they tell you to stop, get up or do something else. While you're keeping one up, stay in it: "do" is [] unless they ask for that. To end it, use "stand up". You can still talk, even while playing dead.
         Pick the emote that means what they want, even if they word it differently. "bow down before me" is "do bow", "beg" or "worship me" is "do grovel" (face to the floor), "kneel" stays down on your knees.
         For someone else, add who: "do slap at person 1", "wave at Name". You walk up to them for it, from the front unless they say otherwise: "do slap at person 1 from behind".
@@ -376,7 +377,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
         var rules = Rules(name, player, Persona.Character(bratty), Manners.For(Open), emotes);
-        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told(), Past(message, said));
+        var now = Now(scene, persona.Nudge(bratty, spoken, Order(message), room, message), notes, Self.Told(name, player), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },

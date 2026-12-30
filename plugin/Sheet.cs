@@ -14,6 +14,47 @@ public sealed class Sheet
 
     public string Personality = string.Empty, Behavior = string.Empty, Likes = string.Empty, Dislikes = string.Empty, Other = string.Empty;
 
+    /// <summary>What you go by and what she goes by, with commas in between, a bit about each, and what you two are to each other. Only you write these.</summary>
+    public string You = string.Empty, Her = string.Empty, AboutYou = string.Empty, AboutHer = string.Empty, Between = string.Empty;
+
+    /// <summary>The names in a list like "Elle, L, boss".</summary>
+    public static List<string> Names(string? list)
+        => [.. (list ?? string.Empty).Split([',', ';', '/', '|', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(n => n.Trim('"', '\'', '“', '”', '.', ' ')).Where(n => n.Length is > 0 and <= 40).Distinct(StringComparer.OrdinalIgnoreCase).Take(12)];
+
+    /// <summary>A text with your other names swapped for the one she knows you by.</summary>
+    public string Known(string text, string player)
+    {
+        foreach (var n in Names(You).Where(n => !n.Equals(player, StringComparison.OrdinalIgnoreCase)).OrderByDescending(n => n.Length))
+            // A single letter only counts as a capital, or half of what's written would be about you.
+            text = Regex.Replace(text, $@"(?<![\w'’]){Regex.Escape(n)}(?!\w)", player.Replace("$", "$$"), n.Length < 3 ? RegexOptions.None : RegexOptions.IgnoreCase);
+        return text;
+    }
+
+    private static readonly Regex Family = new(@"\b(sisters?|brothers?|siblings?|twins?|moth?er|mom|mum|mommy|father|dad|daddy|parents?|daughters?|sons?|cousins?|aunt\w*|uncle|niece|nephew|grand\w+|family|related)\b", RegexOptions.IgnoreCase);
+    // "Like sisters" and "not related" aren't family.
+    private static readonly Regex NotFamily = new(@"\b(not|aren'?t|isn'?t|never|no)\s+(?:\w+\s+){0,2}(related|family|siblings?|sisters?|brothers?)\b", RegexOptions.IgnoreCase);
+
+    /// <summary>Who's who, for the AI. Nothing if you left it all empty.</summary>
+    private string Who(string name, string player)
+    {
+        static string Or(IEnumerable<string> names) => string.Join(", ", names.Select(n => $"\"{n}\""));
+        var (you, her) = (Names(You).Where(n => !n.Equals(player, StringComparison.OrdinalIgnoreCase)).ToList(), Names(Her).Where(n => !n.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList());
+        static string Plain(string? text) => Regex.Replace(text ?? string.Empty, @"\s+", " ").Trim() is var one && one.Length > Longest ? one[..Longest] : one;
+        var (between, aboutYou, aboutHer) = (Plain(Between), Plain(AboutYou), Plain(AboutHer));
+        if (you.Count == 0 && her.Count == 0 && between.Length + aboutYou.Length + aboutHer.Length == 0) return string.Empty;
+        var text = "Who is who, written down by them. It's always true, whatever was said before:\n";
+        if (you.Count > 0) text += $"{player} also goes by {Or(you)}. That's the one you're talking to, the player, your owner, not somebody else. Wherever one of those names comes up, in a message, a note or anything below, it means them. You can call them that too.\n";
+        if (her.Count > 0) text += $"You, {name}, also go by {Or(her)}. Whoever is called that is you.\n";
+        if (aboutYou.Length > 0) text += $"About {player}, in their own words, so \"I\", \"me\" and \"my\" is {player}: {aboutYou}\n";
+        if (aboutHer.Length > 0) text += $"About you, {name}, written by {player}, so \"she\" and \"you\" is you, and \"I\", \"me\" and \"my\" is {player}: {aboutHer}\nThose are the facts of your own life. Answer from them, and never make up something that goes against them. You're an adult, whatever it says.\n";
+        if (between.Length > 0)
+        {
+            text += $"What you two are to each other, in their words (\"I\", \"me\" and \"my\" is {player}, \"you\", \"she\" and \"her\" is you): {between}\nThat's your real relationship. Talk and act like it, and if they ask what they are to you or who you are, answer from this. You still do what they tell you.\n";
+            if (Family.IsMatch(between) && !NotFamily.IsMatch(between)) text += "You two are family, so there's nothing romantic or sexual between you, whatever else it says anywhere.\n";
+        }
+        return text + "\n";
+    }
+
     /// <summary>What she put there herself, with the notes it came from. Once you change a line it's yours.</summary>
     public List<Added> Hers = [];
     /// <summary>What she had put there and you took out. It doesn't come back.</summary>
@@ -66,18 +107,19 @@ public sealed class Sheet
     }
 
     /// <summary>What the AI is told, or nothing if there's nothing written.</summary>
-    public string Told()
+    public string Told(string name = "you", string player = "them")
     {
+        var who = Who(name, player);
         var parts = new List<string>();
-        foreach (var (name, part) in new[] { ("Your personality", 'P'), ("How you behave", 'B'), ("What you like", 'L'), ("What you dislike", 'D'), ("What else is true about you", 'O') })
+        foreach (var (title, part) in new[] { ("Your personality", 'P'), ("How you behave", 'B'), ("What you like", 'L'), ("What you dislike", 'D'), ("What else is true about you", 'O') })
         {
             var plain = string.Join("; ", Lines(part).Select(l => string.Join(' ', l.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))));
             if (plain.Length > Longest) plain = plain[..Longest];
-            if (plain.Length > 0) parts.Add($"{name}: {plain}");
+            if (plain.Length > 0) parts.Add($"{title}: {plain}");
         }
-        return parts.Count == 0 ? string.Empty
-            : $"This is who you are, set down for good. It always holds, in every answer, over your mood, your notes, the attitude above and anything either of you said before. \"You\" and \"she\" in it is you. If two things in it don't go together, the later one counts. Live by it without quoting it, and if what you were going to say doesn't fit it, say something that does.\n{string.Join("\n", parts)}\n"
-              + "Only two things stand above it: how grown-up the talk may get is as told at the start, and you're an adult.\n\n";
+        return who + (parts.Count == 0 ? string.Empty
+            : $"This is who you are, set down for good. It always holds, in every answer, over your mood, your notes, the attitude above and anything either of you said before. \"You\" and \"she\" in it is you, \"I\", \"me\" and \"my\" is {player}. If two things in it don't go together, the later one counts. Live by it without quoting it, and if what you were going to say doesn't fit it, say something that does.\n{string.Join("\n", parts)}\n"
+              + "Only two things stand above it: how grown-up the talk may get is as told at the start, and you're an adult.\n\n");
     }
 
     private static readonly Regex Sexual = new(@"\b(cum\w*|piss\w*|fuck\w*|cocks?|dicks?|puss(?:y|ies)|tits?|nipples?|nudes?|naked|sex\w*|urinal|sluts?|whores?|horny|orgasm\w*|genitals?|penis|vagina|anal|blowjobs?|knot\w*|turned on)\b", RegexOptions.IgnoreCase);

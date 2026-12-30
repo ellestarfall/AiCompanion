@@ -96,7 +96,18 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         catch (Exception) { return false; }
     }
 
-    private Dictionary<string, string> authors = [];
+    private Dictionary<string, string> authors = [], abouts = [];
+
+    /// <summary>What a mod's maker wrote about it, with its tags. Null while that isn't known yet.</summary>
+    public string? About(string folder) => abouts.GetValueOrDefault(folder);
+
+    /// <summary>Is the way it's set for someone an adult one? Some dances have that as an option.</summary>
+    public bool SetForAdults(int who, string folder, string name)
+    {
+        try { return plugins.GetIpcSubscriber<Guid, string, string, bool, (int, (bool, int, Dictionary<string, List<string>>, bool)?)>("Penumbra.GetCurrentModSettings.V5").InvokeFunc(Collection(who), folder, name, false).Item2?.Item3 is { } set && set.Any(g => g.Value.Any(o => Mods.Adult(o) || Mods.Adult(g.Key) && !System.Text.RegularExpressions.Regex.IsMatch(o, @"^\W*(off|none|no|disabled?|sfw)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))); }
+        catch (Exception e) { log.Debug(e, "Penumbra didn't say how the mod is set."); return false; }
+    }
+
     private System.Threading.Tasks.Task? reading;
 
     /// <summary>All installed mods, with who made them and whether they're on for her.</summary>
@@ -133,9 +144,11 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         try { root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc(); }
         catch (Exception) { return; }
         var had = authors;
+        var hadAbout = abouts;
         reading = System.Threading.Tasks.Task.Run(() =>
         {
             var found = new Dictionary<string, string>(had);
+            var said = new Dictionary<string, string>(hadAbout);
             foreach (var folder in all.Keys.Where(k => !had.ContainsKey(k)))
             {
                 found[folder] = string.Empty;
@@ -143,9 +156,13 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
                 {
                     using var meta = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, folder, "meta.json")).TrimStart('\uFEFF'));
                     if (meta.RootElement.TryGetProperty("Author", out var by) && by.ValueKind == System.Text.Json.JsonValueKind.String) found[folder] = by.GetString()!.Trim();
+                    var about = meta.RootElement.TryGetProperty("Description", out var words) && words.ValueKind == System.Text.Json.JsonValueKind.String ? words.GetString()! : string.Empty;
+                    if (meta.RootElement.TryGetProperty("ModTags", out var tags) && tags.ValueKind == System.Text.Json.JsonValueKind.Array) about += " " + string.Join(", ", tags.EnumerateArray().Select(t => t.ToString()));
+                    said[folder] = about;
                 }
                 catch (Exception) { }
             }
+            abouts = said;
             authors = found;
         });
     }
