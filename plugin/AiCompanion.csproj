@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AiCompanion</AssemblyName>
     <RootNamespace>AiCompanion</RootNamespace>
-    <Version>0.67.1.0</Version>
+    <Version>0.68.0.0</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>true</GenerateDependencyFile>
     <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(AppData)\XIVLauncher\addon\Hooks\dev\</DalamudLibPath>
@@ -20,6 +20,7 @@
       <HintPath>$(DalamudLibPath)%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <EmbeddedResource Include="Fonts\*.ttf" LogicalName="AiCompanion.Fonts.%(Filename).ttf" />
     <None Update="AiCompanion.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

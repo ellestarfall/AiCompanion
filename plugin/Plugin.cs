@@ -72,6 +72,8 @@ public sealed class Config : IPluginConfiguration
     public bool SyncPaused;
     /// <summary>The list of friends is folded up, and the window is the tiny one.</summary>
     public bool FriendsHidden, SmallWindow;
+    /// <summary>Her windows are dark instead of light.</summary>
+    public bool DarkMode;
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
@@ -124,7 +126,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.67.1";
+    private const string Version = "0.68.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -208,7 +210,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private const string Short = "/aic";
     private readonly bool shortCommand;
-    private readonly Dalamud.Interface.ManagedFontAtlas.IFontHandle heading;
+    private readonly Dalamud.Interface.ManagedFontAtlas.IFontHandle heading, body;
     private bool windowOpen, wanted, present, overWindow;
     /// <summary>What she wants and does. Everything that has to do with where she is, whom she's turned to and what she's doing goes through this.</summary>
     private readonly Mind mind;
@@ -373,7 +375,20 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Commands.AddHandler(Command, new CommandInfo(Typed) { HelpMessage = "Open the AI Companion window. /aic does the same." });
         // Some other plugin may have it already. Then it stays theirs.
         shortCommand = !Commands.Commands.ContainsKey(Short) && Commands.AddHandler(Short, new CommandInfo(Typed) { ShowInHelp = false });
-        heading = PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(kit => kit.AddDalamudDefaultFont(Dalamud.Interface.UiBuilder.DefaultFontSizePx * 1.4f)));
+        // The letters come with the plugin. Whatever isn't in there, like Japanese, is filled in from Dalamud's own.
+        Dalamud.Interface.ManagedFontAtlas.IFontHandle Letters(string file, float times, bool all) => PluginInterface.UiBuilder.FontAtlas.NewDelegateFontHandle(e => e.OnPreBuild(kit =>
+        {
+            var size = Dalamud.Interface.UiBuilder.DefaultFontSizePx * times;
+            if (typeof(Plugin).Assembly.GetManifestResourceStream($"AiCompanion.Fonts.{file}.ttf") is not { } stream) { kit.AddDalamudDefaultFont(size); return; }
+            var font = kit.AddFontFromStream(stream, new Dalamud.Interface.ManagedFontAtlas.SafeFontConfig { SizePx = size, GlyphRanges = [0x20, 0x24F, 0x2010, 0x2044, 0x20AC, 0x20AC, 0x2122, 0x2122, 0x2190, 0x2193, 0x2212, 0x2212, 0] }, false, file);
+            if (all) kit.AddDalamudAssetFont(Dalamud.DalamudAsset.NotoSansCjkMedium, new Dalamud.Interface.ManagedFontAtlas.SafeFontConfig { SizePx = size, MergeFont = font, GlyphRanges = [0x370, 0x4FF, 0x2045, 0x20AB, 0x2200, 0x27BF, 0x3000, 0x30FF, 0x4E00, 0x9FAF, 0xFF00, 0xFFEF, 0] });
+            kit.Font = font;
+        }));
+        body = Letters("Body", 0.94f, true);
+        heading = Letters("Heading", 1.22f, false);
+        Ui.Dark = config.DarkMode;
+        Ui.SwitchDark = () => { Ui.Dark = config.DarkMode = !config.DarkMode; PluginInterface.SavePluginConfig(config); };
+        Ui.Body = () => body.Push();
         Ui.Icons = () => PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push();
         Ui.Heading = () => heading.Push();
         PluginInterface.UiBuilder.Draw += Draw;
@@ -3803,7 +3818,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawJobs()
     {
-        if (!ImGui.BeginCombo("##job", JobName(config.Job), ImGuiComboFlags.HeightLarge)) return;
+        if (!Ui.Combo("##job", JobName(config.Job), ImGuiComboFlags.HeightLarge)) return;
         foreach (var row in Data.GetExcelSheet<Lumina.Excel.Sheets.ClassJob>())
         {
             var job = (int)row.RowId;
@@ -3817,7 +3832,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawVoices()
     {
-        if (!ImGui.BeginCombo("##voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
+        if (!Ui.Combo("##voice", config.Voice == 0 ? "Automatic" : voices.Describe(config.Voice, config.VoiceGroup), ImGuiComboFlags.HeightLarge)) return;
         VoiceOption("Automatic", 0, string.Empty);
         // Hers first, then everyone else's.
         if (present && herVoices is { } hers) VoiceGroup(hers);
@@ -3875,7 +3890,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var self = config.Self ??= new();
         string Count(char part) => self.Lines(part).Count is > 0 and var n ? $"{n}" : string.Empty;
         string Tip(char part) => Sheet.Parts.First(s => s.Letter == part).Tip;
-        Ui.Window("Her Mind###AiCompanionMind2", new Vector2(620, 500), ref mindOpen, "Her Mind", spawnedName.Split(' ')[0],
+        Ui.Window("Her Mind###AiCompanionMind3", new Vector2(700, 540), ref mindOpen, "Her Mind", spawnedName.Split(' ')[0],
         [
             new('W', Icon(FontAwesomeIcon.IdCard), "Profile", Tip: "Who you are, who she is, and what you are to each other"), new('P', Icon(FontAwesomeIcon.Heart), "Personality", Count('P'), Tip('P')),
             new('B', Icon(FontAwesomeIcon.Walking), "Behavior", Count('B'), Tip('B')), new('L', Icon(FontAwesomeIcon.ThumbsUp), "Likes", Count('L'), Tip('L')),
@@ -4008,7 +4023,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>A line for a new key. The company is found by itself where the key tells, and asked for where it doesn't.</summary>
     private void DrawNewKey()
     {
-        ImGui.SetNextItemWidth(Ui.Width - ImGui.GetFrameHeight() - 12 * Ui.Scale);
+        ImGui.SetNextItemWidth(Ui.Width - 40 * Ui.Scale);
         if (keyFocus) { ImGui.SetKeyboardFocusHere(); keyFocus = false; }
         var had = keyInput.Length;
         // Done once it's pasted, or once you're out of the box. Not while it's still being typed.
@@ -4030,7 +4045,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         else
         {
             Ui.Row("Which company?");
-            if (ImGui.BeginCombo("##company", keyCompany == "own" ? "Another one" : Vendors.Of(keyCompany)?.Name ?? "Choose"))
+            if (Ui.Combo("##company", keyCompany == "own" ? "Another one" : Vendors.Of(keyCompany)?.Name ?? "Choose"))
             {
                 // The ones whose keys would have been recognised can't be it.
                 foreach (var v in Vendors.All.Where(v => v.Starts.Length == 0 || v.Id == "openai" && key.StartsWith("sk-")))
@@ -4100,7 +4115,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             later.Enqueue(UseSync);
         }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(syncs ? "On. Click to pause it, your friends stay on the list" : "Paused. You and your friends don't see each other's companions");
-        ImGui.SetNextItemWidth(Ui.Width - 62 * Ui.Scale);
+        ImGui.SetNextItemWidth(Ui.Width - ImGui.CalcTextSize("Add").X - 46 * Ui.Scale);
         var entered = ImGui.InputTextWithHint("##friend", "Friend's code", ref friendInput, 20, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.SameLine();
         entered |= Ui.Button(string.Empty, "Add");
@@ -4241,9 +4256,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private void DrawWindow()
     {
         var called = spawnedName.Length > 0 ? spawnedName.Split(' ')[0] : config.Name.Length > 0 ? config.Name.Split(' ')[0] : "AI Companion";
-        if (config.SmallWindow) { Ui.Small("AI Companion###AiCompanionSmall", 232, ref windowOpen, called, DrawSmall, () => Resize(false)); return; }
+        if (config.SmallWindow) { Ui.Small("AI Companion###AiCompanionSmall", 250, ref windowOpen, called, DrawSmall, () => Resize(false)); return; }
         var online = config.FriendCodes.Count(friends.Online);
-        Ui.Window("AI Companion###AiCompanionMain", new Vector2(600, 420), ref windowOpen, called, Version,
+        Ui.Window("AI Companion###AiCompanionMain2", new Vector2(680, 500), ref windowOpen, called, Version,
         [
             new('H', Icon(FontAwesomeIcon.Home), "Home"), new('C', Icon(FontAwesomeIcon.User), "Character"),
             new('K', Icon(FontAwesomeIcon.Key), "AI"), new('F', Icon(FontAwesomeIcon.UserFriends), "Friends", config.SyncPaused ? "off" : online > 0 ? $"{online}" : string.Empty, config.SyncPaused ? "Paused" : online > 0 ? $"{online} online" : string.Empty),
@@ -4300,9 +4315,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void DrawHome()
     {
-        Ui.Card();
         // Says why, if she isn't showing up.
-        Ui.Dot(status, present ? Ui.Good : wanted ? Ui.Warn : Ui.Faint);
+        Ui.Hero(status);
         DrawSpawn(0);
         Ui.EndCard();
 
@@ -4388,9 +4402,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var at = diaryAt is { } open && diaryPages.FindIndex(d => d.Date == open) is >= 0 and var found ? found : diaryPages.Count - 1;
         var page = diaryPages[at];
         var english = System.Globalization.CultureInfo.InvariantCulture;
+        Ui.Card();
         var turn = Ui.Flip(page.Date.ToString(page.Date.Year == DateTime.Now.Year ? "dddd, MMMM d" : "MMMM d, yyyy", english), page.Mood, at, diaryPages.Count);
         if (turn != 0) diaryAt = at + turn == diaryPages.Count - 1 ? null : diaryPages[at + turn].Date;
         Ui.Read(page.Text);
+        Ui.EndCard();
     }
 
     private void DrawKeys()
@@ -4403,7 +4419,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (!row.Usable) works = false;
             ImGui.BeginGroup();
             Ui.Dot(row.Name, works == false ? Ui.Warn : Ui.Good);
-            ImGui.SameLine(150 * Ui.Scale);
+            ImGui.SameLine(170 * Ui.Scale);
             ImGui.TextColored(Ui.Faint, row.Shown);
             ImGui.EndGroup();
             if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Counts towards the monthly limit" : "Free"));
@@ -4450,8 +4466,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleWindow;
         Commands.RemoveHandler(Command);
         if (shortCommand) Commands.RemoveHandler(Short);
-        (Ui.Icons, Ui.Heading) = (null, null);
+        (Ui.Icons, Ui.Heading, Ui.Body, Ui.SwitchDark) = (null, null, null, null);
         heading.Dispose();
+        body.Dispose();
         try
         {
             void All()
