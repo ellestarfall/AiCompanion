@@ -40,14 +40,34 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
     /// <summary>The options picked for a mod, or null for its defaults.</summary>
     public ModFiles.Found? Animations(string folder, Dictionary<string, List<string>>? chosen)
     {
+        if (chosen == null && read.TryGetValue(folder, out var had)) return had;
         try
         {
-            var root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc();
-            var home = new System.IO.DirectoryInfo(System.IO.Path.Combine(root, folder));
-            if (!home.Exists) return null;
-            return ModFiles.Animations(home.EnumerateFiles("*.json").Where(f => f.Name is "meta.json" or "default_mod.json" || f.Name.StartsWith("group_")).OrderBy(f => f.Name).Select(f => System.IO.File.ReadAllText(f.FullName)), chosen);
+            var found = Read(plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc(), folder, chosen);
+            if (chosen == null) read[folder] = found;
+            return found;
         }
         catch (Exception e) { log.Warning(e, "Couldn't read what the mod changes."); return null; }
+    }
+
+    // What mods animate with their usual options. Reading that takes a moment, so it's done once.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ModFiles.Found?> read = [];
+
+    /// <summary>Reads these on the side already, so the game doesn't hang when they're needed.</summary>
+    public void Prepare(IEnumerable<string> folders)
+    {
+        var todo = folders.Where(f => !read.ContainsKey(f)).ToList();
+        if (todo.Count == 0) return;
+        string root;
+        try { root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc(); }
+        catch (Exception) { return; }
+        System.Threading.Tasks.Task.Run(() => { foreach (var f in todo) try { read[f] = Read(root, f, null); } catch (Exception) { } });
+    }
+
+    private static ModFiles.Found? Read(string root, string folder, Dictionary<string, List<string>>? chosen)
+    {
+        var home = new System.IO.DirectoryInfo(System.IO.Path.Combine(root, folder));
+        return !home.Exists ? null : ModFiles.Animations(home.EnumerateFiles("*.json").Where(f => f.Name is "meta.json" or "default_mod.json" || f.Name.StartsWith("group_")).OrderBy(f => f.Name).Select(f => System.IO.File.ReadAllText(f.FullName)), chosen);
     }
 
     /// <summary>Which options are picked, without changing anything.</summary>

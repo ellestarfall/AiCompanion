@@ -268,6 +268,9 @@ internal sealed unsafe class Reactions(IDataManager data)
 
     public bool Knows(string emote) => ByName.ContainsKey(emote);
 
+    /// <summary>Does it go on until she's told to stop?</summary>
+    public bool Lasts(string emote) => ByName.TryGetValue(emote, out _) && LastingOf(emote) != null;
+
     /// <summary>Does an emote by name. Ones that go on forever, like dances, run for a while.</summary>
     /// <returns>Roughly how long it takes.</returns>
     public float Perform(string emote)
