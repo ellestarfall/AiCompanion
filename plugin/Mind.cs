@@ -114,6 +114,7 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
     }
     private enum Stage { Start, Going, Turning, Doing, Done }
     private Moment? moment, after;
+    private float afterFor;
 
     private readonly Random random = seed == 0 ? new Random() : new Random(seed);
     private readonly List<(Answer Step, Focus.Layer By)> todo = [];
@@ -142,7 +143,9 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
     /// <summary>Who has her right now, if anyone.</summary>
     public Focus.Layer? Running => moment?.By ?? (todo.Count > 0 ? todo[0].By : null);
     /// <summary>Nothing going on besides the picture itself.</summary>
-    public bool Free => body.Ready && moment == null && todo.Count == 0 && !Held;
+    public bool Free => body.Ready && moment == null && todo.Count == 0 && under == null && !Held && (There || Wants.Place.Kind == At.ByYou && placed != Placed.No);
+    /// <summary>How things should be, without what she's only up to for the moment. That's what's worth keeping.</summary>
+    public Life Keeps => idea != null ? new Life { Eyes = Wants.Eyes } : Wants;
     public bool ToldToStay => Wants.Place.Told;
     /// <summary>She isn't walking along with you at the moment.</summary>
     public bool Stays => Wants.Place.Kind is At.Spot or At.By or At.Seat;
@@ -232,11 +235,13 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
     /// <returns>Whether she does.</returns>
     public bool React(ulong who, string[] with, Focus.Layer by, string why, bool hug = false)
     {
-        if (!Can(by) && !(body.Ready && !Held && !body.Planted && moment is { } now && now.By == by)) return false;
+        // In the middle of something you told her: a friend gets their answer right after.
+        var later = by < Focus.Layer.You && body.Ready && !Held && !body.Planted && (Running == Focus.Layer.Order || under != null && underBy == Focus.Layer.Order);
+        if (!later && !Can(by) && !(body.Ready && !Held && !body.Planted && moment is { } now && now.By == by)) return false;
         if (Find(who) is not { } them || with.Length == 0 || Flat(them.At, legs.Position) > 12f) return false;
         var m = new Moment { By = by, Why = why, Who = who, Emotes = [.. with.OrderBy(_ => random.Next())], Wait = 0.25f + random.NextSingle() * 0.35f, Gap = hug && Flat(them.At, legs.Position) > 0.9f ? 0.75f : 0, Close = 0.35f };
         // Already answering someone just as important: that gets to end first.
-        if (moment is { Now: Stage.Doing } running && running.By == by) { after = m; return true; }
+        if (later || moment is { Now: Stage.Doing } running && running.By == by) { (after, afterFor) = (m, 12f); return true; }
         Begin(m);
         return true;
     }
@@ -347,6 +352,7 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
             case DanceFloor.Step.Join:
                 var steps = Joins?.Invoke(yours ?? moving.GroupBy(d => d.Dance!).MaxBy(g => g.Count())?.Key) ?? [];
                 Log($"dances because {(yours != null ? "you are" : $"{moving.Count} of {company.Count} friends are")}");
+                if (idea != null) Set(new Life { Eyes = Wants.Eyes }, "they're dancing, that's more fun");
                 // Told to be somewhere? Then she dances there.
                 if (!Wants.Place.Told && Wants.Place.Kind != At.By) ToFloor(false, "joins the dancers");
                 floorAge = 0;
@@ -441,7 +447,8 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
         Leaving(dt);
         WatchFloor(dt);
         if (moment != null) Live(dt);
-        if (moment == null && after is { } next) { after = null; Begin(next); }
+        if (after != null && (afterFor -= dt) <= 0) after = null;
+        if (moment == null && todo.Count == 0 && under == null && after is { } next) { after = null; Begin(next); }
         if (moment == null) Next(dt);
         if (moment == null) Settle(dt);
         if (idea is { } own && moment == null && todo.Count == 0)
@@ -496,7 +503,7 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
         // Up from a dance for it. Sitting, she does it sitting.
         if (body.Keeps != null && (!m.Only || m.Gap > 0)) { body.Stop(); m.Wait += 0.35f; }
         if (m.Gap > 0) placed = Placed.No;
-        else legs.Halt();
+        else { legs.Halt(); if (placed is Placed.Going or Placed.Nudged) (placed, tries) = (Placed.No, 0); }
     }
 
     private bool failing;
@@ -568,6 +575,7 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
 
     private float stepIn, stepAge;
     private Answer? under;
+    private Focus.Layer underBy;
 
     /// <summary>The next thing she was told. It changes the picture, and the one after it waits until that's how things are.</summary>
     private void Next(float dt)
@@ -594,7 +602,9 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
         Applying = by;
         var problem = Apply(step, by);
         if (problem.Length > 0) { Ended(step, false, problem); return; }
-        if (moment == null) under = step;
+        if (moment == null) (under, underBy) = (step, by);
+        // What it started ends by itself.
+        else if (moment.Step == null) Ended(step, true, string.Empty);
 
         bool Done() => stepAge > 0.25f && (placed is Placed.There or Placed.Failed || Wants.Place.Kind is At.With or At.Wander or At.ByYou && legs.Settled && stepAge > 0.6f)
                        && (Wants.Doing == null || body.Keeps != null || starts > 2) && !body.Acting;

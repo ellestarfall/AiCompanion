@@ -118,7 +118,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.60.1";
+    private const string Version = "0.60.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -806,7 +806,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var taken = DateTime.UtcNow;
         var all = new Snapshot
         {
-            When = taken, Doing = doing, Wants = mind.Wants, Earlier = mind.Earlier, Lately = [.. lately.All], Deeds = [.. deeds.All],
+            When = taken, Doing = doing, Wants = mind.Keeps, Earlier = mind.Earlier, Lately = [.. lately.All], Deeds = [.. deeds.All],
             LastDance = lastDance, DidDance = didDance.Name, NoDancing = mind.Floor.Refused, AskedToStay = askedToStay, Joined = mind.Floor.Joined, Scenes = [.. scenes.Where(s => s.Value.On).Select(s => s.Key.ToString())],
         };
         if (atOnce) { Snapshot.Save(NowPath, all.Text(), taken); return; }
@@ -1816,7 +1816,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         deeds.Start(Worded(step));
         carried++;
-        if (step.Wish is Wish.GetUp or Wish.Follow or Wish.Go or Wish.Wander or Wish.Floor or Wish.Place && step.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget)) UndoMod(s => s.Prop);
+        // Only moving about while she dances on keeps what belongs to the dance.
+        if ((step.Wish is Wish.GetUp or Wish.Follow or Wish.Wander || step.Wish is Wish.Go or Wish.Place && step.Worn is not (Places.Look or Places.Name or Places.NameHers or Places.Forget) && !(mind.Dancing && mind.Partying))) UndoMod(s => s.Prop);
         if (step.Wish is Wish.Go or Wish.Sit or Wish.GetUp or Wish.Follow or Wish.Jump or Wish.Spin or Wish.Seat or Wish.Wander or Wish.NextPose or Wish.Place or Wish.Floor || step is { Wish: Wish.Emote, At.Length: 0 } && reactions.Lasts(step.Emote)) posedBy = string.Empty;
         // Kneeling lasts until she's asked for something else to do with her legs.
         if (step.Kneel) idles.Hold = (true, KneelPose);
