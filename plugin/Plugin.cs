@@ -2282,14 +2282,19 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         ChatLog($"   her attitude from now on: {(config.Attitude.Length > 0 ? config.Attitude : "back to normal")}\n");
                     }
                 }
-                // Where it goes is up to her as well. Only if she doesn't say, it's what the words themselves say.
+                // Only let the AI redirect a private Tell into Say/Party when the message actually asks for it.
                 if (thought.Say != null && !onlyFelt && thought.Where.Length > 0)
                 {
                     if (thought.Where == "whisper") { task = null; place = Channel.Tell; }
                     else if ((thought.Where == "party" ? Channel.Party : Channel.Say) is var there && (there != place || task != null) && (there == Channel.Say || config.InParty))
                     {
-                        task = new Errand(task?.Line, false, Loud: there == Channel.Say);
-                        answer = answer with { Line = Errand.Bare(answer.Line) };
+                        var askedLoud = task is { Loud: true } || Errand.Mentions(message) || Errand.In(message) is { Loud: true };
+                        var askedParty = task is { Loud: false } || Errand.In(message) is { Loud: false };
+                        if (place != Channel.Tell || (there == Channel.Say ? askedLoud : askedParty))
+                        {
+                            task = new Errand(task?.Line, false, Loud: there == Channel.Say);
+                            answer = answer with { Line = Errand.Bare(answer.Line) };
+                        }
                     }
                 }
                 // She got that it was meant for say chat, only the plugin didn't. Never in a whisper while claiming it was out loud.
