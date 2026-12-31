@@ -143,7 +143,7 @@ public sealed class Persona(int seed = 0)
     private static string Length(int room, string chat)
     {
         var most = Math.Abs(room);
-        var scene = $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel.";
+        var scene = $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel. You're writing to them, also between the asterisks: there too they're \"you\" and you're \"i\", so \"*waits where you left me*\", and never their name, \"she\" or \"her\" for either of you.";
         var plain = $"{chat}, no asterisks and no describing what you do, even if earlier messages had that.";
         return room > 0 ? $"This is roleplay, so \"roleplay\" is true and it's longer than usual: {scene}"
             : room == 0 ? $"This is normal chat, so \"roleplay\" is false. Length: {plain}"
@@ -252,6 +252,45 @@ public sealed class Persona(int seed = 0)
         var she = new Regex(@"^(?<first>(?:\w+,? ){0,2}?)(?:she|he|they)(?<is>'s|'re| is| are| looks?| has| have)\b", RegexOptions.IgnoreCase);
         if (she.Match(line) is { Success: true } m) return $"{m.Groups["first"].Value}{name}{m.Groups["is"].Value.ToLowerInvariant() switch { "'re" => "'s", " are" => " is", " look" => " looks", " have" => " has", var same => same }}{line[m.Length..]}";
         return $"{name}: {line}";
+    }
+
+    /// <summary>
+    /// Between asterisks she sometimes writes like a storyteller: "*waits where anna left her*". It's you she's writing to, so you're "you" in there and
+    /// she's "me". Only if your name is in it that way, as "her" can be about somebody else.
+    /// </summary>
+    public static string ToYou(string line, string player)
+    {
+        if (player.Length == 0 || !line.Contains('*')) return line;
+        const RegexOptions any = RegexOptions.IgnoreCase;
+        var name = Regex.Escape(player);
+        var acts = new Regex(@"\*[^*]+\*");
+        if (!acts.Matches(line).Any(m => Regex.IsMatch(m.Value, $@"\b{name}\b", any))) return line;
+        // "she looks" is "i look", and "anna pats" is "you pat".
+        static string Mine(string verb) => verb.ToLowerInvariant() switch
+        {
+            "is" => "are", "was" => "were", "has" => "have", "does" => "do", "goes" => "go", "always" => "always",
+            var v when v.EndsWith("ss", StringComparison.Ordinal) || v is "perhaps" or "sometimes" => v,
+            var v when Regex.IsMatch(v, "(ch|sh|ss|x|zz)es$") => v[..^2],
+            var v when v.EndsWith("ies", StringComparison.Ordinal) && v.Length > 4 => v[..^3] + "y",
+            var v => v[..^1],
+        };
+        return acts.Replace(line, act =>
+        {
+            var t = act.Value;
+            t = Regex.Replace(t, $@"\b{name}(?:'s|s') (?<next>\w+ing|here|there|not|so|a|the|right|still)\b", "you're ${next}", any);
+            t = Regex.Replace(t, $@"\b{name}(?:'s|s')", "your", any);
+            t = Regex.Replace(t, $@"\b{name} (?<verb>is|was|has|does|goes|\w{{3,}}s)\b", m => "you " + Mine(m.Groups["verb"].Value), any);
+            t = Regex.Replace(t, $@"\b{name}\b", "you", any);
+            // Something is done to her, or it's next to you.
+            t = Regex.Replace(t, @"\b(?<at>of|for|to|at|with|beside|from|near|behind|against|towards?|by|under|on) her(?=[\s,.!?~]*(\*|,|\.|$|and\b|while\b|as\b|until\b))", "${at} you", any);
+            t = Regex.Replace(t, @"\bherself\b", "myself", any);
+            t = Regex.Replace(t, @"\bher(?=[\s,.!?~]*(\*|,|\.|$)| (and|while|as|until|in|on|at|to|for|with|there|here|like|down|up|by|from|so|right|still|behind|beside|under|alone|over|when|where|again)\b)", "me", any);
+            t = Regex.Replace(t, @"\bher\b", "my", any);
+            t = Regex.Replace(t, @"\bshe(?:'s| is)\b", "i'm", any);
+            t = Regex.Replace(t, @"\bshe was\b", "i was", any);
+            t = Regex.Replace(t, @"\bshe (?<verb>has|does|goes|\w{3,}s)\b", m => "i " + Mine(m.Groups["verb"].Value), any);
+            return Regex.Replace(t, @"\bshe\b", "i", any);
+        });
     }
 
     /// <summary>Takes "for u" off the end. Of course it's for you.</summary>

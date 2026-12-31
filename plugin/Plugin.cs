@@ -128,7 +128,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.71.0";
+    private const string Version = "0.71.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -394,7 +394,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         heading = Letters("Heading", 1.22f, false);
         Ui.Dark = config.DarkMode;
         Ui.SwitchDark = () => { Ui.Dark = config.DarkMode = !config.DarkMode; PluginInterface.SavePluginConfig(config); };
-        Ui.Blur = (draw, from, to, round) => Dalamud.Interface.Utility.ImGuiHelpers.AddBlurBehind(draw, from, to, 3f, round);
         Ui.Body = () => body.Push();
         Ui.Icons = () => PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push();
         Ui.Heading = () => heading.Push();
