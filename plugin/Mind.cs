@@ -307,6 +307,8 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
     }
 
     /// <summary>A pose or a mod that's done sitting down, or standing.</summary>
+    /// <summary>She sits, or is about to.</summary>
+    public bool Sits => Wants.Low || Wants.Place.Kind == At.Seat;
     public void Posture(bool low) => Set(Wants with { Low = low, Doing = null, Place = !low && Wants.Place.Kind == At.Seat ? new Place() : Wants.Place }, low ? "sits for a pose" : "stands for a pose");
 
     /// <summary>From before a reload, or after a loading screen in the same place.</summary>

@@ -8,7 +8,7 @@ namespace AiCompanion;
 public enum Wish { None, Go, Jump, Spin, Emote, NextPose, Wander, Seat, Sit, GetUp, Follow, Wait, LookAtMe, LookAway, SameWay, Wave, Hug, Laugh, Bow, Cheer, Nod, Blush, Comfort, Undress, Dress, Outfit, ModOn, ModOff, ModPlay, Pace, Nudge, Turn, Target, Again, Keep, Party, Place, Back, Floor }
 
 /// <summary>What she says, and what she does about it.</summary>
-public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1);
+public readonly record struct Answer(string Line, Wish Wish = Wish.None, Spot Where = Spot.Beside, bool Sit = false, string Emote = "", bool Kneel = false, int? Pose = null, string At = "", bool Missing = false, bool Near = false, bool Other = false, bool Ground = false, bool Jog = false, float For = 0, string Worn = "", bool Up = false, int Times = 1, bool Still = false);
 
 /// <summary>
 /// Simple stand-in replies until the AI chat arrives. Has no game code in it.
@@ -242,6 +242,8 @@ public sealed class Talk(int seed = 0)
     private List<Answer>? Steps(string message, Func<string, bool> exists, IReadOnlyList<string> nearby, string? target, out string unclear)
     {
         unclear = string.Empty;
+        // "Turn on the dog crawl and dog sit mods" is two mods, and not a mod and sitting down.
+        message = Mods.Each(message);
         var parts = Regex.Split(message, @"\s*[;,.!]+\s*(?:and |then )*|\s+(?:and then|and|then)\s+", RegexOptions.IgnoreCase).Where(p => p.Trim().Length > 0).ToArray();
         if (parts.Length < 2) return null;
         if (parts.Length > 8) { unclear = "that many things"; return null; }

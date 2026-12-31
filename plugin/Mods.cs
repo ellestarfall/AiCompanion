@@ -69,6 +69,8 @@ public static class Mods
     /// <param name="exists">Whether a name fits an installed mod.</param>
     public static List<Answer> Settle(string message, List<Answer> steps, Func<string, bool> exists)
     {
+        // Several at once are all named already.
+        if (steps.Count(s => Is(s.Wish)) > 1) return steps;
         var typed = Regex.Split(message, @"\s+(?:and then|and|then)\s+|[.;]+", RegexOptions.IgnoreCase).Prepend(message).Select(p => In(p, string.Empty)).FirstOrDefault(a => a is { } x && exists(x.Emote));
         if (typed is not { } mod) return steps;
         var at = steps.FindIndex(s => Is(s.Wish));
@@ -77,6 +79,11 @@ public static class Mods
         steps[at] = mod with { Wish = said ? mod.Wish : steps[at].Wish };
         return steps;
     }
+
+    /// <summary>"Turn on the A and B mods" becomes "turn on the A mod and turn on the B mod".</summary>
+    public static string Each(string message) => Regex.Replace(message, @"\b(?<do>(?:turn|switch) (?:on|off)|enable|disable|activate|deactivate) (?:(?:both|all) )?(?:of )?(?:the |my |your )?(?<names>[^.;]*?(?:,| and | & )[^.;,]*?) mods\b",
+        m => m.Groups["names"].Value is var names && Regex.IsMatch(names, @"\bmods?\b|\b(turn|switch|then)\b", RegexOptions.IgnoreCase) ? m.Value
+            : string.Join(" and ", Regex.Split(names, @"\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+", RegexOptions.IgnoreCase).Where(n => n.Length > 0).Select(n => $"{m.Groups["do"].Value} the {Regex.Replace(n, "^the ", string.Empty)} mod")), RegexOptions.IgnoreCase);
 
     /// <summary>An installed mod, as she gets to see it.</summary>
     /// <param name="Folder">Which folder it's in, to look up more about it.</param>

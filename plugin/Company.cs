@@ -158,6 +158,32 @@ public static class Steps
         => emote.ToLowerInvariant().Split(' ', '-').Any(w => w.Length > 2 && w is not ("the" or "for" or "and") && System.Text.RegularExpressions.Regex.IsMatch(message, $@"\b{System.Text.RegularExpressions.Regex.Escape(w.Length > 4 ? w[..^1] : w)}", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
 
     /// <summary>Turning on a mod already plays what's in it. Another emote right after that, which nobody asked for, would only replace it.</summary>
+    /// <summary>
+    /// "Turn on the dog sit mod, sit down, pose 1": the pose is for sitting, also if she isn't down yet when its turn comes. And the mod's only turned on,
+    /// as what to do with it is said right there. If it isn't said whether to sit or stand, the mod that has that very pose decides.
+    /// </summary>
+    /// <param name="poses">The poses a mod changes.</param>
+    public static List<Answer> Posed(List<Answer> steps, Func<string, IReadOnlyCollection<(bool Seated, int Number)>> poses)
+    {
+        var all = steps.ToList();
+        for (var i = 0; i < all.Count; i++)
+        {
+            if (all[i] is not { Wish: Wish.NextPose, Pose: >= 0 and var number } step) continue;
+            var last = all.FindLastIndex(i, s => s.Wish is Wish.Sit or Wish.Seat or Wish.GetUp or Wish.Follow or Wish.Wander || s.Wish is Wish.Go or Wish.Place && s.Sit || s is { Wish: Wish.Place, Worn: Places.Sit });
+            var mods = all.Select((s, at) => (s, at)).Where(x => x.at < i && x.s.Wish == Wish.ModOn).Select(x => (x.at, x.s.Emote, Has: poses(x.s.Emote))).Where(x => x.Has.Count > 0).ToList();
+            if (!step.Sit && !step.Up)
+            {
+                if (last >= 0) step = all[last].Wish is Wish.Sit or Wish.Seat or Wish.Go or Wish.Place ? step with { Sit = true } : step with { Up = true };
+                else if (mods.LastOrDefault(m => m.Has.Any(p => p.Number == number)) is { Has.Count: > 0 } its) step = its.Has.Any(p => p == (true, number)) && !its.Has.Contains((false, number)) ? step with { Sit = true } : step with { Up = true };
+            }
+            // Whose pose it is, so she lets go of it when that mod goes off.
+            if (mods.LastOrDefault(m => m.Has.Contains((step.Sit, number))) is { Has.Count: > 0 } whose && (step.Sit || step.Up)) step = step with { Emote = whose.Emote };
+            foreach (var (at, _, _) in mods) all[at] = all[at] with { Still = true };
+            all[i] = step;
+        }
+        return all;
+    }
+
     public static List<Answer> AfterMod(List<Answer> steps, string message)
     {
         var at = steps.FindIndex(s => s.Wish is Wish.ModOn or Wish.ModPlay);

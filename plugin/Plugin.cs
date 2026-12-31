@@ -126,7 +126,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.69.2";
+    private const string Version = "0.70.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -1145,15 +1145,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
             PluginInterface.SavePluginConfig(config);
             return $"Got it, when you say \"{answer.Phrase}\" I'll say \"{answer.Line}\".";
         }
-        if (Tricks.Teach(message, wording => Understand(wording, out var unclear) == null ? unclear : null) is { } lesson)
+        if (Tricks.Teach(message, wording => Understand(Tricks.WithPose(Tricks.Onto(wording, null), shownPose), out var unclear) == null ? unclear : null) is { } lesson)
         {
             // Not an action, so it's about how she should be. That's for her to understand and remember.
             if (lesson.Does.Length == 0 && keys.Any && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(mod|mods|emote|animation)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
             if (lesson.Does.Length == 0) return $"I don't know how to do \"{lesson.Unclear}\". Say it like you'd normally tell me, with the exact mod name.";
+            // "...go in front of me first" comes on top of what it meant already.
+            var does = Tricks.WithPose(lesson.Does, shownPose);
+            var whole = Tricks.Onto(does, config.Tricks.Find(t => t.Phrase == lesson.Phrase)?.Does);
+            if (Understand(whole) == null) whole = Tricks.Onto(does, null);
             config.Tricks.RemoveAll(t => t.Phrase == lesson.Phrase);
-            config.Tricks.Add(new Trick { Phrase = lesson.Phrase, Does = lesson.Does });
+            config.Tricks.Add(new Trick { Phrase = lesson.Phrase, Does = whole });
+            // Your own words go before what she once made of them.
+            config.Learned?.RemoveAll(l => Tricks.Understood(l.Text)?.Phrase == lesson.Phrase);
             PluginInterface.SavePluginConfig(config);
-            return $"Got it, \"{lesson.Phrase}\" means {lesson.Does}.";
+            return $"Got it, \"{lesson.Phrase}\" means {whole}.";
         }
         if (Tricks.Forget(message, config.Tricks) is { } gone)
         {
@@ -1172,7 +1178,25 @@ public sealed unsafe class Plugin : IDalamudPlugin
     }
 
     /// <summary>What you taught her to do when you say this, or null.</summary>
-    private List<Answer>? Taught(string message) => Tricks.Heard(message, config.Tricks) is { } trick ? Understand(trick.Does) : null;
+    private List<Answer>? Taught(string message)
+    {
+        if (Tricks.Heard(message, config.Tricks) is not { } trick) return null;
+        var steps = Understand(trick.Does);
+        // You corrected her since, and she got more out of that than she knew before.
+        if (config.Learned?.OrderByDescending(l => l.When).Select(l => Tricks.Understood(l.Text)).FirstOrDefault(t => t?.Phrase == trick.Phrase) is { } better && better.Does != trick.Does && Understand(better.Does) is { } more && more.Count > (steps?.Count ?? 0))
+        {
+            ChatLog($"   \"{trick.Phrase}\" is \"{better.Does}\" since you corrected her, and not \"{trick.Does}\"\n");
+            (trick.Does, steps) = (better.Does, more);
+            PluginInterface.SavePluginConfig(config);
+        }
+        return steps == null ? null : Posed(steps);
+    }
+
+    /// <summary>The pose you last told her to take, for "the right pose".</summary>
+    private (bool Seated, int Number)? shownPose;
+
+    private List<Answer> Posed(List<Answer> steps) => steps.Any(s => s is { Wish: Wish.NextPose, Pose: >= 0 }) ? Steps.Posed(steps, name => Mods.Find(mods.All(), name) is [var only] && mods.Animations(only.Folder, null) is { } found
+        ? [.. found.Keys.Select(Idles.PoseNamed).OfType<(bool Seated, bool Chair, int Number)>().Where(p => !p.Chair).Select(p => (p.Seated, p.Number)).Distinct()] : []) : steps;
 
     private Answer Several(List<Answer> steps, string line)
     {
@@ -2151,7 +2175,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     // The AI left part of it out, and it's plain what was meant.
                     if (!onlyTalk && !onlyFelt && !returns && (!decided || thought.Asked > steps.Count) && steps.All(s => s.Wish != Wish.Place) && reactions.Held == null && System.Text.RegularExpressions.Regex.IsMatch(order, @"\b(and|then)\b|,", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !order.Contains('?')
                         && talk.Everything(order, reactions.Knows, people, TargetedPlayer(), out _) is { Count: > 1 } whole && whole.Count > steps.Count) steps = whole;
-                    steps = Talk.Sensible(steps);
+                    steps = Posed(Talk.Sensible(steps));
                     // She may do it without a word, that's an answer too.
                     answered++;
                     // Says she's coming, but there's nothing in it for her to do.
@@ -2881,9 +2905,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 else if (answer.Pose is { } number)
                 {
                     // A standing pose means standing, and a sitting one sitting.
-                    if (answer.Up) { mind.Posture(false); idles.Hold = (false, number); break; }
-                    if (answer.Sit && !follower.Seated) mind.Posture(true);
-                    idles.Hold = (answer.Sit || follower.Seated, number);
+                    if (answer.Up) { mind.Posture(false); idles.Hold = (false, number); }
+                    else
+                    {
+                        // On her way down she isn't sitting yet, but it's still about that.
+                        var sits = answer.Sit || follower.Seated || mind.Sits;
+                        if (answer.Sit && !follower.Seated && !mind.Sits) mind.Posture(true);
+                        else if (answer.Sit) mind.StopDoing("a pose instead");
+                        idles.Hold = (sits, number);
+                    }
+                    if (mind.Applying == Focus.Layer.Order) shownPose = idles.Hold;
+                    if (answer.Emote.Length > 0) posedBy = heldBy = answer.Emote;
+                    ChatLog($"   holds pose {number}{(idles.Hold is { Seated: true } ? " sitting" : " standing")}{(answer.Emote.Length > 0 ? $", of {answer.Emote}" : string.Empty)}\n");
                 }
                 else idles.Next(follower.Seated);
                 break;
@@ -3012,11 +3045,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 playsFor = mind.Applying == Focus.Layer.Order;
                 WearMod(folder, name);
                 // Asked again so soon? Then it didn't work the first time, so everything's loaded afresh.
-                var twice = modPlayed.TryGetValue(folder, out var when) && (DateTime.UtcNow - when).TotalSeconds is > 2 and < 90;
+                var twice = modPlayed.TryGetValue(folder, out var when) && (DateTime.UtcNow - when).TotalSeconds is > 2 and < 90 && !answer.Still;
                 var ready = result == ModSwitch.Result.Already && !modsLoaded.Add(folder) && !twice && !cleared;
                 if (twice) modPlayed.Remove(folder); else modPlayed[folder] = DateTime.UtcNow;
                 modsLoaded.Add(folder);
-                if (ready && !respawn) { playSoon = true; soon.Add((0.1f, () => { playSoon = false; PlayMod(folder, name); })); }
+                if (answer.Still) { if (!ready) { whenBack = null; Redraw(); } ChatLog($"   \"{name}\" is only on, the pose comes after\n"); }
+                else if (ready && !respawn) { playSoon = true; soon.Add((0.1f, () => { playSoon = false; PlayMod(folder, name); })); }
                 else
                 {
                     whenBack = () => PlayMod(folder, name);
@@ -3072,7 +3106,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 return $"emote {emote}";
             }
             foreach (var (key, id) in ids)
-                if (id != 0 && Idles.PoseWith(id) is { Chair: false } pose)
+                if (((id != 0 ? Idles.PoseWith(id) : null) ?? (Idles.PoseNamed(key) is { Number: > 0 } named ? named : null)) is { Chair: false } pose)
                 {
                     mind.StopDoing("a pose instead");
                     Extra(new Answer(string.Empty, Wish.NextPose, Sit: pose.Seated, Pose: pose.Number, Up: !pose.Seated));

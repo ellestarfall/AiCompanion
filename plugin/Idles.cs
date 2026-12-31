@@ -43,6 +43,14 @@ public sealed class Idles(int seed = 0)
         return null;
     }
 
+    /// <summary>The same, by the name of its file. Some are listed twice in the game, and then the number can be the other one.</summary>
+    public static (bool Seated, bool Chair, int Number)? PoseNamed(string key)
+    {
+        if (System.Text.RegularExpressions.Regex.Match(key, @"(?:^|/)(?<how>[jsl]_)?pose(?<n>\d\d)_(?:start|loop)$") is { Success: true } named)
+            return named.Groups["how"].Value switch { "" => (false, false, int.Parse(named.Groups["n"].Value)), "j_" => (true, false, int.Parse(named.Groups["n"].Value)), "s_" => (true, true, int.Parse(named.Groups["n"].Value)), _ => null };
+        return key == "resident/idle" || key.EndsWith("/resident/idle") ? (false, false, 0) : key.Contains("event_base_ground") || key.Contains("jmn") ? (true, false, 0) : null;
+    }
+
     private (ushort Intro, ushort Loop) Numbered(bool seated, int number)
     {
         var poses = Poses(seated);

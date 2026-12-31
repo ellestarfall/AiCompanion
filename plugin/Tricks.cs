@@ -37,7 +37,7 @@ public static class Tricks
     public static Lesson? Teach(string message, Func<string, string?> can)
     {
         var m = Regex.Replace(message.Trim().Replace('“', '"').Replace('”', '"'), @"[.!]+$", string.Empty);
-        var when = Regex.Match(m, "^" + Polite + @"(?:when(?:ever)?|if|every time|any ?time|each time) i (?:say|type|tell you|ask you|want you|write)(?: to you)?(?: to)?[\s,:]+(?<rest>.+)$", Any | RegexOptions.Singleline);
+        var when = Regex.Match(m, "^" + Polite + @"(?:when(?:ever)?|if|every time|any ?time|each time) i (?:say|type|tell you|ask you|order you|command you|want you|write)(?: to you)?(?: to)?[\s,:]+(?<rest>.+)$", Any | RegexOptions.Singleline);
         if (when.Success)
         {
             var rest = when.Groups["rest"].Value.Trim();
@@ -64,6 +64,34 @@ public static class Tricks
             if (phrase.Length < 2 || phrase.Length > 60 || does.Length < 2) return null;
             return can(does) is { } unclear ? new Lesson(phrase, string.Empty, unclear) : new Lesson(phrase, does);
         }
+    }
+
+    /// <summary>"The right pose for that" is the one you've shown her or told her last.</summary>
+    /// <param name="pose">That pose, or null if there was none.</param>
+    public static string WithPose(string does, (bool Seated, int Number)? pose) => pose is not { } p ? does
+        : Regex.Replace(does, @"\b(?:(?:sit|get|go|be|stay|stand|kneel)(?: down)?(?: back)? )?(?:in|into|to) (?:the|that|this|your) (?:(?:right|correct|same|proper|usual) )?(?:\w+ing )?(?:pose|position)(?: (?:for|when|of) [\w ]+)?", p.Seated ? $"sit on the ground in pose {p.Number}" : $"stand in pose {p.Number}", Any);
+
+    /// <summary>"I want you to go in front of me first": that's on top of what she knew, and not instead of it.</summary>
+    public static string Onto(string does, string? before)
+    {
+        if (before == null) return Bare(does);
+        // Everything's said again, so it's the whole thing.
+        if (Parts(does) > 2 && Parts(does) >= Parts(before)) return Bare(does);
+        if (Regex.IsMatch(does, @"\b(first|before that|beforehand)\b", Any)) return $"{Bare(does)}, then {before}";
+        return Regex.IsMatch(does, @"\b(also|too|as well|after that|afterwards|at the end|on top of that)\b", Any) ? $"{before}, then {Bare(does)}" : Bare(does);
+
+        static string Bare(string s) => Regex.Replace(Regex.Replace(s, @"\b(first|before that|beforehand|also|too|as well|after that|afterwards|at the end|on top of that)\b", string.Empty, Any), @"\s+(?=[,.]|$)|(?<=\s)\s+|^[\s,]+", string.Empty).Trim(' ', ',');
+        static int Parts(string s) => Regex.Split(s, @"\s*[;,]\s*|\s+(?:and|then)\s+", Any).Count(p => p.Trim().Length > 0);
+    }
+
+    /// <summary>What she made of a correction, "when they say beg, they mean ...", as something you could have taught her yourself. Null if it isn't that.</summary>
+    public static Trick? Understood(string learned)
+    {
+        var m = Regex.Match(learned.Trim(), "^when(?:ever)? they (?:say|tell me|ask me|order me)(?: to)?[\\s,:]+[\"“']?(?<phrase>[^\"“”',]{2,60})[\"”']?,? (?:they mean|it means|they want me to|i should)(?: to| for me to)? (?<does>.+?)[.!]*$", Any);
+        if (!m.Success) return null;
+        var does = Regex.Replace(m.Groups["does"].Value, @"\b(of|to|at|with|behind|beside|next to|near|facing|face) them\b", "$1 me", Any);
+        does = Regex.Replace(Regex.Replace(does, @"(?<!and |, )\bfacing me\b", "and face me", Any), @"\bfacing me\b", "face me", Any);
+        return new Trick { Phrase = Plain(m.Groups["phrase"].Value), Does = does };
     }
 
     private const string ISay = @"i (?:say|type|tell you|ask you|ask|write)(?: to you)?";

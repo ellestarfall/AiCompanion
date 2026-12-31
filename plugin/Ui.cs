@@ -253,7 +253,12 @@ internal static unsafe class Ui
                 draw.AddLine(mid + new Vector2(-arm, arm), mid + new Vector2(arm, -arm), color, thick);
                 break;
             case Sign.Smaller: draw.AddLine(mid - new Vector2(arm, 0), mid + new Vector2(arm, 0), color, thick); break;
-            case Sign.Light: Icon(draw, char.ConvertFromUtf32(Dark ? 0xf185 : 0xf186), mid, color); break;
+            // The font's sun looks like a gear when it's this small, so this one is drawn.
+            case Sign.Light when Dark:
+                draw.AddCircleFilled(mid, S(3.2f), color, 24);
+                for (var i = 0; i < 8; i++) { var (y, x) = MathF.SinCos(i * MathF.PI / 4f); draw.AddLine(mid + new Vector2(x, y) * S(5.4f), mid + new Vector2(x, y) * S(7.6f), color, S(1.5f)); }
+                break;
+            case Sign.Light: Icon(draw, char.ConvertFromUtf32(0xf186), mid, color); break;
             default: draw.AddRect(mid - new Vector2(arm, arm), mid + new Vector2(arm, arm), color, S(2), ImDrawFlags.None, thick); break;
         }
         return pressed;
