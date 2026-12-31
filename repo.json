@@ -18,5 +18,27 @@
     "DownloadLinkInstall": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/latest.zip",
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/latest.zip",
     "DownloadLinkTesting": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/latest.zip"
+  },
+  {
+    "Author": "ellestarfall",
+    "Name": "Collection",
+    "InternalName": "OutfitCollection",
+    "AssemblyVersion": "0.7.3.0",
+    "Punchline": "A closet for your Penumbra mods.",
+    "Description": "Shows the clothes from all your Penumbra mods by what they are, lets you try them on a copy of yourself, and saves what you picked as a Glamourer outfit whose mods are only on while you wear it.\n\nNeeds Penumbra and Glamourer. Everything stays on your side.",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "Tags": [
+      "penumbra",
+      "glamourer",
+      "outfits"
+    ],
+    "RepoUrl": "https://github.com/ellestarfall/AiCompanion",
+    "LastUpdate": "1798750617",
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip"
   }
 ]
