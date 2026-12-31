@@ -126,7 +126,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.70.0";
+    private const string Version = "0.70.1";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -235,6 +235,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // Learned in a corner between two seats, which put her too far back on every seat since.
         if (config.Version < 3) config.HipsForward = 0;
         // Whoever had her before this could be picked is used to her being open about it.
+        // A sentence that was split in the wrong place once.
+        config.Tricks.RemoveAll(t => config.Tricks.ToArray().Any(x => t.Phrase.StartsWith(x.Phrase + " you ", StringComparison.Ordinal)));
         if (saved is { Version: < 4 }) config.Open = Manners.Most;
         // Asked for by who had her before. For anyone new it's off until they turn it on.
         if (saved is { Version: < 5 }) config.Bossy = 2;

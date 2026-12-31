@@ -46,8 +46,10 @@ public static class Tricks
             // After a comma, or wherever the rest is something she can do.
             var comma = rest.IndexOf(',');
             if (comma > 0 && Make(rest[..comma], rest[(comma + 1)..]) is { Unclear: "" } split) return split;
+            // What comes after a comma is never part of the phrase itself.
             var words = rest.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            for (var i = 1; i < words.Length; i++)
+            var most = comma > 0 ? rest[..comma].Split(' ', StringSplitOptions.RemoveEmptyEntries).Length : words.Length - 1;
+            for (var i = 1; i <= most && i < words.Length; i++)
                 if (Make(string.Join(' ', words[..i]), string.Join(' ', words[i..])) is { Unclear: "" } found) return found;
             return comma > 0 ? Make(rest[..comma], rest[(comma + 1)..]) : null;
         }
@@ -59,6 +61,8 @@ public static class Tricks
         {
             phrase = Plain(phrase);
             does = Regex.Replace(does.Trim(' ', ',', '"'), @"^((then|please|you|you should|you have to|you need to|you can|it means|that means|i want you to|i mean|to|just|go ahead and)[\s,]+)+", string.Empty, Any);
+            // "You turn it on, you sit down, and you stay there": the same without all the "you".
+            does = Regex.Replace(does, @"([,;]\s*(?:and\s+|then\s+)*|\b(?:and|then)\s+)(?:you|u)\s+(?:(?:should|have to|need to|must|will|can)\s+)?(?=\w)", "$1", Any);
             // "...and do that emote" goes without saying for a mod.
             does = Regex.Replace(does, @"[\s,]+(and |then |and then )?(do|play|start|use) (that|it|the|this)( (emote|animation|move|pose|one|mod))?$", string.Empty, Any).Trim();
             if (phrase.Length < 2 || phrase.Length > 60 || does.Length < 2) return null;

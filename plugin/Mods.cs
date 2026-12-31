@@ -81,7 +81,7 @@ public static class Mods
     }
 
     /// <summary>"Turn on the A and B mods" becomes "turn on the A mod and turn on the B mod".</summary>
-    public static string Each(string message) => Regex.Replace(message, @"\b(?<do>(?:turn|switch) (?:on|off)|enable|disable|activate|deactivate) (?:(?:both|all) )?(?:of )?(?:the |my |your )?(?<names>[^.;]*?(?:,| and | & )[^.;,]*?) mods\b",
+    public static string Each(string message) => Regex.Replace(Regex.Replace(message, @"\b(turn|switch) ((?:the |my |your |both )?[^.;]*?(?:,| and | & )[^.;,]*? mods) (on|off)\b", m => Regex.IsMatch(m.Groups[2].Value, @"\b(turn|switch|then|on|off)\b", RegexOptions.IgnoreCase) ? m.Value : $"{m.Groups[1].Value} {m.Groups[3].Value} {m.Groups[2].Value}", RegexOptions.IgnoreCase), @"\b(?<do>(?:turn|switch) (?:on|off)|enable|disable|activate|deactivate) (?:(?:both|all) )?(?:of )?(?:the |my |your )?(?<names>[^.;]*?(?:,| and | & )[^.;,]*?) mods\b",
         m => m.Groups["names"].Value is var names && Regex.IsMatch(names, @"\bmods?\b|\b(turn|switch|then)\b", RegexOptions.IgnoreCase) ? m.Value
             : string.Join(" and ", Regex.Split(names, @"\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+", RegexOptions.IgnoreCase).Where(n => n.Length > 0).Select(n => $"{m.Groups["do"].Value} the {Regex.Replace(n, "^the ", string.Empty)} mod")), RegexOptions.IgnoreCase);
 
