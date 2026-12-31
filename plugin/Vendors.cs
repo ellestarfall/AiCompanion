@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace AiCompanion;
 
 /// <summary>How a company's AI wants to be asked.</summary>
-public enum Service { Google, Groq, Meta, Open }
+public enum Service { Google, Groq, Meta, Open, Horde }
 
 /// <summary>An AI company, and what there is to know to use a key of theirs.</summary>
 /// <param name="Base">Where its AI is, without the last part.</param>
@@ -21,7 +21,9 @@ public sealed record Vendor(string Id, string Name, string Base, string[] Starts
 /// <summary>One of your keys. The company is known by its Id, or "own" for an address you gave yourself.</summary>
 public sealed record Access(string Company, string Key, string Address = "")
 {
-    public Vendor Vendor => Vendors.Of(Company) ?? new Vendor("own", Vendors.Host(Address), Address, [], [], string.Empty, !Vendors.AtHome(Address));
+    public Vendor Vendor => Vendors.Of(Company) ?? (Vendors.IsHorde(Address)
+        ? new Vendor("own", "AI Horde", Address, [], [], "auto", false, 0, 0, Service.Horde, Check: "/find_user")
+        : new Vendor("own", Vendors.Host(Address), Address, [], [], string.Empty, !Vendors.AtHome(Address)));
     /// <summary>It may cost money. An address nobody knows counts too, to be safe.</summary>
     public bool Paid => Vendor.Paid;
     /// <summary>There's something to ask with. An AI on your own computer needs no key.</summary>
@@ -43,6 +45,7 @@ public static class Vendors
         new("meta", "Muse", "https://api.meta.ai/v1", ["LLM_", "LLM|"], [], "muse-ember-1.1", true, 0.10, 0.50, Service.Meta),
         new("groq", "Groq", "https://api.groq.com/openai/v1", ["gsk_"], [], "openai/gpt-oss-120b", How: Service.Groq),
         new("google", "Gemini", "https://generativelanguage.googleapis.com/v1beta", ["AIza", "AQ."], [], "gemini-4-hydrogen", How: Service.Google),
+        new("horde", "AI Horde", "https://aihorde.net/api/v2", [], [], "auto", false, 0, 0, Service.Horde, Check: "/find_user"),
         // Only its free models, so it can't cost anything.
         new("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", ["sk-or-"], [Oss, Llama, Gemma, @"nemotron.*(?:super|ultra)"], "openai/gpt-oss-120b:free", Check: "/key", Only: @":free$"),
         new("openai", "OpenAI", "https://api.openai.com/v1", ["sk-proj-", "sk-svcacct-"], [@"^gpt-\d+(?:\.\d+)?-mini$", @"^gpt-\d+(?:\.\d+)?-nano$", @"^gpt-4o-mini$"], "gpt-5-mini", true, 1.5, 8),
@@ -86,9 +89,19 @@ public static class Vendors
         if (!typed.Contains("://")) typed = (Regex.IsMatch(typed, @"^(?:localhost|127\.|192\.168\.|10\.)") ? "http://" : "https://") + typed;
         if (!Uri.TryCreate(typed, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http") || u.UserInfo.Length > 0 || !u.IsLoopback && !u.Host.Contains('.')) return null;
         if (u.Scheme == "http" && !Home(u)) return null;
-        var path = Regex.Replace(u.AbsolutePath.TrimEnd('/'), @"/(?:chat/completions|completions|chat|models|responses|messages)$", string.Empty);
+        if (IsHorde(u.AbsoluteUri))
+        {
+            var hordePath = Regex.Replace(u.AbsolutePath.TrimEnd('/'), @"/(?:generate/text(?:/(?:async|status(?:/[^/]+)?))?|status/models|find_user)$", string.Empty);
+            return $"{u.Scheme}://{u.Authority}{(hordePath.Length == 0 ? "/api/v2" : hordePath)}";
+        }
+        var path = Regex.Replace(u.AbsolutePath.TrimEnd('/'), Home(u)
+            ? @"/(?:api/v1(?:/generate)?|chat/completions|completions|chat|models|responses|messages)$"
+            : @"/(?:chat/completions|completions|chat|models|responses|messages)$", string.Empty);
         return $"{u.Scheme}://{u.Authority}{(path.Length == 0 ? "/v1" : path)}";
     }
+
+    /// <summary>AI Horde / KoboldAI Horde API (async /api/v2, not OpenAI-compatible).</summary>
+    public static bool IsHorde(string address) => Uri.TryCreate(address, UriKind.Absolute, out var u) && Regex.IsMatch(u.Host, @"(?:^|\.)(?:aihorde|stablehorde)\.net$", RegexOptions.IgnoreCase);
 
     /// <summary>Runs on your own computer, so it's free and needs no key.</summary>
     public static bool AtHome(string address) => Uri.TryCreate(address, UriKind.Absolute, out var u) && Home(u);

@@ -62,10 +62,14 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         {
             using var over = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             over.CancelAfter(TimeSpan.FromSeconds(6));
-            using var request = Asking(HttpMethod.Get, a, "/models");
+            using var request = Asking(HttpMethod.Get, a, a.Vendor.How == Service.Horde ? "/status/models?type=text" : "/models");
             using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode && Listed(await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false)) is { Count: > 0 } offered)
-                (chosen, good) = ([.. Vendors.Choose(a.Vendor, offered)], true);
+            if (response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false);
+                var offered = a.Vendor.How == Service.Horde ? HordeModels(body) : Listed(body);
+                if (offered.Count > 0) (chosen, good) = (a.Vendor.How == Service.Horde ? [.. offered.Take(2)] : [.. Vendors.Choose(a.Vendor, offered)], true);
+            }
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException && !cancel.IsCancellationRequested) { }
         offers[a.Id] = (chosen, DateTime.UtcNow.AddMinutes(good ? 720 : 3));
@@ -84,12 +88,33 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         catch (Exception e) when (e is JsonException or InvalidOperationException) { return []; }
     }
 
+    /// <summary>Online AI Horde text models, ordered by worker availability and wait time.</summary>
+    private static List<string> HordeModels(string text)
+    {
+        try
+        {
+            if (JsonNode.Parse(text) is not JsonArray list) return [];
+            return [.. list.OfType<JsonObject>()
+                .Select(m => (Name: m["name"]?.ToString() ?? string.Empty, Count: m["count"]?.GetValue<int>() ?? 0, Eta: m["eta"]?.GetValue<int>() ?? int.MaxValue))
+                .Where(m => m.Name.Length > 0 && m.Count > 0)
+                .OrderBy(m => m.Eta)
+                .ThenByDescending(m => m.Count)
+                .Select(m => m.Name)];
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return []; }
+    }
+
     /// <summary>A request to the company the key is from, and to nobody else.</summary>
     private static HttpRequestMessage Asking(HttpMethod method, Access a, string path)
     {
         var request = new HttpRequestMessage(method, a.Vendor.Base + path);
         // In a header, so the key never ends up in an address or a log.
         if (a.Vendor.How == Service.Google) request.Headers.TryAddWithoutValidation("x-goog-api-key", a.Key);
+        else if (a.Vendor.How == Service.Horde)
+        {
+            request.Headers.TryAddWithoutValidation("apikey", a.Key.Length > 0 ? a.Key : "0000000000");
+            request.Headers.TryAddWithoutValidation("Client-Agent", "AiCompanion:0.72.2:local");
+        }
         else if (a.Key.Length > 0 && !(a.Company == "anthropic" && method == HttpMethod.Get)) request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {a.Key}");
         if (a.Company == "anthropic" && method == HttpMethod.Get)
         { request.Headers.TryAddWithoutValidation("x-api-key", a.Key);
@@ -113,7 +138,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             var status = (int)response.StatusCode;
             if (status is 401 or 403 || text.Contains("API_KEY_INVALID") || text.Contains("API key not valid")) return (false, $"{a.Name} didn't accept this key");
             if (!response.IsSuccessStatusCode) return (null, a.Company == "own" && status == 404 ? "There's no AI at that address" : $"{a.Name} answered with an error ({status})");
-            if (a.Company == "own" && Listed(text).Count == 0) return (false, "That address answers, but not like an AI");
+            if (a.Company == "own" && !Vendors.IsHorde(a.Address) && Listed(text).Count == 0) return (false, "That address answers, but not like an AI");
             return (true, "Works");
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { return (null, $"Couldn't reach {a.Name}"); }
@@ -231,6 +256,52 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     private string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}{memory.Since(n)}")))}\n\n{past}{Picture()}Right now: {Sorted(scene)}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
+    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said)
+        => route.How switch
+        {
+            Service.Google => googleBody,
+            Service.Horde => ForHorde(route, rules, now, said),
+            _ => ForOthers(route, how, rules, now, said),
+        };
+
+    /// <summary>KoboldAI-style prompt body for AI Horde's async /generate/text/async endpoint.</summary>
+    private static string ForHorde(Route route, string rules, string now, List<Memory.Line> said)
+    {
+        var talk = said.TakeLast(16).ToList();
+        while (talk.Count > 1 && talk[0].Hers) talk.RemoveAt(0);
+        var prompt = new StringBuilder();
+        prompt.AppendLine("### System:");
+        prompt.AppendLine(rules);
+        prompt.AppendLine();
+        prompt.AppendLine(now);
+        prompt.AppendLine();
+        for (var i = 0; i < talk.Count; i++)
+        {
+            prompt.AppendLine(talk[i].Hers ? "### Assistant:" : "### User:");
+            prompt.AppendLine(talk[i].Hers ? Loose(talk[i].Text, talk[i].Place) : Timed(talk, i));
+            prompt.AppendLine();
+        }
+        prompt.AppendLine("### Assistant:");
+        var body = new JsonObject
+        {
+            ["prompt"] = prompt.ToString(),
+            ["params"] = new JsonObject
+            {
+                ["n"] = 1,
+                ["max_length"] = 400,
+                ["max_context_length"] = 4096,
+                ["temperature"] = 0.7,
+                ["top_p"] = 0.9,
+                ["rep_pen"] = 1.1,
+                ["stop_sequence"] = new JsonArray("### User:", "### System:", "\n### "),
+            },
+            ["trusted_workers"] = false,
+            ["slow_workers"] = true,
+        };
+        if (route.Model.Length > 0 && route.Model != "auto") body["models"] = new JsonArray(route.Model);
+        return body.ToJsonString();
+    }
+
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
     private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said)
     {
@@ -347,7 +418,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = message }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
                 }.ToJsonString();
-                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, rules, "Answer only with the JSON.", [new(false, message)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => Format(route, how, ask, rules, "Answer only with the JSON.", [new(false, message)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is not { Say: { Length: > 0 } words } thought) continue;
                 var days = Regex.Matches(thought.Do, @"\d{4}-\d{2}-\d{2}").Select(m => DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : (DateTime?)null).Where(d => d != null).Order().ToArray();
                 return ([.. words.Split([',', ';', ' ', '\n'], StringSplitOptions.RemoveEmptyEntries).Take(40)], days.FirstOrDefault(), days.LastOrDefault());
@@ -374,7 +445,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 3000 },
                 }.ToJsonString();
-                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => Format(route, how, ask, question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { All: { Length: > 0 } all }) return all;
             }
         }
@@ -398,7 +469,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1500 },
                 }.ToJsonString();
-                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, AiCompanion.Rules.Question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => Format(route, how, ask, AiCompanion.Rules.Question, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { Say: { Length: > 0 } line }) return line;
             }
         }
@@ -429,7 +500,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 1000 },
                 }.ToJsonString();
-                var result = await Try(route, how => route.How == Service.Google ? ask : ForOthers(route, how, rules, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
+                var result = await Try(route, how => Format(route, how, ask, rules, "Answer only with the JSON.", [new(false, text)]), over.Token).ConfigureAwait(false);
                 if (result.Thought is { } thought) return thought.Do;
             }
         }
@@ -502,7 +573,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 limit.CancelAfter(TimeSpan.FromSeconds(60));
                 foreach (var route in await Ready(keys, 3, limit.Token).ConfigureAwait(false))
                 {
-                    var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
+                    var result = await Try(route, how => Format(route, how, google, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
                     if (result.Thought is not { All.Length: > 30 } page) continue;
                     if (memory.Wipes != wipes) return;
                     var written = Persona.Paragraphs(Lasting(page.Page.Length > 0 ? page.Page : page.All, string.Empty));
@@ -544,7 +615,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 over.CancelAfter(TimeSpan.FromSeconds(60));
                 foreach (var route in await Ready(keys, 3, over.Token).ConfigureAwait(false))
                 {
-                    var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
+                    var result = await Try(route, how => Format(route, how, google, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
                     if (result.Thought is not { } entry) continue;
                     if (memory.Wipes != wipes) return;
                     memory.Digested(entry.Say ?? string.Empty, lines.Length, lines[^1].When);
@@ -626,9 +697,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         if (mine.Count == 0) return new Thought(null, string.Empty, $"{keys.All[0].Name} doesn't say which AIs it has");
         var ready = mine.Where(m => !Rests(m)).ToList();
         var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
-        Func<int, string> Body(Route route) => how => route.How != Service.Google ? ForOthers(route, how, rules, now, said) : how switch { 0 => thoughtful, 1 => formed, _ => body };
+        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        over.CancelAfter(Patience);
+        over.CancelAfter(mine.All(m => m.How == Service.Horde) ? TimeSpan.FromSeconds(60) : Patience);
         var running = new List<Task<Attempt>>();
         var problem = "The AI took too long";
         var detail = string.Empty;
@@ -737,9 +808,72 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     /// <summary>How asking one model went. No thought means it didn't work.</summary>
     private sealed record Attempt(Route Route, double Seconds, Thought? Thought = null, string Problem = "", string Detail = "", bool Blocked = false, bool Fatal = false, TimeSpan? Rest = null);
 
+    private async Task<Attempt> TryHorde(Route route, string payload, CancellationToken cancel, System.Diagnostics.Stopwatch clock)
+    {
+        double Took() => clock.Elapsed.TotalSeconds;
+        var whose = route.Name;
+        string? jobId = null;
+        try
+        {
+            var question = Names?.Mask(payload) ?? payload;
+            using var request = Asking(HttpMethod.Post, route.Access, "/generate/text/async");
+            request.Content = new StringContent(question, Encoding.UTF8, "application/json");
+            using var response = await http.SendAsync(request, cancel).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode)
+            {
+                if (status is 401 or 403) return new Attempt(route, Took(), null, $"{whose} didn't accept the key", Fatal: true);
+                if (status == 429) return new Attempt(route, Took(), null, $"{whose} is used up for now", Rest: TimeSpan.FromMinutes(1));
+                if (status == 503) return new Attempt(route, Took(), null, $"{whose} has no workers online", Rest: TimeSpan.FromMinutes(2));
+                return new Attempt(route, Took(), null, $"The AI had a problem ({status})", text.Length > 200 ? text[..200] : text);
+            }
+            jobId = JsonNode.Parse(text)?["id"]?.ToString();
+            if (string.IsNullOrEmpty(jobId)) return new Attempt(route, Took(), null, "The AI sent back an empty answer", text.Length > 200 ? text[..200] : text);
+
+            while (true)
+            {
+                await Task.Delay(1500, cancel).ConfigureAwait(false);
+                using var poll = Asking(HttpMethod.Get, route.Access, $"/generate/text/status/{jobId}");
+                using var check = await http.SendAsync(poll, cancel).ConfigureAwait(false);
+                var body = await check.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+                if (!check.IsSuccessStatusCode)
+                    return new Attempt(route, Took(), null, $"The AI had a problem ({(int)check.StatusCode})", body.Length > 200 ? body[..200] : body);
+                var root = JsonNode.Parse(body);
+                if (root?["faulted"]?.GetValue<bool>() == true)
+                    return new Attempt(route, Took(), null, $"{whose} failed to generate a reply");
+                if (root?["done"]?.GetValue<bool>() != true) continue;
+                var generated = root["generations"]?[0]?["text"]?.GetValue<string>() ?? string.Empty;
+                var wrapped = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["message"] = new JsonObject { ["content"] = generated } }) }.ToJsonString();
+                if (Read(wrapped) is { } read && Named(read) is var thought)
+                {
+                    jobId = null;
+                    return Regex.IsMatch(thought.Say!, Refusal, RegexOptions.IgnoreCase) ? new Attempt(route, Took(), null, "The AI refused") : new Attempt(route, Took(), thought);
+                }
+                jobId = null;
+                return new Attempt(route, Took(), null, "The AI sent back an empty answer", generated.Length > 300 ? generated[..300] : generated);
+            }
+        }
+        catch (HttpRequestException) { return new Attempt(route, Took(), null, $"Couldn't reach {whose}"); }
+        catch (Exception e) when (e is not OperationCanceledException) { return new Attempt(route, Took(), null, "Something went wrong", e.Message); }
+        finally
+        {
+            if (!string.IsNullOrEmpty(jobId))
+            {
+                try
+                {
+                    using var abort = Asking(HttpMethod.Delete, route.Access, $"/generate/text/status/{jobId}");
+                    using var _ = await http.SendAsync(abort, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+    }
+
     private async Task<Attempt> Try(Route route, Func<int, string> body, CancellationToken cancel)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (route.How == Service.Horde) return await TryHorde(route, body(0), cancel, clock).ConfigureAwait(false);
         double Took() => clock.Elapsed.TotalSeconds;
         int how;
         lock (level) how = level.TryGetValue(route.Id, out var known) ? known : route.Model.Contains("lite") || route.How == Service.Open && route.Access.Company != "openai" ? 1 : 0;
