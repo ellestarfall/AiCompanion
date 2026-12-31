@@ -52,6 +52,8 @@ public sealed class Config : IPluginConfiguration
     /// <summary>What she does by herself when something happens, and when she last saw whoever they're about.</summary>
     public List<Rule> Rules = [];
     public Dictionary<string, DateTime> RulesSeen = [];
+    /// <summary>What she said she'd get back to you about.</summary>
+    public List<Promise> Promised = [];
     public string Outfit = string.Empty, OutfitPieces = string.Empty;
     /// <summary>What she's wearing because a mod shows on it.</summary>
     public List<Swapped> Swapped = [];
@@ -126,7 +128,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.70.1";
+    private const string Version = "0.71.0";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -392,6 +394,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         heading = Letters("Heading", 1.22f, false);
         Ui.Dark = config.DarkMode;
         Ui.SwitchDark = () => { Ui.Dark = config.DarkMode = !config.DarkMode; PluginInterface.SavePluginConfig(config); };
+        Ui.Blur = (draw, from, to, round) => Dalamud.Interface.Utility.ImGuiHelpers.AddBlurBehind(draw, from, to, 3f, round);
         Ui.Body = () => body.Push();
         Ui.Icons = () => PluginInterface.UiBuilder.IconFontFixedWidthHandle.Push();
         Ui.Heading = () => heading.Push();
@@ -1036,7 +1039,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         noRule = false;
         if (HearMeaning(message)) return;
         if (demands.Open != null && Demands.CallsOff(Roleplay.Spoken(message))) demands.Drop("they didn't want to, and that's fine");
-        if (!plainTalk && HearRule(message)) return;
+        if (Promises.CallsOff(message) && config.Promised is { Count: > 0 } owed) { ChatLog($"   doesn't have to get back to you anymore: {string.Join(" / ", owed.Select(p => p.What))}\n"); owed.Clear(); PluginInterface.SavePluginConfig(config); }
+        // "Let me know when Anna comes" is only for once, and "every time" is a rule.
+        if (!plainTalk && !(Promises.Asks(message) && !System.Text.RegularExpressions.Regex.IsMatch(message, @"\b(?:whenever|every ?time|each time|always|any ?time)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) && HearRule(message)) return;
         if (!Rules.Maybe(message) && Talk.AsksWhoIsHere(message, People().Select(o => o.Name.TextValue).ToList()) is { } here)
         {
             // The plugin knows this for certain, so the AI doesn't get a say. It isn't told the names either.
@@ -1236,6 +1241,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         moment = null;
         config.Tricks.Clear();
         config.Rules?.Clear();
+        config.Promised?.Clear();
         config.CoreAt = default;
         config.RulesSeen?.Clear();
         config.Spots?.Clear();
@@ -1599,12 +1605,62 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (moment is { } now && now.Where == where) moment = now with { In = 0.3f };
     }
 
+    // ---- Getting back to you ----
+
+    private readonly Dictionary<Promise, DateTime> goneSince = [];
+    private float lookPromised;
+    // The one she's about to say. It only counts as kept once she's got round to it.
+    private Promise? keeping;
+
+    /// <summary>Writes down what she said she'd get back to you about.</summary>
+    private void Promise(string message, Thought thought, bool byHerself)
+    {
+        // Only if you asked for it or she said so, or she'd write to you all the time.
+        var asks = !byHerself && Promises.Asks(message);
+        if (!asks && !Promises.Says(thought.Say!)) return;
+        var all = config.Promised ??= [];
+        var made = (thought.Later ?? []).Select(l => Promises.Read(l, byHerself ? thought.Say! : message, DateTime.Now)).OfType<Promise>().ToList();
+        // She said yes, but didn't write it down.
+        if (made.Count == 0 && asks) made.Add(Promises.From(message, DateTime.Now));
+        foreach (var p in made)
+        {
+            Promises.Add(all, p);
+            ChatLog($"   will get back to you {(p.Who.Length > 0 ? $"when {p.Who} {(p.Leaves ? "leaves" : "comes")}" : $"at {p.Due:HH:mm:ss}")}: {p.What}{(thought.Later is { Length: > 0 } ? string.Empty : " (worked out from what you said)")}\n");
+        }
+        if (made.Count > 0) PluginInterface.SavePluginConfig(config);
+    }
+
+    /// <summary>Looks whether it's time for something she promised, and then writes to you.</summary>
+    private void KeepPromises(float dt)
+    {
+        if ((lookPromised -= dt) > 0) return;
+        lookPromised = 1f;
+        if (config.Promised is not { Count: > 0 } all) return;
+        if (moment != null || thinking || unread.Count > 0 || !dressed || respawn || !keys.Any || Condition[ConditionFlag.InCombat]) return;
+        if (Promises.Due(all, [.. People().Select(p => p.Name.TextValue)], DateTime.Now, goneSince) is not { } now) return;
+        all.Remove(now);
+        goneSince.Remove(now);
+        PluginInterface.SavePluginConfig(config);
+        ChatLog($"{DateTime.Now:HH:mm:ss}   gets back to you about: {now.What}\n");
+        // Always in a whisper: it's between you two.
+        Soon(names.Mask(Promises.Prompt(now, DateTime.Now)), Channel.Tell);
+        keeping = now;
+        if (moment is { } soon) moment = soon with { In = 0.5f };
+    }
+
     private void SayMoment(float dt)
     {
-        if (moment is not { } next) return;
+        KeepPromises(dt);
+        if (moment is not { } next) { keeping = null; return; }
         moment = next = next with { In = next.In - dt, Age = next.Age + dt };
         // Too late to still mention it.
-        if (next.Age > 45f) { moment = null; return; }
+        if (next.Age > 45f)
+        {
+            // A promise doesn't get lost over a fight or a loading screen.
+            if (keeping is { } still && next.Prompt.Length > 0) { (config.Promised ??= []).Add(still); PluginInterface.SavePluginConfig(config); }
+            (moment, keeping) = (null, null);
+            return;
+        }
         if (next.In > 0 || !dressed || respawn || thinking || unread.Count > 0 || Condition[ConditionFlag.InCombat]) return;
         moment = null;
         if (next.Where == Channel.Party && !config.InParty) return;
@@ -2212,6 +2268,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     PluginInterface.SavePluginConfig(config);
                     ChatLog($"   learned: {thought.Learned}\n");
                 }
+                if (thought.Say != null) Promise(message, thought, onlyFelt);
                 if (thought.Say != null && !onlyFelt && thought.Attitude.Length is > 2 and < 160 && !System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(none|empty|same|unchanged|no change)\b|[{}\[\]]", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 {
                     config.Attitude = System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(back to )?(normal|usual|default)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? string.Empty : thought.Attitude;
@@ -2774,7 +2831,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         else if (answerInParty && config.InParty && party.Count > 1) doing += ", and this is in party chat, where their friends read along";
         else if (answerIn == Channel.Say) doing += ", and you're talking out loud, so people around can hear you";
         if (follower.WalkOnly) doing += ", only walking and never running because they told you to";
-        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? WhereSheIs(you) + DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}{deeds.Told()}";
+        return $"you are in {(string.IsNullOrEmpty(place) ? "Eorzea" : place)}, {doing}. Your job is {JobName(config.Job).ToLowerInvariant()}.{(sight.Describe((Character*)Objects.LocalPlayer!.Address) is { } theirs ? $" What they look like: {theirs}." : string.Empty)}{(sight.Describe(actor.Live, worn) is { } mine ? $" What you look like yourself: {mine}. That's what you really have on right now, whatever was said before.{called}" : string.Empty)}{ShowsAs()}{(mods.TurnedOn(spawnedName) is { Count: > 0 } onNow ? $" Mods that are on for you because they told you to: {string.Join(", ", onNow.TakeLast(8).Select(o => $"\"{o.Name}\""))}." : string.Empty)}{names.Mask(Promises.Open(config.Promised ??= [], DateTime.Now))}{(bare.Length > 0 ? $" You've taken off your {string.Join(", ", bare)}." : string.Empty)}{(config.Tricks.Count > 0 ? $" Phrases they taught you: {string.Join(", ", config.Tricks.Take(30).Select(t => $"\"{t.Phrase}\""))}." : string.Empty)}{((config.Answers ??= []).Count > 0 ? $" Answers they taught you, to say word for word when they ask that in other words: {string.Join(", ", config.Answers.TakeLast(20).Select(a => $"\"{a.Phrase}\" is \"{a.Does}\""))}." : string.Empty)} Their local time is {DateTime.Now:dddd HH:mm}.{(Objects.LocalPlayer is { } you ? WhereSheIs(you) + DescribeWorld(you) + DescribePeople(you) + DescribeThings(you) : string.Empty)}{lastDone}{deeds.Told()}";
     }
 
     /// <summary>What she's doing, the way she'd know it herself.</summary>
@@ -3012,7 +3069,24 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var on = answer.Wish == Wish.ModOn;
         var hits = Mods.Find(mods.All(), answer.Emote);
         // Names of mods are only shown here, they aren't sent to the AI.
-        if (hits.Count == 0) { Trouble("I can't find a mod called that.", "None of their Penumbra mods has that name."); return; }
+        if (hits.Count == 0)
+        {
+            var (near, sure) = Mods.Close(mods.All(), answer.Emote);
+            if (near.Count == 0) { Trouble("I can't find a mod called that.", "None of their Penumbra mods has that name."); return; }
+            ChatLog($"   no mod \"{answer.Emote}\", closest: {string.Join(" / ", near.Select(n => n.Name))}{(sure ? ", so the first" : string.Empty)}\n");
+            // Only a typo away, and nothing else comes near.
+            if (sure) hits = [near[0]];
+            else
+            {
+                // She has the list with your answer to that, so "the second one" will do.
+                modTalk = 3;
+                deeds.Fail("None of their mods has exactly that name.");
+                var names = near.Select(n => n.Name).ToList();
+                brain.Said($"idk that one, did u mean {string.Join(", ", near.Select(n => ModForHer(n.Name)))}?", $"No mod is called \"{ModForHer(answer.Emote)}\", so you asked which of the closest ones they meant.", Mark(answerIn));
+                Say(near.Count == 1 ? $"idk that one, did u mean {names[0]}?" : $"idk that one, did u mean {string.Join(", ", names.Take(names.Count - 1))} or {names[^1]}?", 0.5f);
+                return;
+            }
+        }
         if (hits.Count > 1)
         {
             brain.Said("Which one?", "More than one mod fits that name, so you asked which.");

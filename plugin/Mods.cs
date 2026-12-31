@@ -202,6 +202,48 @@ public static class Mods
 
     private static string Plain(string s) => Regex.Replace(s.ToLowerInvariant().Replace("'", string.Empty), @"[\W_]+", " ").Trim();
 
+    /// <summary>The mods that come closest to a name that none has, the best first. Typos and mixed-up names.</summary>
+    /// <returns>And whether the first is so close that it can only be that one.</returns>
+    public static (List<(string Folder, string Name)> Near, bool Sure) Close(IEnumerable<KeyValuePair<string, string>> mods, string wanted)
+    {
+        var want = Plain(wanted).Split(' ').Where(w => w.Length > 2 && w is not ("the" or "and" or "mod" or "mods" or "for" or "one" or "with")).ToList();
+        if (want.Count == 0) return ([], false);
+        var all = mods.Select(m => (Folder: m.Key, Name: m.Value, Words: Plain(m.Value).Split(' ').Where(w => w.Length > 1).ToList())).ToList();
+        // Something in lots of names, like who made them, says little.
+        double Rare(string word) => 1.0 / Math.Sqrt(Math.Max(1, all.Count(m => m.Words.Contains(word))));
+        var found = all.Select(m =>
+        {
+            var fits = want.Select(w => m.Words.Select(x => (Word: x, Alike: Alikeness(w, x))).OrderByDescending(x => x.Alike).FirstOrDefault()).ToList();
+            return (m.Folder, m.Name, Score: fits.Where(f => f.Alike > 0).Sum(f => f.Alike * (0.4 + Rare(f.Word))), Whole: fits.All(f => f.Alike >= 0.75));
+        }).Where(m => m.Score > 0.35).OrderByDescending(m => m.Score).ThenBy(m => m.Name.Length).ToList();
+        if (found.Count == 0) return ([], false);
+        var near = found.Where(m => m.Score >= found[0].Score * 0.45).Take(4).ToList();
+        return ([.. near.Select(m => (m.Folder, m.Name))], near[0].Whole && near.Count(m => m.Whole) == 1);
+    }
+
+    /// <summary>1 for the same word, less for one with a letter wrong or another ending, 0 for something else.</summary>
+    private static double Alikeness(string a, string b)
+    {
+        if (a == b) return 1;
+        var (few, many) = (Math.Min(a.Length, b.Length), Math.Max(a.Length, b.Length));
+        if (few >= 4 && (a.StartsWith(b) || b.StartsWith(a))) return 0.9;
+        if (few < 4) return 0;
+        // How many letters have to change. Two the wrong way round are only one mistake.
+        var row = new int[a.Length + 1, b.Length + 1];
+        for (var i = 0; i <= a.Length; i++) row[i, 0] = i;
+        for (var j = 0; j <= b.Length; j++) row[0, j] = j;
+        for (var i = 1; i <= a.Length; i++)
+            for (var j = 1; j <= b.Length; j++)
+            {
+                row[i, j] = Math.Min(Math.Min(row[i - 1, j] + 1, row[i, j - 1] + 1), row[i - 1, j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) row[i, j] = Math.Min(row[i, j], row[i - 2, j - 2] + 1);
+            }
+        var off = row[a.Length, b.Length];
+        if (few >= 5 && off <= (few >= 7 ? 2 : 1)) return 0.8;
+        // The same start, like squat and squatting pole's squats.
+        return few >= 5 && a[..4] == b[..4] ? 0.6 : 0;
+    }
+
     /// <summary>The mods that fit a name best: one if it's clear, several if it could be any of them.</summary>
     public static List<(string Folder, string Name)> Find(IEnumerable<KeyValuePair<string, string>> mods, string wanted)
     {

@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 namespace AiCompanion;
 
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
-public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0, string Attitude = "", string[]? Order = null, string Now = "");
+public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0, string Attitude = "", string[]? Order = null, string Now = "", string[]? Later = null);
 
 /// <summary>Her AI, through whatever companies you have keys for. Has no game code in it.</summary>
 public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Purse? purse = null) : IDisposable
@@ -187,7 +187,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     private Thought Named(Thought t) => Names is not { } names ? t : t with
     {
         Do = names.Open(t.Do), Remember = names.Open(t.Remember), Meant = names.Open(t.Meant), All = names.Open(t.All),
-        Learned = names.Open(t.Learned), Attitude = names.Open(t.Attitude), Now = names.Open(t.Now), Order = t.Order?.Select(o => names.Open(o)).ToArray(),
+        Learned = names.Open(t.Learned), Attitude = names.Open(t.Attitude), Now = names.Open(t.Now), Order = t.Order?.Select(o => names.Open(o)).ToArray(), Later = t.Later?.Select(o => names.Open(o)).ToArray(),
     };
 
     /// <summary>All she sees, one thing to a line instead of in one long breath.</summary>
@@ -264,7 +264,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         You keep a diary with a page for every day, and {{player}} can read it. If they bring up something from it, you did write that.
         You also get notes you've kept about them from before. You have many more than you're shown: these are the ones that have to do with this moment. Use these naturally when they fit. Don't list them unless asked.
 
-        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "now": "what's going on between you two, up to date", "roleplay": false, "where": "same", "say": "what you type back", "do": ["actions, in order"], "remember": ["new lasting facts, each by itself, or none"], "matters": 2, "forget": 0, "learned": "", "attitude": "", "order": []}
+        Answer only with JSON: {"think": "private note: what they mean, and who did or feels what", "asked": ["each separate thing they want from you now, in order"], "now": "what's going on between you two, up to date", "roleplay": false, "where": "same", "say": "what you type back", "do": ["actions, in order"], "remember": ["new lasting facts, each by itself, or none"], "matters": 2, "forget": 0, "learned": "", "attitude": "", "order": [], "later": []}
         "think" is only for you, {{player}} never sees it. In under 60 words: what did they just say, what do they mean by it going by what's been going on, who is it about, and what mood are they in. If they want you to do something: where are you and that person right now, what of that has to change, and which actions do it. Then "do" and "say" have to follow from it.
         "now" is your own picture of where things stand, and you'll get it back with their next message. Take the one you were given and bring it up to date: what you two are talking about or doing and how it came to that, who else is part of it and what they look like, how each of you is feeling, and what's still open, like a question nobody answered, a plan, a promise or something they said they'd do later. Keep what still counts, drop what's over. Plain facts in at most 80 words, nothing you only guess, and never "person 1" in it. If it got sexual, at most that you flirted.
         "where" is where your "say" goes. "same" is back to where they talked to you, and that's almost always right. If they want you to say something to others, it's "say" for out loud, which everyone around hears, or "party" for party chat, however they put it: "tell everyone here", "say it out loud", "not in whispers". Then "say" is exactly the line for those people and nothing else. "whisper" is only to them.
@@ -273,6 +273,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         "attitude": only if they tell you in this message how you should be or talk with them from now on, like "be nicer to me", "stop being so shy" or "you should be mean". Then it's that in a few plain words, like "sweet and patient", with anything they told you about it before that still holds. If they want you back to normal it's "normal". In every other message it's empty, and most of all when you only talk or play.
         "order" is for when you tell {{player}} to do something in the game and mean it, like when they ask for an order, when you're told it's time for one, or when you're the one who leads and it fits. If you're the submissive one, only when they ask for it. It's [] in every other message. The game looks for you whether they do it, so write down what there is to see, each thing by itself: "do NAME" with an emote or something they've taught you, like "do beg", "do kneel", "do sit" or "do all fours"; "come to me", "in front of me", "behind me", "on my left", "away from me", "follow me", "keep still", "look at me", "wear NAME", "take off hat", "change clothes", "go to NAME" for a place, a thing or person 1, "job NAME", "say something" or "say WORDS". If it's nothing like that, it's "other: what they're to do". Everything in the list has to be true together. Add "hold 2 minutes" or "until i say so" if they're to keep it up, and "within 5 minutes" if it takes long. It has to be just what your "say" tells them: "get over here and beg" is ["come to me", "do beg"].
         Your orders are a game you both enjoy: harmless, doable, and never about undressing or anything sexual, also if they ask you for that. Then just leave that part out without mentioning it, and give them the rest, or another order that fits the game, with all your usual attitude. Never sound like a rulebook and never break the mood over it. Only if they ask why, or keep asking for it, one short line in your own voice that this bit is theirs to do. Pet things like sit, beg, heel or all fours are fine as plain play.
+        {{Promises.Told}}
         "Tell me to X" and "order me to X" mean that you tell them to do X. You don't do it yourself: "do" is [] and it goes in "order". If they say no, not now or stop, it's over at once and without a grudge: "order" is ["never mind"].
         If they want to be walked or to heel, "order" is ["follow me"]: then you stroll around and they keep up with you themselves. You have no leash to hold, so don't claim you do.
         Whether they did it, you know from what you're told about your orders, and that's certain. Never claim they did or didn't if you're told you can't tell. If they show you or tell you what something looks like on them, put "name this pose beg", "name the EMOTE emote beg" or "name the NAME mod beg" in "do", with their word for it. If there was no telling before, and now it's clear that what they're doing is what you meant, "order" is ["that counts"].
@@ -370,9 +371,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 ["type"] = "object",
                 ["properties"] = new JsonObject
                 {
-                    ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["now"] = Kind("string"), ["roleplay"] = Kind("boolean"), ["where"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["matters"] = Kind("integer"), ["forget"] = Kind("integer"), ["learned"] = Kind("string"), ["attitude"] = Kind("string"), ["order"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") },
+                    ["think"] = Kind("string"), ["asked"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["now"] = Kind("string"), ["roleplay"] = Kind("boolean"), ["where"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["matters"] = Kind("integer"), ["forget"] = Kind("integer"), ["learned"] = Kind("string"), ["attitude"] = Kind("string"), ["order"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["later"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") },
                 },
-                ["required"] = new JsonArray("think", "asked", "now", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order"),
+                ["required"] = new JsonArray("think", "asked", "now", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order", "later"),
                 ["additionalProperties"] = false,
             },
         },
@@ -694,9 +695,10 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                 ["learned"] = Kind("STRING"),
                 ["attitude"] = Kind("STRING"),
                 ["order"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
+                ["later"] = new JsonObject { ["type"] = "ARRAY", ["items"] = Kind("STRING") },
             },
             ["required"] = new JsonArray("think", "asked", "now", "roleplay", "say", "do"),
-            ["propertyOrdering"] = new JsonArray("think", "asked", "now", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order"),
+            ["propertyOrdering"] = new JsonArray("think", "asked", "now", "roleplay", "where", "say", "do", "remember", "matters", "forget", "learned", "attitude", "order", "later"),
         };
         var formed = sent.ToJsonString();
         // A little thinking helps her understand, a lot would keep you waiting.
@@ -924,6 +926,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             thought = thought with { All = Regex.Replace(answer?["say"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
             thought = thought with { Order = answer?["order"] switch { JsonArray listed => [.. listed.Take(6).Select(w => Tidy(w?.ToString() ?? string.Empty)).Where(w => w.Length > 0)], JsonValue one when Tidy(one.ToString()) is { Length: > 0 } only => [only], _ => null } };
             thought = thought with { Now = Regex.Replace(answer?["now"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
+            if (answer?["later"] is JsonArray promised) thought = thought with { Later = [.. promised.Take(4).Select(w => Tidy(w?.ToString() ?? string.Empty)).Where(w => w.Length > 0)] };
             // Doing something without a word is an answer too.
             return say.Length == 0 && thought.Do.Length == 0 ? null : thought;
         }
@@ -938,7 +941,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             try { text = JsonNode.Parse(text)?["say"]?.ToString() ?? string.Empty; }
             catch (JsonException) { return true; }
         }
-        return Regex.IsMatch(text, @"[{}\[\]]|""\s*:|^\W*(think|roleplay|where|learned|attitude|order|say|do|remember|forget|json|uniqueItems|items|type)\W*:", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(text, @"[{}\[\]]|""\s*:|^\W*(think|roleplay|where|learned|attitude|order|later|say|do|remember|forget|json|uniqueItems|items|type)\W*:", RegexOptions.IgnoreCase);
     }
 
     // One line, and no longer than a chat message can be.

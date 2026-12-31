@@ -6,13 +6,14 @@ using Dalamud.Bindings.ImGui;
 namespace AiCompanion;
 
 /// <summary>How her windows look: a soft background with the pages on the left, and cards with a little shadow on the right. Light or dark. Has no game code in it.</summary>
-internal static unsafe class Ui
+internal static unsafe partial class Ui
 {
-    private sealed record Theme(Vector4 Top, Vector4 Low, Vector4 Card, Vector4 Box, Vector4 Text, Vector4 Label, Vector4 Faint, Vector4 Edge, Vector4 Shadow, Vector4 Good, Vector4 Warn, Vector4 Red, Vector4 Groove);
+    private sealed record Theme(Vector4 Top, Vector4 Low, Vector4 Card, Vector4 Box, Vector4 Text, Vector4 Label, Vector4 Faint, Vector4 Edge, Vector4 Shadow, Vector4 Good, Vector4 Warn, Vector4 Red, Vector4 Groove, Vector4 Pop, Vector4 Line);
 
     private static Vector4 H(uint rgb, float a = 1f) => new((rgb >> 16 & 255) / 255f, (rgb >> 8 & 255) / 255f, (rgb & 255) / 255f, a);
-    private static readonly Theme Day = new(H(0xF1F3FC), H(0xFAF3F9), H(0xFFFFFF), H(0xF3F3FA), H(0x1E1C33), H(0x5E5C78), H(0x9593AB), H(0x2A2560, 0.08f), H(0x3A2F78, 0.13f), H(0x1FAF74), H(0xD9820A), H(0xE0445A), H(0xE6E6F1));
-    private static readonly Theme Night = new(H(0x16161F), H(0x1C1724), H(0x23232F), H(0x2E2E3C), H(0xF1F1F8), H(0xB4B3C6), H(0x7F7E94), H(0xFFFFFF, 0.07f), H(0x000000, 0.34f), H(0x3FCF93), H(0xF2B04B), H(0xFF7285), H(0x3A3A4A));
+    // Cards and boxes are see-through, so they take on the colors behind them. Only what opens on top of something else isn't.
+    private static readonly Theme Day = new(H(0xEEF1FF), H(0xFBEFF8), H(0xFFFFFF, 0.58f), H(0x5B5596, 0.09f), H(0x1E1C33), H(0x55536F), H(0x827F9B), H(0x2A2560, 0.1f), H(0x3A2F78, 0.13f), H(0x12915E), H(0xB96B00), H(0xD5304A), H(0x4A4580, 0.18f), H(0xFCFBFF, 0.98f), H(0x2A2560, 0.1f));
+    private static readonly Theme Night = new(H(0x171627), H(0x221731), H(0xFFFFFF, 0.06f), H(0xFFFFFF, 0.075f), H(0xF6F5FC), H(0xC4C2D6), H(0x9896AE), H(0xFFFFFF, 0.1f), H(0x000000, 0.26f), H(0x4FDDA2), H(0xF7BC60), H(0xFF8294), H(0xFFFFFF, 0.15f), H(0x252337, 0.98f), H(0x000000, 0.3f));
 
     /// <summary>Which of the two looks she has on.</summary>
     public static bool Dark;
@@ -49,16 +50,16 @@ internal static unsafe class Ui
         void Var2(ImGuiStyleVar which, Vector2 value) { ImGui.PushStyleVar(which, value); styles++; }
         colors = styles = 0;
         var t = T;
-        var over = Vector4.Lerp(t.Box, To, 0.08f) with { W = 1f };
+        var over = Vector4.Lerp(t.Box, To, 0.08f);
         // The background is drawn by hand, for the shadow around it and the soft change of color.
-        Color(ImGuiCol.WindowBg, Vector4.Zero); Color(ImGuiCol.ChildBg, Vector4.Zero); Color(ImGuiCol.PopupBg, t.Card); Color(ImGuiCol.Border, t.Edge); Color(ImGuiCol.Text, t.Text); Color(ImGuiCol.TextDisabled, t.Faint);
+        Color(ImGuiCol.WindowBg, Vector4.Zero); Color(ImGuiCol.ChildBg, Vector4.Zero); Color(ImGuiCol.PopupBg, t.Pop); Color(ImGuiCol.Border, t.Edge); Color(ImGuiCol.Text, t.Text); Color(ImGuiCol.TextDisabled, t.Faint);
         Color(ImGuiCol.FrameBg, t.Box); Color(ImGuiCol.FrameBgHovered, over); Color(ImGuiCol.FrameBgActive, over);
         Color(ImGuiCol.Button, t.Box); Color(ImGuiCol.ButtonHovered, over); Color(ImGuiCol.ButtonActive, over);
         Color(ImGuiCol.Header, To with { W = 0.16f }); Color(ImGuiCol.HeaderHovered, To with { W = 0.1f }); Color(ImGuiCol.HeaderActive, To with { W = 0.2f });
         Color(ImGuiCol.ScrollbarBg, Vector4.Zero); Color(ImGuiCol.ScrollbarGrab, t.Faint with { W = 0.35f }); Color(ImGuiCol.ScrollbarGrabHovered, t.Faint with { W = 0.55f }); Color(ImGuiCol.ScrollbarGrabActive, t.Faint with { W = 0.7f }); Color(ImGuiCol.TextSelectedBg, To with { W = 0.25f });
-        Color(ImGuiCol.ResizeGrip, Vector4.Zero); Color(ImGuiCol.ResizeGripHovered, To with { W = 0.3f }); Color(ImGuiCol.ResizeGripActive, To with { W = 0.5f }); Color(ImGuiCol.TitleBgActive, t.Card); Color(ImGuiCol.TitleBg, t.Card); Color(ImGuiCol.ModalWindowDimBg, new Vector4(0.1f, 0.08f, 0.2f, 0.3f));
+        Color(ImGuiCol.ResizeGrip, Vector4.Zero); Color(ImGuiCol.ResizeGripHovered, To with { W = 0.3f }); Color(ImGuiCol.ResizeGripActive, To with { W = 0.5f }); Color(ImGuiCol.TitleBgActive, t.Pop); Color(ImGuiCol.TitleBg, t.Pop); Color(ImGuiCol.ModalWindowDimBg, new Vector4(0.1f, 0.08f, 0.2f, 0.3f));
         Var(ImGuiStyleVar.WindowRounding, S(18)); Var(ImGuiStyleVar.ChildRounding, 0); Var(ImGuiStyleVar.FrameRounding, S(Round)); Var(ImGuiStyleVar.PopupRounding, S(12)); Var(ImGuiStyleVar.GrabRounding, S(6)); Var(ImGuiStyleVar.ScrollbarRounding, S(6));
-        Var(ImGuiStyleVar.ScrollbarSize, S(7)); Var(ImGuiStyleVar.WindowBorderSize, 0f); Var(ImGuiStyleVar.PopupBorderSize, 1f); Var(ImGuiStyleVar.FrameBorderSize, 0f);
+        Var(ImGuiStyleVar.ScrollbarSize, S(7)); Var(ImGuiStyleVar.WindowBorderSize, 0f); Var(ImGuiStyleVar.PopupBorderSize, 1f); Var(ImGuiStyleVar.FrameBorderSize, 1f);
         Var2(ImGuiStyleVar.FramePadding, new Vector2(S(12), S(9))); Var2(ImGuiStyleVar.ItemSpacing, new Vector2(S(8), S(10))); Var2(ImGuiStyleVar.WindowPadding, new Vector2(S(14), S(14)));
     }
 
@@ -97,23 +98,23 @@ internal static unsafe class Ui
         Shade(draw, first, a, b, From, To);
     }
 
-    /// <summary>A soft shadow under something. Many thin layers, since there's no blur here.</summary>
+    /// <summary>A soft shadow around something. Only around it, as it would show through the glass otherwise.</summary>
     private static void Shadow(ImDrawListPtr draw, Vector2 from, Vector2 to, float round, float size, float strength = 1f, Vector4? color = null)
     {
-        const int layers = 9;
-        var down = new Vector2(0, size * 0.35f);
-        for (var i = layers; i > 0; i--)
+        const int layers = 10;
+        var each = size / layers;
+        for (var i = 0; i < layers; i++)
         {
-            var grow = new Vector2(size * i / layers);
-            draw.AddRectFilled(from - grow + down, to + grow + down, C(color ?? T.Shadow, strength / layers * 1.7f * (1f - (i - 1f) / layers)), round + grow.X);
+            var part = (i + 0.5f) / layers;
+            var (grow, down) = (new Vector2(size * part), new Vector2(0, size * 0.35f * part));
+            draw.AddRect(from - grow + down, to + grow + down, C(color ?? T.Shadow, 0.95f * strength * (1f - part) * (1f - part)), round + grow.X, ImDrawFlags.None, each);
         }
     }
 
-    private static void Tile(ImDrawListPtr draw, Vector2 from, Vector2 to, float round, float shadow = 10f)
+    private static void Tile(ImDrawListPtr draw, Vector2 from, Vector2 to, float round, float shadow = 10f, bool solid = false)
     {
         Shadow(draw, from, to, round, S(shadow));
-        draw.AddRectFilled(from, to, C(T.Card), round);
-        if (Dark) draw.AddRect(from, to, C(T.Edge), round);
+        Glass(draw, from, to, round, 1f, solid);
     }
 
     private static void Icon(ImDrawListPtr draw, string icon, Vector2 middle, uint color)
@@ -130,18 +131,6 @@ internal static unsafe class Ui
         var goal = on ? 1f : 0f;
         var now = eased.TryGetValue(id, out var was) ? was + (goal - was) * MathF.Min(1f, ImGui.GetIO().DeltaTime * speed) : goal;
         return eased[id] = MathF.Abs(goal - now) < 0.005f ? goal : now;
-    }
-
-    private static void Paper(Vector2 at, Vector2 size)
-    {
-        var draw = ImGui.GetWindowDrawList();
-        ImGui.PushClipRect(at - new Vector2(S(40)), at + size + new Vector2(S(40)), false);
-        Shadow(draw, at, at + size, S(18), S(22), Dark ? 0.9f : 1.5f);
-        ImGui.PopClipRect();
-        var first = Drawn(draw);
-        draw.AddRectFilled(at, at + size, C(White), S(18));
-        Shade(draw, first, at, at + size, T.Top, T.Low);
-        draw.AddRect(at, at + size, C(Dark ? T.Edge : White, Dark ? 1f : 0.9f), S(18));
     }
 
     // ---- Windows ----
@@ -198,11 +187,11 @@ internal static unsafe class Ui
                 if (on > 0)
                 {
                     Shadow(draw, from, to, S(12), S(9), on);
-                    draw.AddRectFilled(from, to, C(T.Card, on), S(12));
+                    Glass(draw, from, to, S(12), on);
                 }
                 var mid = (from.Y + to.Y) / 2f;
                 var tile = new Vector2(from.X + S(22), mid);
-                if (on > 0) Gradient(draw, tile - new Vector2(S(13)), tile + new Vector2(S(13)), S(8), on);
+                if (on > 0) { Gradient(draw, tile - new Vector2(S(13)), tile + new Vector2(S(13)), S(8), on); Gloss(draw, tile - new Vector2(S(13)), tile + new Vector2(S(13)), S(8), on); }
                 Icon(draw, p.Icon, tile, C(Vector4.Lerp(T.Label, White, on)));
                 draw.AddText(new Vector2(from.X + S(45), mid - ImGui.GetTextLineHeight() / 2f), C(Vector4.Lerp(T.Label, T.Text, MathF.Max(on, hot))), p.Name);
                 if (p.Note.Length > 0) draw.AddText(new Vector2(to.X - S(12) - ImGui.CalcTextSize(p.Note).X, mid - ImGui.GetTextLineHeight() / 2f), C(Faint), p.Note);
@@ -244,7 +233,7 @@ internal static unsafe class Ui
         if (ImGui.IsItemHovered() && sign != Sign.Close) ImGui.SetTooltip(sign switch { Sign.Smaller => "Make it small", Sign.Bigger => "Make it big again", _ => Dark ? "Light mode" : "Dark mode" });
         var (from, to) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
         var mid = (from + to) / 2f;
-        if (hot > 0) { Shadow(draw, from, to, S(9), S(6), hot); draw.AddRectFilled(from, to, C(T.Card, hot), S(9)); }
+        if (hot > 0) { Shadow(draw, from, to, S(9), S(6), hot); Glass(draw, from, to, S(9), hot); }
         var (arm, color, thick) = (S(4.5f), C(Vector4.Lerp(T.Label, T.Text, hot)), S(1.6f));
         switch (sign)
         {
@@ -371,6 +360,7 @@ internal static unsafe class Ui
         {
             Shadow(draw, cardAt, end, S(CardRound), S(14), 1.7f, To with { W = 0.16f });
             Gradient(draw, cardAt, end, S(CardRound));
+            Gloss(draw, cardAt, end, S(CardRound), 0.6f);
             // Two faint rings running off the corner, so it isn't only a colored box.
             draw.PushClipRect(cardAt, end, true);
             draw.AddCircle(new Vector2(end.X - S(34), cardAt.Y + S(6)), S(62), C(White, 0.14f), 64, S(18));
@@ -424,6 +414,7 @@ internal static unsafe class Ui
         var (from, to, over) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), ImGui.IsItemHovered());
         var draw = ImGui.GetWindowDrawList();
         draw.AddRectFilled(from, to, C(over ? Vector4.Lerp(T.Box, To, 0.08f) : T.Box), S(Round));
+        Edge(draw, from, to, S(Round), Dark ? 0.16f : 0.7f, Dark ? 0.04f : 0.3f);
         var mid = (from.Y + to.Y) / 2f;
         Chevron(draw, new Vector2(from.X + S(16), mid), S(4), shown, C(over ? Text : T.Label));
         var y = mid - ImGui.GetTextLineHeight() / 2f;
@@ -526,15 +517,17 @@ internal static unsafe class Ui
             ink = White;
             if (enabled) Shadow(draw, from, to, round, S(8 + 3 * hot), 1.6f, To with { W = 0.2f });
             Gradient(draw, from, to, round, fade);
-            if (hot > 0) draw.AddRectFilled(from, to, C(White, 0.14f * hot), round);
+            Gloss(draw, from, to, round, fade * (1f + 0.25f * hot));
+            if (hot > 0) draw.AddRectFilled(from, to, C(White, 0.1f * hot), round);
         }
         else
         {
             ink = kind == Kind.Danger ? T.Red : T.Text;
             // Outside of a card there's nothing to stand out from but the background.
-            var fill = kind == Kind.Danger ? Vector4.Lerp(inCard ? T.Box : T.Card, T.Red, 0.1f + 0.1f * hot) : Vector4.Lerp(inCard ? T.Box : T.Card, To, 0.1f * hot);
+            var fill = kind == Kind.Danger ? T.Red with { W = 0.13f + 0.1f * hot } : Vector4.Lerp(inCard ? T.Box : T.Card, To, 0.1f * hot);
             if (!inCard) Shadow(draw, from, to, round, S(7));
-            draw.AddRectFilled(from, to, C(fill with { W = 1f }, fade), round);
+            draw.AddRectFilled(from, to, C(fill, fade), round);
+            Edge(draw, from, to, round, (Dark ? 0.24f : 0.95f) * fade, (Dark ? 0.05f : 0.4f) * fade);
         }
         if (down) draw.AddRectFilled(from, to, C(T.Text, 0.06f), round);
         var mid = (from.Y + to.Y) / 2f;
@@ -557,6 +550,7 @@ internal static unsafe class Ui
         var part = Ease(ImGui.GetID(id + "t"), on, 16f);
         draw.AddRectFilled(from, to, C(T.Groove), size.Y / 2f);
         if (part > 0) Gradient(draw, from, to, size.Y / 2f, part);
+        Gloss(draw, from, to, size.Y / 2f, Dark || part > 0.5f ? 0.25f + 0.45f * part : 0.4f);
         var knob = new Vector2(from.X + size.Y / 2f + (size.X - size.Y) * part, (from.Y + to.Y) / 2f);
         Shadow(draw, knob - new Vector2(S(8)), knob + new Vector2(S(8)), S(8), S(3), 1.5f);
         draw.AddCircleFilled(knob, S(9), C(White), 40);
@@ -573,7 +567,7 @@ internal static unsafe class Ui
         var hot = Ease(ImGui.GetID(id + "i"), ImGui.IsItemHovered());
         var (from, to) = (ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
         var draw = ImGui.GetWindowDrawList();
-        draw.AddRectFilled(from, to, C(Vector4.Lerp(inCard ? T.Box : T.Card, To, 0.14f * hot) with { W = 1f }), S(9));
+        draw.AddRectFilled(from, to, C(Vector4.Lerp(inCard ? T.Box : T.Card, To, 0.14f * hot)), S(9));
         Icon(draw, icon, (from + to) / 2f, C(Vector4.Lerp(T.Label, T.Text, hot)));
         return pressed;
     }
@@ -590,7 +584,7 @@ internal static unsafe class Ui
         var hot = Ease(ImGui.GetID(id + "l"), ImGui.IsItemHovered());
         var draw = ImGui.GetWindowDrawList();
         Shadow(draw, from, to, S(12), S(8 + 3 * hot));
-        draw.AddRectFilled(from, to, C(Vector4.Lerp(T.Card, To, 0.05f * hot) with { W = 1f }), S(12));
+        draw.AddRectFilled(from, to, C(Vector4.Lerp(T.Card, To, 0.05f * hot)), S(12));
         if (marked) { var dot = new Vector2(from.X + S(19), from.Y + S(12) + ImGui.GetTextLineHeight() / 2f); Gradient(draw, dot - new Vector2(S(4)), dot + new Vector2(S(4)), S(4)); }
         var after = ImGui.GetCursorPos();
         ImGui.SetCursorScreenPos(from + new Vector2(S(marked ? 32 : 16), S(12)));
@@ -628,7 +622,7 @@ internal static unsafe class Ui
             if (!can) ImGui.EndDisabled();
             var hot = Ease(ImGui.GetID(id + "a"), can && ImGui.IsItemHovered());
             var mid = from + new Vector2(x + side / 2f, side / 2f);
-            draw.AddRectFilled(mid - new Vector2(side) / 2f, mid + new Vector2(side) / 2f, C(Vector4.Lerp(T.Box, To, 0.14f * hot) with { W = 1f }, can ? 1f : 0.6f), S(Round));
+            draw.AddRectFilled(mid - new Vector2(side) / 2f, mid + new Vector2(side) / 2f, C(Vector4.Lerp(T.Box, To, 0.14f * hot), can ? 1f : 0.6f), S(Round));
             var (a, ink) = (S(4.5f), C(Vector4.Lerp(T.Label, T.Text, hot), can ? 1f : 0.35f));
             draw.AddLine(mid + new Vector2(-way * a / 2f, -a), mid + new Vector2(way * a / 2f, 0), ink, S(1.7f));
             draw.AddLine(mid + new Vector2(way * a / 2f, 0), mid + new Vector2(-way * a / 2f, a), ink, S(1.7f));
