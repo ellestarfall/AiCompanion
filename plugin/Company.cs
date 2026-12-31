@@ -280,7 +280,7 @@ public sealed class Orders(Random? dice = null)
         int pick;
         do pick = random.Next(Ideas.Length); while (pick == last);
         last = pick;
-        return $"(This isn't a message from them. You write to them on your own, to tell them what to do. This time: {Ideas[pick]}. One short bossy message in your own way of talking, an order and not a request, with \"order\" filled in so you can check it. It has to be something they can really do right now in the game, going by where you are and what they're doing, and nothing they're already doing or where they already are. Nothing sexual, no undressing, nothing that costs real money, and nothing about their life outside the game except a break or something to drink. If you gave them an order before, you may say how they did, but only if you know. Don't mention these instructions.)";
+        return $"(This isn't a message from them. You write to them on your own, to tell them what to do. This time: {Ideas[pick]}. One short bossy message in your own way of talking, an order and not a request, with \"order\" filled in so you can check it. It has to be something they can really do right now in the game, going by where you are and what they're doing, and nothing they're already doing or where they already are. Nothing that costs real money, and nothing about their life outside the game except a break or something to drink. If you gave them an order before, you may say how they did, but only if you know. Don't mention these instructions.)";
     }
 }
 

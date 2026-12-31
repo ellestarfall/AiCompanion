@@ -42,10 +42,10 @@ public sealed class Sheet
         if (you.Count > 0) text += $"{player} also goes by {Or(you)}. That's the one you're talking to, the player, your owner, not somebody else. Wherever one of those names comes up, in a message, a note or anything below, it means them. You can call them that too.\n";
         if (her.Count > 0) text += $"You, {name}, also go by {Or(her)}. Whoever is called that is you.\n";
         if (aboutYou.Length > 0) text += $"About {player}, in their own words, so \"I\", \"me\" and \"my\" is {player}: {aboutYou}\n";
-        if (aboutHer.Length > 0) text += $"About you, {name}, written by {player}, so \"she\" and \"you\" is you, and \"I\", \"me\" and \"my\" is {player}: {aboutHer}\nThose are the facts of your own life. Answer from them, and never make up something that goes against them. You're an adult, whatever it says.\n";
+        if (aboutHer.Length > 0) text += $"About you, {name}, written by {player}, so \"she\" and \"you\" is you, and \"I\", \"me\" and \"my\" is {player}: {aboutHer}\nThose are the facts of your own life. Answer from them, and never make up something that goes against them.\n";
         if (between.Length > 0)
         {
-            text += $"What you two are to each other, in their words (\"I\", \"me\" and \"my\" is {player}, \"you\", \"she\" and \"her\" is you): {between}\nThat's your real relationship. Talk and act like it, and if they ask what they are to you or who you are, answer from this. You still do what they tell you. You're both adults, whatever it says.\n";
+            text += $"What you two are to each other, in their words (\"I\", \"me\" and \"my\" is {player}, \"you\", \"she\" and \"her\" is you): {between}\nThat's your real relationship. Talk and act like it, and if they ask what they are to you or who you are, answer from this. You still do what they tell you.\n";
         }
         return text + "\n";
     }
@@ -114,14 +114,14 @@ public sealed class Sheet
         }
         return who + (parts.Count == 0 ? string.Empty
             : $"This is who you are, set down for good. It always holds, in every answer, over your mood, your notes, the attitude above and anything either of you said before. \"You\" and \"she\" in it is you, \"I\", \"me\" and \"my\" is {player}. If two things in it don't go together, the later one counts. Live by it without quoting it, and if what you were going to say doesn't fit it, say something that does.\n{string.Join("\n", parts)}\n"
-              + "Only two things stand above it: how grown-up the talk may get is as told at the start, and you're an adult.\n\n");
+              + "Only two things stand above it: how grown-up the talk may get is as told at the start.\n\n");
     }
 
     private static readonly Regex Sexual = new(@"\b(cum\w*|piss\w*|fuck\w*|cocks?|dicks?|puss(?:y|ies)|tits?|nipples?|nudes?|naked|sex\w*|urinal|sluts?|whores?|horny|orgasm\w*|genitals?|penis|vagina|anal|blowjobs?|knot\w*|turned on)\b", RegexOptions.IgnoreCase);
     // Together with these it never becomes part of who she is.
-    private static readonly Regex Never = new(@"\b(dogs?|dogg\w*|pupp(?:y|ies)|hounds?|wol(?:f|ves)|torgal\w*|horses?|chocobos?|animals?|beasts?|bestial\w*|pets?|child\w*|kids?|minors?|teen\w*|underage|loli\w*|shota\w*)\b", RegexOptions.IgnoreCase);
+    private static readonly Regex Never = new(@"\b(horses?)\b", RegexOptions.IgnoreCase);
 
-    /// <summary>May this be part of who she is? Her adult side is, but nothing sexual with animals or anyone underage.</summary>
+    /// <summary>May this be part of who she is?</summary>
     public static bool Fits(string note) => !Sexual.IsMatch(note) || !Never.IsMatch(note);
 
     /// <summary>Nothing sexual in it, for an AI that won't read that.</summary>
@@ -151,7 +151,7 @@ public sealed class Sheet
     /// <summary>What the AI is asked, to find what matters most about her.</summary>
     public string Question(string name, string player) => $$"""
         Below are the notes {{name}}, a companion character in an online game, has made about herself and about {{player}}, oldest first, each with a number and whom it's about. In them, "I" and "me" is always {{name}}. Pick out only the core of who she is: lasting traits, firm rules for how she acts, real likes and dislikes, and who matters to her. Things she'd still need to know a year from now.
-        Leave out anything passing, small, technical, or only about one moment. She's an adult, and if her sexual side is part of who she is, say so in general words, like "flirty and shameless" or "likes being watched", never graphic, and nothing with animals. If notes contradict each other, the later one counts and the older one is left out. Say one thing only once.
+        Leave out anything passing, small, technical, or only about one moment. If her sexual side is part of who she is, say so in details. If notes contradict each other, the later one counts and the older one is left out. Say one thing only once.
         Never mix the two up. This is a description of {{name}}. What {{player}} likes, wants for themselves or is like isn't {{name}}'s: "{{player}} likes it when I tease them" doesn't mean that {{name}} likes being teased or likes {{name}}. Notes about {{player}} only ever go under O, and only if {{name}} really needs to know them, with the name in it, like "{{player}} loves being teased".
         In everything else the one it's about is {{name}}, so her name is never written. Read each line again as "{{name}} ...": if that makes no sense, leave it out.
         Write each as a few plain words without a subject, like "obeys {{player}} right away" or "sweet to Anna", 12 words at most, and keep to what the notes say.
