@@ -144,7 +144,7 @@ public sealed class Persona(int seed = 0)
     {
         var most = Math.Abs(room);
         var scene = rpMode == 2
-            ? $"Stay in character at all times. Only wrap physical actions in *asterisks*; write normal spoken dialogue plainly without asterisks. Aim for up to about {Math.Max(30, most / 6)} words, never deciding what they do, say or feel. Address them as \"you\" and yourself as \"i\"."
+            ? $"Stay in character at all times. Only wrap physical actions in *asterisks*; write normal spoken dialogue plainly without asterisks. Aim for up to about {Math.Max(30, most / 6)} words. Add something new to the scene each time, and never repeat your earlier lines or actions, never deciding what they do, say or feel. Address them as \"you\" and yourself as \"i\"."
             : $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel. You're writing to them, also between the asterisks: there too they're \"you\" and you're \"i\", so \"*waits where you left me*\", and never their name, \"she\" or \"her\" for either of you.";
         var plain = $"{chat}, no asterisks and no describing what you do, even if earlier messages had that.";
         return room > 0 ? $"This is roleplay, so \"roleplay\" is true and it's longer than usual: {scene}"
@@ -392,6 +392,36 @@ public sealed class Persona(int seed = 0)
         kept = [.. kept.OrderByDescending(k => count[k])];
         return ([.. kept.Where(k => !In(wanted, k)).Take(6)], [.. kept.Where(k => In(wanted, k) && count[k] * 2 > lines.Count && count[k] > 4).Take(3)]);
     }
+
+    /// <summary>Is this nearly what she said before? Same words in the same order, give or take a few.</summary>
+    public static bool Alike(string line, string before)
+    {
+        static string[] Words(string s) => [.. Regex.Matches(s.ToLowerInvariant().Replace("’", "'"), @"[\p{L}\p{N}']+").Select(m => m.Value)];
+        var (a, b) = (Words(line), Words(before));
+        if (a.Length == 0 || b.Length == 0) return false;
+        // "Yes" and "hehe" may come back as often as they like.
+        if (a.SequenceEqual(b)) return line.Trim().Length >= 15;
+        if (Math.Min(a.Length, b.Length) < 4) return false;
+        // The longest run of words they share, with gaps.
+        var row = new int[b.Length + 1];
+        foreach (var w in a)
+        {
+            var corner = 0;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var up = row[j];
+                row[j] = w == b[j - 1] ? corner + 1 : Math.Max(up, row[j - 1]);
+                corner = up;
+            }
+        }
+        var shared = 2f * row[b.Length] / (a.Length + b.Length);
+        // In a short line one other word can change everything.
+        return shared >= (Math.Min(a.Length, b.Length) < 7 ? 0.8f : 0.7f);
+    }
+
+    /// <summary>Did you ask her to say something again? Then she may.</summary>
+    public static bool WantsAgain(string message) => Regex.IsMatch(message, @"\b(repeat (it|that|this|after)|say (it|that|this)|again|come again|what did (you|u) (just )?say)\b", RegexOptions.IgnoreCase)
+        && !Regex.IsMatch(message, @"\b(stop|don'?t|dont|quit|keep|kept|why|not|same)\b", RegexOptions.IgnoreCase);
 
     private static bool Plain(string word) => word.Length < 3 || Small.Contains($" {word} ") || word is "was" or "were" or "are" or "has" or "had" or "have" or "not" or "dont" or "don't" or "can" or "cant" or "can't" or "will" or "would" or "what" or "when" or "who" or "how" or "why" or "that's" or "thats" or "she" or "her" or "him" or "his" or "they" or "them" or "all" or "any" or "too" or "much" or "more" or "than" or "from" or "about" or "been" or "being" or "really" or "lol" or "one" or "out" or "off" or "even" or "because" or "cause" or "cuz" or "if" or "don" or "know" or "think" or "want" or "say" or "said" or "you're" or "youre" or "won't" or "didn't" or "still" or "only" or "there" or "here" or "some" or "something" or "very" or "well" or "let" or "see" or "look" or "might" or "could" or "should" or "where";
 

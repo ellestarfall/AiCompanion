@@ -308,18 +308,44 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         catch (JsonException) { return string.Empty; }
     }).Where(s => s.Length > 0).ToList();
 
+    /// <summary>What the AI gets to see of the chat: of lines of hers that are nearly the same, only the last. Seeing them over and over is what makes her go on like that.</summary>
+    /// <param name="copied">What she just came up with, if that was a copy. Then none of the lines like it are shown.</param>
+    private static List<Memory.Line> Unlike(List<Memory.Line> talk, string? copied)
+    {
+        var seen = new List<string>();
+        if (!string.IsNullOrEmpty(copied)) seen.Add(copied);
+        var kept = new List<Memory.Line>();
+        for (var i = talk.Count - 1; i >= 0; i--)
+        {
+            if (talk[i].Hers && Lines([talk[i]]).FirstOrDefault() is { } line)
+            {
+                if (seen.Any(s => Persona.Alike(line, s)))
+                {
+                    // She spoke up by herself: the cue for it goes as well.
+                    if (i > 0 && talk[i - 1].Own) i--;
+                    continue;
+                }
+                seen.Add(line);
+            }
+            kept.Add(talk[i]);
+        }
+        kept.Reverse();
+        while (kept.Count > 1 && kept[0].Hers) kept.RemoveAt(0);
+        return kept;
+    }
+
     private string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}{memory.Since(n)}")))}\n\n{past}{Picture()}Right now: {Sorted(scene)}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
-    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false)
+    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false, int copies = 0)
         => route.How switch
         {
             Service.Google => googleBody,
-            Service.Horde => ForHorde(route, rules, now, said),
-            _ => ForOthers(route, how, rules, now, said, retry, simple),
+            Service.Horde => ForHorde(route, rules, now, said, copies),
+            _ => ForOthers(route, how, rules, now, said, retry, simple, copies),
         };
 
     /// <summary>KoboldAI-style prompt body for AI Horde's async /generate/text/async endpoint.</summary>
-    private static string ForHorde(Route route, string rules, string now, List<Memory.Line> said)
+    private static string ForHorde(Route route, string rules, string now, List<Memory.Line> said, int copies = 0)
     {
         var talk = said.TakeLast(16).ToList();
         while (talk.Count > 1 && talk[0].Hers) talk.RemoveAt(0);
@@ -344,9 +370,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 ["n"] = 1,
                 ["max_length"] = 700,
                 ["max_context_length"] = 4096,
-                ["temperature"] = 0.7,
+                ["temperature"] = copies switch { 0 => 0.7, 1 => 0.9, _ => 1.0 },
                 ["top_p"] = 0.9,
-                ["rep_pen"] = 1.1,
+                ["rep_pen"] = copies switch { 0 => 1.1, 1 => 1.15, _ => 1.2 },
                 ["stop_sequence"] = new JsonArray("### User:", "### System:", "\n### "),
             },
             ["trusted_workers"] = false,
@@ -357,7 +383,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     }
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
-    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false)
+    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false, int copies = 0)
     {
         var (model, any) = (route.Model, route.How == Service.Open);
         var talk = said.TakeLast(route.How == Service.Meta || any && route.Access.Paid ? RememberMuse : RememberGroq).ToList();
@@ -375,11 +401,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             if (how == 0 && route.Access.Company == "openai") whole["reasoning_effort"] = "low";
             if (how <= 1 && route.Access.Company == "openrouter")
             {
-                whole["temperature"] = retry ? 0.85 : 0.7;
+                whole["temperature"] = copies switch { 0 => retry ? 0.85 : 0.7, 1 => 0.95, _ => 1.05 };
                 if (retry)
                 {
-                    whole["frequency_penalty"] = 0.15;
-                    whole["presence_penalty"] = 0.15;
+                    // Harder each time she only came up with a copy of herself.
+                    whole["frequency_penalty"] = copies switch { 0 => 0.15, 1 => 0.35, _ => 0.5 };
+                    whole["presence_penalty"] = copies switch { 0 => 0.15, 1 => 0.35, _ => 0.5 };
                 }
             }
             return whole.ToJsonString();
@@ -725,7 +752,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     public Task<Thought> Ask(string key, string name, string player, string scene, int bratty, string message, string emotes = "")
         => Ask(new Keys(key), name, player, scene, bratty, message, emotes);
 
-    public async Task<Thought> Ask(Keys keys, string name, string player, string scene, int bratty, string message, string emotes = "", bool retried = false, int room = 0, string? place = null)
+    public async Task<Thought> Ask(Keys keys, string name, string player, string scene, int bratty, string message, string emotes = "", bool retried = false, int room = 0, string? place = null, int copies = 0, string? copied = null)
     {
         List<Memory.Line> said = [.. memory.Recent(Remember).Where(l => !l.Hers || !IsJunk(l.Text)), new Memory.Line(false, message, Place: place)];
         var spoken = Lines(said);
@@ -734,19 +761,21 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         var notes = memory.NotesFor($"{string.Join(' ', said.TakeLast(4).Where(l => !l.Hers && !l.Own).Select(l => l.Text))} {message} {names} {memory.Now?.Text}");
         var wipes = memory.Wipes;
         while (said[0].Hers) said.RemoveAt(0);
+        var wantsAgain = Persona.WantsAgain(message);
+        var shown = wantsAgain ? said : Unlike(said, copied);
         // One attitude, out of everything that has a say in it.
         var level = AiCompanion.Attitude.Of(bratty, Lead, Self, Attitude);
         var rules = Instructions.All(name, player, Persona.Character(), Manners.For(Open), emotes, string.Join(", ", Actions), level.Lead, RpMode, CasualTyping, SimpleJson);
         var echo = Persona.PicksUp(message, spoken.LastOrDefault());
         var about = echo.Length > 0 ? $" They're picking up your own words: you said \"{spoken[^1]}\", and now they ask about \"{echo}\". Tell them what you meant by it, or that you made it up." : string.Empty;
-        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead, RpMode) + about + (retried ? " Do not repeat any of your previous messages or copy old wording from \"how things stand\"; write a completely fresh reply to their latest message, and leave \"learned\" and \"attitude\" empty unless this message explicitly changed them." : string.Empty), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
+        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead, RpMode) + about + (retried ? " Do not repeat any of your previous messages or copy old wording from \"how things stand\"; write a completely fresh reply to their latest message, and leave \"learned\" and \"attitude\" empty unless this message explicitly changed them." : string.Empty) + (copies > 1 ? " Your last tries were still too close to what you said before. Make another point, with other words and another way of building the sentence." : string.Empty), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },
-            ["contents"] = new JsonArray([.. said.Select((s, i) => (JsonNode)new JsonObject
+            ["contents"] = new JsonArray([.. shown.Select((s, i) => (JsonNode)new JsonObject
             {
                 ["role"] = s.Hers ? "model" : "user",
-                ["parts"] = new JsonArray(new JsonObject { ["text"] = s.Hers ? Loose(s.Text, s.Place) : Timed(said, i) }),
+                ["parts"] = new JsonArray(new JsonObject { ["text"] = s.Hers ? Loose(s.Text, s.Place) : Timed(shown, i) }),
             })]),
             ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 4000 },
         };
@@ -789,7 +818,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         if (mine.Count == 0) return new Thought(null, string.Empty, $"{keys.All[0].Name} doesn't say which AIs it has");
         var ready = mine.Where(m => !Rests(m)).ToList();
         var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
-        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said, retried, SimpleJson);
+        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, shown, retried, SimpleJson, copies);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         over.CancelAfter(mine.Any(m => m.How == Service.Horde || m.Access.Company == "own") ? TimeSpan.FromMinutes(3) : Patience);
         var running = new List<Task<Attempt>>();
@@ -843,7 +872,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 if (result.Blocked)
                 {
                     // Refused rather than broken. Another model would say the same, so see if it's something from earlier.
-                    if (!retried && memory.DropFailed()) return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place).ConfigureAwait(false);
+                    if (!retried && memory.DropFailed()) return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place, copies, copied).ConfigureAwait(false);
                     return new Thought(null, string.Empty, $"{result.Route.Name}'s filter wouldn't take that one", Blocked: true, Detail: result.Detail);
                 }
                 if (result.Thought is not { } thought)
@@ -859,11 +888,17 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 else if (running.Count > 0 && ++slow >= 2) { slow = 0; Rest(first, DateTime.UtcNow.AddMinutes(3)); }
                 var full = thought.Say!;
                 var letters = Roleplay.Settle(room, thought.Scene, full);
-                if (!retried && full.Length >= 15)
+                // Nearly what she said a moment ago? Another go, two at most. Compared the way you'd get to read it, as that's how the old ones were kept.
+                if (copies < 2 && !wantsAgain)
                 {
-                    var norm = Regex.Replace(full.ToLowerInvariant(), @"[\W_]+", " ").Trim();
-                    if (norm.Length > 0 && spoken.TakeLast(4).Any(prev => Regex.Replace(prev.ToLowerInvariant(), @"[\W_]+", " ").Trim() == norm))
-                        return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place).ConfigureAwait(false);
+                    var styled = Style(Persona.ToYou(full, player), message, spoken, letters);
+                    if (letters <= 0) styled = Persona.NotForYou(styled);
+                    if (spoken.TakeLast(8).Any(before => Persona.Alike(styled, before)))
+                    {
+                        var fresh = await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place, copies + 1, styled).ConfigureAwait(false);
+                        // If that didn't work out, a copy is still better than no answer.
+                        if (fresh.Say != null || stop.IsCancellationRequested || memory.Wipes != wipes) return fresh;
+                    }
                 }
                 thought = thought with { Say = Style(Persona.ToYou(full, player), message, spoken, letters), Scene = letters > 0, Detail = $"{string.Join(", ", timings)} | {(letters > 0 ? "roleplay" : "chat")}{(room < 0 ? ", her call" : string.Empty)} | she thought: {thought.Meant}{(thought.Now.Length > 0 ? $" | how things stand: {thought.Now}" : string.Empty)}" };
                 if (letters <= 0)
