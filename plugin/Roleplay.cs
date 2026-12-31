@@ -13,6 +13,8 @@ public sealed class Roleplay
 
     /// <summary>You asked for it, so it goes on until you say stop.</summary>
     public bool On { get; private set; }
+    /// <summary>0 = Auto, 1 = Normal chat only, 2 = Hybrid (always in character, asterisks only for actions), 3 = Full RP.</summary>
+    public int Mode { get; set; }
 
     /// <summary>From before a reload.</summary>
     public void Resume() => On = true;
@@ -35,16 +37,20 @@ public sealed class Roleplay
     /// <returns>How many letters she may use, zero if this is normal chat, or below zero if she should judge that herself, with that many letters if it is.</returns>
     public int Room(string message, bool touched)
     {
-        if (touched) return On ? 220 : 0;
+        if (Mode == 1) return 0;
+        var most = Math.Clamp(220 + message.Length, 280, 480);
+        if (Mode is 2 or 3) return touched ? 280 : most;
+        if (touched) return On ? 260 : 0;
         if (Regex.IsMatch(message, $@"\b(stop|end|quit|no more|enough|done with|pause) (the |this |our )?{Rp}(ing)?\b(?! ?walk)|^\W*(\(\()?ooc\b|\bout of character\b", Any))
         {
             On = false;
             return 0;
         }
+        // Quick meta corrections or bare non-RP remarks shouldn't be forced into asterisk RP.
+        if (Regex.IsMatch(message, @"^\W*(?:stop repeating|don'?t repeat|fix |reset |why (?:are you|did you|do you)|that'?s not what i)\b", Any) && !Action.IsMatch(message))
+            return 0;
         if (Regex.IsMatch(message, $@"\b(let'?s|lets|wanna|want to|want you to|start|begin|can we|can you|we should|time to|now|do some|continue|keep) (do |a |an |the |some |to )*{Rp}(ing)?\b(?! ?walk)|\b{Rp} (with me|mode|time|as|that|a scene|this)\b|^\W*{Rp}\W*$", Any)
             && !Regex.IsMatch(message, @"\b(don'?t|do not|never)\b", Any)) On = true;
-        // The more you write, the more she does.
-        var most = Math.Clamp(170 + message.Length, 220, 450);
         // You said so, or it has an action in it. Anything else depends on what it means, and that's for her to tell.
         return On || Action.IsMatch(message) ? most : -most;
     }

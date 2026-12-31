@@ -195,5 +195,5 @@ internal sealed unsafe class Sight
         return c * c;
     }
 
-    private Piece? Find(Part part, EquipmentModelId model) => pieces.Result.GetValueOrDefault((part, model.Id, model.Variant));
+    private Piece? Find(Part part, EquipmentModelId model) => pieces.IsCompletedSuccessfully ? pieces.Result.GetValueOrDefault((part, model.Id, model.Variant)) : null;
 }

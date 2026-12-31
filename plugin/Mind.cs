@@ -633,7 +633,7 @@ public sealed class Mind(Follower legs, IBody body, int seed = 0)
                 (placed, stood) = (Placed.There, legs.Position);
                 return string.Empty;
             case Wish.GetUp:
-                Set(life with { Low = false, Doing = null, Place = life.Place.Kind == At.Seat ? new Place() : life.Place }, why);
+                Set(life with { Low = false, Doing = null, Place = life.Place.Kind is At.Seat or At.Spot ? new Place() : life.Place }, why);
                 body.Do(s);
                 legs.GetUp();
                 return string.Empty;

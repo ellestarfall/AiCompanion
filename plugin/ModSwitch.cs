@@ -112,7 +112,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         string root;
         try { root = plugins.GetIpcSubscriber<string>("Penumbra.GetModDirectory").InvokeFunc(); }
         catch (Exception) { return; }
-        System.Threading.Tasks.Task.Run(() => { foreach (var f in todo) try { read[f] = Read(root, f, null); } catch (Exception) { } });
+        System.Threading.Tasks.Task.Run(() => { foreach (var f in todo) try { read[f] = Read(root, f, null); } catch (Exception e) { log.Debug(e, "Couldn't pre-read mod animations for {Folder}.", f); } });
     }
 
     private static ModFiles.Found? Read(string root, string folder, Dictionary<string, List<string>>? chosen)
@@ -167,7 +167,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         catch (Exception) { return false; }
     }
 
-    private Dictionary<string, string> authors = [], abouts = [];
+    private volatile Dictionary<string, string> authors = [], abouts = [];
 
     /// <summary>What a mod's maker wrote about it, with its tags. Null while that isn't known yet.</summary>
     public string? About(string folder) => abouts.GetValueOrDefault(folder);
@@ -197,7 +197,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
         return [.. all.Select(m => new Mods.Entry(m.Value, authors.GetValueOrDefault(m.Key, string.Empty), on.Contains(m.Key), m.Key))];
     }
 
-    private readonly Dictionary<string, string[]> changed = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> changed = [];
 
     /// <summary>The items, emotes and other things a mod changes, the way Penumbra lists them.</summary>
     public string[] Changed(string folder, string name)
@@ -231,7 +231,7 @@ internal sealed class ModSwitch(IDalamudPluginInterface plugins, IPluginLog log,
                     if (meta.RootElement.TryGetProperty("ModTags", out var tags) && tags.ValueKind == System.Text.Json.JsonValueKind.Array) about += " " + string.Join(", ", tags.EnumerateArray().Select(t => t.ToString()));
                     said[folder] = about;
                 }
-                catch (Exception) { }
+                catch (Exception e) { log.Debug(e, "Couldn't read meta.json for {Folder}.", folder); }
             }
             abouts = said;
             authors = found;

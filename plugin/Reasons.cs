@@ -96,7 +96,7 @@ public sealed class Reasons(int seed = 0)
         if (Lively) return None;
         // Something to see. Once each.
         foreach (var p in a.Near.Where(p => !p.Doing)) watched.Remove(p.Id);
-        if (a.Near.Where(p => p.Doing && !watched.Contains(p.Id)).OrderByDescending(p => p.Tie).FirstOrDefault() is { Id: not 0 } busy && (busy.Tie >= Tie.Known || Bored > 60) && Since(Whim.LookAtSomeone, 20))
+        if (a.Near.Where(p => p.Doing && !watched.Contains(p.Id)).OrderByDescending(p => p.Tie).FirstOrDefault() is { Id: not 0 } busy && (busy.Tie >= Tie.Known || Bored > 60) && Since(Whim.LookAtSomeone, 45))
         {
             watched.Add(busy.Id);
             return new(Whim.LookAtSomeone, busy.Id, "they're doing something worth watching");
@@ -125,7 +125,7 @@ public sealed class Reasons(int seed = 0)
             if (pals.Count > 0) Could(Whim.Visit, 420 / Bearing.Roams(Lead), 4f * Bearing.Roams(Lead), pals[random.Next(pals.Count)].Id, "they're busy, so you kept a friend of theirs company");
             if (a.Things) Could(Whim.Explore, 360 / Bearing.Roams(Lead), 3f * Bearing.Roams(Lead), 0, "nobody needed you, so you had a look around");
             if (!a.Bad) Could(Whim.Rest, Bearing.Follows(Lead) ? 500 : 900, Bearing.Follows(Lead) ? 4f : a.Seats ? 2.5f : 1.2f, 0, Bearing.Follows(Lead) ? "you like being at their feet when they're busy" : "you'd been standing around for ages");
-            if (!a.Late && a.Near.Count < 12) Could(Whim.Dance, 1200, 1f, 0, "you were bored and nobody was looking");
+            if (!a.Late) Could(Whim.Dance, 900, 1.5f, 0, "you felt like dancing");
         }
         if (could.Count == 0) return None;
         var roll = (float)random.NextDouble() * could.Sum(c => c.Weight);

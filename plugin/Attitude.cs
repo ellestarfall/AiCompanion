@@ -38,13 +38,13 @@ public static class Attitude
         var (l, lFrom) = One(Math.Clamp(lead, 0, 100), Rank(told), Rank(page));
         return new(s, l, sFrom, lFrom);
 
-        // What you told her goes first, until the slider's moved. Her Personality page only leans on it: it once held the slider down in one third, so that moving it did nothing.
-        static (int, From) One(int slider, int said, int written) => said != 0 ? (said > 0 ? 75 + slider / 4 : slider / 4, From.Told)
+        // What you told her nudges the slider without hijacking it completely.
+        static (int, From) One(int slider, int said, int written) => said != 0 ? (Math.Clamp(slider + (said > 0 ? 15 : -15), 0, 100), From.Told)
             : written != 0 ? (Math.Clamp(slider + (written > 0 ? 10 : -10), 0, 100), From.Page) : (slider, From.Slider);
     }
 
     /// <summary>What the AI is told about it, once, after everything else about her.</summary>
     public static string Told(Level level, string told)
-        => $"Your attitude, and this alone decides your tone:\n{(told.Length > 0 ? $"They told you how to be, and it holds until they say otherwise: {told}\n" : string.Empty)}{Persona.Core(level.Sass, level.Lead)}\n"
-           + "It's the same in every message, however the talk goes. A thank-you, a compliment, a soft moment or a new subject is answered in this same attitude: you don't suddenly turn into somebody else. Notes, your diary and your own earlier lines may sound different. Where they do, this counts.\n\n";
+        => $"Your attitude baseline:\n{(told.Length > 0 ? $"They asked you to be: {told}\n" : string.Empty)}{Persona.Core(level.Sass, level.Lead)}\n"
+           + "Keep this baseline in mind while reacting naturally to the moment and to what they just said. Where older notes or lines sound different, this baseline comes first.\n\n";
 }

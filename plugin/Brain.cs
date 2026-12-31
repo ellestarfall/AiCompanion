@@ -143,7 +143,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         else if (a.Vendor.How == Service.Horde)
         {
             request.Headers.TryAddWithoutValidation("apikey", a.Key.Length > 0 ? a.Key : "0000000000");
-            request.Headers.TryAddWithoutValidation("Client-Agent", "AiCompanion:0.72.2:local");
+            request.Headers.TryAddWithoutValidation("Client-Agent", $"AiCompanion:{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.72.2"}:local");
         }
         else if (a.Key.Length > 0 && !(a.Company == "anthropic" && method == HttpMethod.Get)) request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {a.Key}");
         if (a.Company == "anthropic" && method == HttpMethod.Get)
@@ -151,6 +151,27 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
         }
         return request;
+    }
+
+    /// <summary>Checks an OpenRouter key's credit balance (returns formatted string or empty if unavailable).</summary>
+    public async Task<string> OpenRouterBalance(Access a, CancellationToken cancel = default)
+    {
+        try
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancel);
+            over.CancelAfter(TimeSpan.FromSeconds(10));
+            using var request = Asking(HttpMethod.Get, a, "/key");
+            using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return string.Empty;
+            var data = JsonNode.Parse(await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false))?["data"] as JsonObject;
+            if (data == null) return string.Empty;
+            if (data["limit_remaining"] != null && decimal.TryParse(data["limit_remaining"]!.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var left))
+                return $"${left:F2} left";
+            if (data["usage"] != null && decimal.TryParse(data["usage"]!.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var used))
+                return $"${used:F2} used";
+            return string.Empty;
+        }
+        catch (Exception e) { System.Diagnostics.Debug.WriteLine($"OpenRouter balance check failed: {e.Message}"); return string.Empty; }
     }
 
     /// <summary>Tries a key without asking the AI anything, so it costs nothing.</summary>
@@ -203,6 +224,9 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     /// <summary>What she's learned from being corrected.</summary>
     public List<Learned> Learned { get; set; } = [];
+    public bool CasualTyping { get; set; } = true;
+    public int RpMode { get; set; }
+    public bool SimpleJson { get; set; }
 
     /// <summary>A line of yours with where you said it, unless that was a whisper.</summary>
     private static string Marked(Memory.Line l) => l.Own ? $"[they said nothing, you spoke up by yourself. {l.Text}]" : l.Place switch { "party" => $"[in party chat] {l.Text}", "say" => $"[out loud] {l.Text}", _ => l.Text };
@@ -261,8 +285,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     private readonly Persona persona = new();
 
-    private static string Style(string say, string message, List<string> spoken, int room)
-        => Persona.Casual(Persona.Serious(message) ? say : Persona.Shorten(Persona.Freshen(room > 0 ? say : Roleplay.Plain(say), spoken), room, Persona.Talking(message, Order(message))));
+    private string Style(string say, string message, List<string> spoken, int room)
+        => Persona.Casual(Persona.Serious(message) ? say : Persona.Shorten(Persona.Freshen(room > 0 ? say : Roleplay.Plain(say), spoken), room, Persona.Talking(message, Order(message))), CasualTyping);
 
     /// <summary>Older lines of hers in the way she types now, or she'd copy how she used to write.</summary>
     private static string Loose(string line, string? place = null)
@@ -286,12 +310,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     private string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}{memory.Since(n)}")))}\n\n{past}{Picture()}Right now: {Sorted(scene)}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
-    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said, bool retry = false)
+    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false)
         => route.How switch
         {
             Service.Google => googleBody,
             Service.Horde => ForHorde(route, rules, now, said),
-            _ => ForOthers(route, how, rules, now, said, retry),
+            _ => ForOthers(route, how, rules, now, said, retry, simple),
         };
 
     /// <summary>KoboldAI-style prompt body for AI Horde's async /generate/text/async endpoint.</summary>
@@ -318,7 +342,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             ["params"] = new JsonObject
             {
                 ["n"] = 1,
-                ["max_length"] = 400,
+                ["max_length"] = 700,
                 ["max_context_length"] = 4096,
                 ["temperature"] = 0.7,
                 ["top_p"] = 0.9,
@@ -333,7 +357,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     }
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
-    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said, bool retry = false)
+    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said, bool retry = false, bool simple = false)
     {
         var (model, any) = (route.Model, route.How == Service.Open);
         var talk = said.TakeLast(route.How == Service.Meta || any && route.Access.Paid ? RememberMuse : RememberGroq).ToList();
@@ -347,7 +371,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 if (turns.Count > 0 && turns[^1].Role == line.Role) turns[^1] = (line.Role, $"{turns[^1].Text}\n{line.Text}"); else turns.Add(line);
             var whole = new JsonObject { ["model"] = model, ["messages"] = new JsonArray([Turn("system", $"{rules}\n{now}"), .. turns.Select(t => Turn(t.Role, t.Text))]) };
             whole[route.Access.Company == "openai" ? "max_completion_tokens" : "max_tokens"] = route.Access.Paid ? MuseMost : 1500;
-            if (how < 3) whole["response_format"] = Form(how >= 2);
+            if (how < 3) whole["response_format"] = Form(how >= 2, simple);
             if (how == 0 && route.Access.Company == "openai") whole["reasoning_effort"] = "low";
             if (how <= 1 && route.Access.Company == "openrouter")
             {
@@ -381,7 +405,25 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     private static JsonObject Kind(string type) => new() { ["type"] = type };
 
     /// <summary>The exact shape of the answer, or just that it's to be JSON.</summary>
-    private static JsonObject Form(bool loose) => loose ? Kind("json_object") : new JsonObject
+    private static JsonObject Form(bool loose, bool simple = false) => loose ? Kind("json_object") : simple ? new JsonObject
+    {
+        ["type"] = "json_schema",
+        ["json_schema"] = new JsonObject
+        {
+            ["name"] = "reply",
+            ["strict"] = true,
+            ["schema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["think"] = Kind("string"), ["say"] = Kind("string"), ["do"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["remember"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["order"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") }, ["later"] = new JsonObject { ["type"] = "array", ["items"] = Kind("string") },
+                },
+                ["required"] = new JsonArray("think", "say", "do", "remember", "order", "later"),
+                ["additionalProperties"] = false,
+            },
+        },
+    } : new JsonObject
     {
         ["type"] = "json_schema",
         ["json_schema"] = new JsonObject
@@ -566,11 +608,15 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     private int paging;
     private DateTime pageAgain;
 
+    /// <summary>True while a diary page is being written.</summary>
+    public bool WritingDiary => Volatile.Read(ref paging) == 1;
+
     /// <summary>Writes the diary page for a day, if one is due. Costs one question to the AI, and nobody waits for it.</summary>
     /// <param name="lead">How she is right now, like in a chat, so the diary sounds like her.</param>
-    public void KeepDiary(Keys keys, string name, string player, int bratty, int lead)
+    public void KeepDiary(Keys keys, string name, string player, int bratty, int lead, bool force = false, string doingNow = "", DateTime? rewriteDate = null)
     {
-        if (!keys.Any || DateTime.UtcNow < pageAgain || memory.DayToWrite() is not { } date || Interlocked.Exchange(ref paging, 1) == 1) return;
+        var chosen = rewriteDate?.Date ?? (force || DateTime.UtcNow >= pageAgain ? memory.DayToWrite(force: force) : null);
+        if (!keys.Any || chosen is not { } date || Interlocked.Exchange(ref paging, 1) == 1) return;
         _ = Task.Run(async () =>
         {
             try
@@ -578,26 +624,29 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 var wipes = memory.Wipes;
                 var upto = DateTime.Now;
                 var (said, events, before) = memory.DayOfHers(date);
-                var over = date < Memory.DayOf(upto);
-                // One of the old kind isn't gone on with, it's written anew.
-                if (before is { Kind: < Memory.KindNow }) before = null;
-                // A day that's over goes on from its page as well, or a long one would lose its morning.
+                if (rewriteDate != null || before is { Kind: < Memory.KindNow }) before = null;
                 if (before != null) (said, events) = ([.. said.Where(l => l.When > before.Written)], [.. events.Where(e => e.When > before.Written)]);
                 var level = AiCompanion.Attitude.Of(bratty, lead, Self, Attitude);
+                var sheet = Self.Told(name, player);
+                var current = doingNow.Length > 0 ? $"\nRight now: {doingNow}" : string.Empty;
+                var manners = Manners.For(Open);
+                var shape = SimpleJson
+                    ? "{\"think\": \"\", \"say\": \"the page\", \"do\": [], \"remember\": [], \"order\": [], \"later\": []}"
+                    : "{\"think\": \"\", \"asked\": [], \"now\": \"\", \"roleplay\": false, \"where\": \"same\", \"say\": \"the page\", \"do\": [], \"remember\": [], \"matters\": 2, \"forget\": 0, \"learned\": \"\", \"attitude\": \"how the day felt to you, in one to three words\", \"order\": []}";
                 var rules = $$"""
-                    You are {{name}}, a character in Final Fantasy XIV, and you're writing the page for {{date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}} in your diary. {{player}} is your owner and the person you spend your days with. They can read it, and you know that, but you write it for yourself.
+                    You are {{name}}, a character in Final Fantasy XIV, writing your diary page for {{date.ToString("dddd, MMMM d", System.Globalization.CultureInfo.InvariantCulture)}}. {{player}} is your owner and the person you spend your days with.
                     {{Persona.Core(level.Sass, level.Lead)}}
-                    Look back on the day as a whole, the way you'd sum it up before going to sleep: where you two were, who was around, how it felt, and everything that made the day: an outing, somebody you spent time with, something new between you two, a talk that meant something, something funny or annoying that happened. Each of those gets a sentence or two that says what it was and what you thought of it. What belongs together goes together: an evening of dancing is one thing, however many dances it was. Leave out the little steps, no single messages, no quotes, no clothes, no emotes, no little orders and no weather, unless it's what made the day.
-                    You may be funny, petty, soft or dramatic, whatever goes with who you are. It's written a bit more carefully than you type in chat: real sentences with capitals and full stops, but your own words and your own humor. No "Dear diary", no date and no heading.
-                    Somebody written like "player 21" is a real person, and it's swapped for their name: use it like a name, instead of what they look like. Never write "person 1".
-                    Only what's really there. Don't make up events, people or things that were said. If hardly anything happened, it's a short page. If something is between the lines, you may wonder about it.
-                    It's as long as the day was full. If hardly anything happened, two to four sentences. An ordinary day is around 80 to 130 words. A day with a lot in it gets as much as it takes to mention all of it, up to 250 words.
-                    With more than about 60 words it's in paragraphs of two to four sentences, a new one whenever it's about something else, with " | " in between.
-                    {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew with what's new worked in, so that it grows with the day. Everything that made the day stays in, and only what turned out not to matter goes. {before.Text.Replace("\n", " | ")}")}}
-                    Answer only with JSON: {"think": "", "asked": [], "now": "", "roleplay": false, "where": "same", "say": "the page", "do": [], "remember": [], "matters": 2, "forget": 0, "learned": "", "attitude": "how the day felt to you, in one to three words", "order": []}
+                    {{sheet}}{{manners}}{{current}}
+                    Write honestly from your own point of view ("I" is {{name}}), matching what actually happened today: where you two were, who was around, what you were doing (including outfits, poses, mods, orders, dances, or scenes if they mattered to the day), what was talked about, and how it actually felt to you. Don't sanitize, soften, or gloss over what really happened, and don't skip important actions or moments.
+                    Write in natural, real sentences with proper capitalization and periods, in your own voice. No "Dear diary", no date and no heading.
+                    Somebody written like "player 21" is a real person and gets swapped for their real name—use it like a name. Never write "person 1".
+                    Only include what really happened; never make up events or people. Group repetitive moments together naturally.
+                    Match the length to how full the day was: 2 to 4 sentences for a quiet day, 80 to 160 words for a normal day, up to 260 words for a full day. Break into paragraphs with " | " between them when longer than ~60 words.
+                    {{(before == null ? string.Empty : $"You already started today's page earlier. Update and rewrite the whole page smoothly with the new events woven in, keeping everything that mattered: {before.Text.Replace("\n", " | ")}")}}
+                    Answer only with JSON: {{shape}}
                     """;
                 var all = said.Select(l => (When: l.When ?? upto, Text: l.Own ? $"({name} spoke up without being asked. {l.Text})" : $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))
-                    .Concat(events.Select(e => (e.When, Text: $"(what happened to {name}, who is \"you\" here, while \"they\" is {player}: {e.Text})"))).OrderBy(x => x.When).Select(x => $"{x.When:HH:mm} {x.Text}");
+                    .Concat(events.Select(e => (e.When, Text: $"(event for {name}: {e.Text})"))).OrderBy(x => x.When).Select(x => $"{x.When:HH:mm} {x.Text}");
                 var talk = new List<Memory.Line> { new(false, string.Join("\n", all)) };
                 var google = new JsonObject
                 {
@@ -606,21 +655,21 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 3000 },
                 }.ToJsonString();
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                limit.CancelAfter(TimeSpan.FromSeconds(60));
+                limit.CancelAfter(keys.All.Any(k => k.Vendor.How == Service.Horde || k.Company == "own") ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(60));
                 foreach (var route in await Ready(keys, 3, limit.Token).ConfigureAwait(false))
                 {
-                    var result = await Try(route, how => Format(route, how, google, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
+                    var result = await Try(route, how => Format(route, how, google, rules, "Write the page now. Answer only with the JSON.", talk, simple: SimpleJson), limit.Token).ConfigureAwait(false);
                     if (result.Thought is not { All.Length: > 30 } page) continue;
                     if (memory.Wipes != wipes) return;
                     var written = Persona.Paragraphs(Lasting(page.Page.Length > 0 ? page.Page : page.All, string.Empty));
-                    memory.WriteDay(new Memory.Day(date, Names?.Easy(written) ?? written, page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "quiet", upto, Memory.KindNow));
+                    memory.WriteDay(new Memory.Day(date, Names?.Easy(written) ?? written, page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "reflective", upto, Memory.KindNow));
                     Wrote?.Invoke($"diary page for {date:yyyy-MM-dd}, {page.All.Length} letters");
                     return;
                 }
-                pageAgain = DateTime.UtcNow.AddMinutes(15);
+                pageAgain = DateTime.UtcNow.AddMinutes(10);
             }
-            catch (OperationCanceledException) { pageAgain = DateTime.UtcNow.AddMinutes(15); }
-            catch (Exception e) { pageAgain = DateTime.UtcNow.AddHours(1); Wrote?.Invoke($"diary page failed: {e.Message}"); }
+            catch (OperationCanceledException) { pageAgain = DateTime.UtcNow.AddMinutes(10); }
+            catch (Exception e) { pageAgain = DateTime.UtcNow.AddMinutes(30); Wrote?.Invoke($"diary page failed: {e.Message}"); }
             finally { Interlocked.Exchange(ref paging, 0); }
         });
     }
@@ -634,11 +683,15 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             try
             {
                 var wipes = memory.Wipes;
+                var manners = Manners.For(Open);
+                var shape = SimpleJson
+                    ? "{\"think\": \"\", \"say\": \"the diary entry, or empty if there's nothing worth keeping\", \"do\": [], \"remember\": [], \"order\": [], \"later\": []}"
+                    : "{\"think\": \"\", \"asked\": [], \"roleplay\": false, \"say\": \"the diary entry, or empty if there's nothing worth keeping\", \"do\": [], \"remember\": \"\", \"matters\": 2, \"forget\": 0}";
                 var rules = $$"""
-                    You keep the diary of {{name}}, a character in Final Fantasy XIV who is chatting with {{player}}. Below is a stretch of their talk. Write down what's worth knowing weeks from now, from {{name}}'s point of view: "I" is {{name}}, and {{player}} is called {{player}}.
-                    What they talked about, what {{player}} told about themselves, what was decided or promised, what they did together, how it felt, and anything left open. Real names, places and things, no "they talked about stuff". Leave out small talk and single orders like sitting down.
-                    Two to four short sentences, 70 words at most. Only what's really there.
-                    Answer only with JSON: {"think": "", "asked": [], "roleplay": false, "say": "the diary entry, or empty if there's nothing worth keeping", "do": [], "remember": "", "matters": 2, "forget": 0}
+                    You keep the diary of {{name}}, a character in Final Fantasy XIV who is chatting with {{player}}. Below is a stretch of their talk. {{manners}}
+                    Write down what's worth knowing later from {{name}}'s point of view ("I" is {{name}}, {{player}} is {{player}}): what they talked about, what actually happened (including scenes, outfits, poses, orders, promises, or plans), who was around, and how it felt. Don't sanitize or skip important moments.
+                    Two to four short sentences, 90 words at most. Only what's really there.
+                    Answer only with JSON: {{shape}}
                     """;
                 var talk = new List<Memory.Line> { new(false, string.Join("\n", lines.Select(l => l.Own ? $"({name} spoke up without being asked. {l.Text})" : $"{(l.Hers ? name : player)}: {Recall.Said(l)}"))) };
                 var google = new JsonObject
@@ -648,10 +701,10 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     ["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json", ["maxOutputTokens"] = 2000 },
                 }.ToJsonString();
                 using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                over.CancelAfter(TimeSpan.FromSeconds(60));
+                over.CancelAfter(keys.All.Any(k => k.Vendor.How == Service.Horde || k.Company == "own") ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(60));
                 foreach (var route in await Ready(keys, 3, over.Token).ConfigureAwait(false))
                 {
-                    var result = await Try(route, how => Format(route, how, google, rules, "Write the diary entry now. Answer only with the JSON.", talk), over.Token).ConfigureAwait(false);
+                    var result = await Try(route, how => Format(route, how, google, rules, "Write the diary entry now. Answer only with the JSON.", talk, simple: SimpleJson), over.Token).ConfigureAwait(false);
                     if (result.Thought is not { } entry) continue;
                     if (memory.Wipes != wipes) return;
                     memory.Digested(entry.Say ?? string.Empty, lines.Length, lines[^1].When);
@@ -680,10 +733,10 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         while (said[0].Hers) said.RemoveAt(0);
         // One attitude, out of everything that has a say in it.
         var level = AiCompanion.Attitude.Of(bratty, Lead, Self, Attitude);
-        var rules = Instructions.All(name, player, Persona.Character(), Manners.For(Open), emotes, string.Join(", ", Actions), level.Lead);
+        var rules = Instructions.All(name, player, Persona.Character(), Manners.For(Open), emotes, string.Join(", ", Actions), level.Lead, RpMode, CasualTyping, SimpleJson);
         var echo = Persona.PicksUp(message, spoken.LastOrDefault());
         var about = echo.Length > 0 ? $" They're picking up your own words: you said \"{spoken[^1]}\", and now they ask about \"{echo}\". Tell them what you meant by it, or that you made it up." : string.Empty;
-        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead) + about + (retried ? " Do not repeat any of your previous messages or copy old wording from \"how things stand\"; write a completely fresh reply to their latest message, and leave \"learned\" and \"attitude\" empty unless this message explicitly changed them." : string.Empty), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
+        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead, RpMode) + about + (retried ? " Do not repeat any of your previous messages or copy old wording from \"how things stand\"; write a completely fresh reply to their latest message, and leave \"learned\" and \"attitude\" empty unless this message explicitly changed them." : string.Empty), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },
@@ -733,7 +786,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         if (mine.Count == 0) return new Thought(null, string.Empty, $"{keys.All[0].Name} doesn't say which AIs it has");
         var ready = mine.Where(m => !Rests(m)).ToList();
         var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
-        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said, retried);
+        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said, retried, SimpleJson);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         over.CancelAfter(mine.Any(m => m.How == Service.Horde || m.Access.Company == "own") ? TimeSpan.FromMinutes(3) : Patience);
         var running = new List<Task<Attempt>>();
@@ -826,7 +879,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 if (message.StartsWith("(") && message.Contains("person 9")) scene += "; " + message;
                 var cue = Memory.Kept(new(false, message));
                 memory.Add(new Memory.Line(false, cue.Own ? Lasting(cue.Text, scene) : message, Place: place, Own: cue.Own), new Memory.Line(true, new JsonObject { ["say"] = Lasting(thought.Say!, scene), ["do"] = Lasting(thought.Do, scene) }.ToJsonString(), Place: said0));
-                memory.Understand(Lasting(thought.Now, scene));
+                if (!SimpleJson) memory.Understand(Lasting(thought.Now, scene));
                 if (thought.Forget > 0 && thought.Forget <= notes.Length) memory.Drop(notes[thought.Forget - 1]);
                 if (thought.Remember.Length > 0) foreach (var fact in thought.Remember.Split('\n')) memory.Note(Lasting(fact, scene), Recall.Insists(message) ? 3 : thought.Matters);
                 else if (Recall.Insists(message)) memory.Matters();
@@ -907,7 +960,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     using var abort = Asking(HttpMethod.Delete, route.Access, $"/generate/text/status/{jobId}");
                     using var _ = await http.SendAsync(abort, CancellationToken.None).ConfigureAwait(false);
                 }
-                catch { }
+                catch (Exception e) { System.Diagnostics.Debug.WriteLine($"Horde abort failed: {e.Message}"); }
             }
         }
     }

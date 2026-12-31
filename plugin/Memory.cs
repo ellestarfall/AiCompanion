@@ -61,7 +61,7 @@ public sealed class Memory
     }
 
     /// <summary>The day whose page is to be written or gone on with now. A day that's over always gets finished, today's grows a few times.</summary>
-    public DateTime? DayToWrite(DateTime? at = null)
+    public DateTime? DayToWrite(DateTime? at = null, bool force = false)
     {
         lock (gate)
         {
@@ -71,11 +71,12 @@ public sealed class Memory
             {
                 if ((today - group.Key).Days > 3) continue;
                 var page = days.FirstOrDefault(d => d.Date == group.Key);
-                if (page is { Kind: < KindNow } && group.Count() >= 6) return group.Key;
+                if (page is { Kind: < KindNow } && group.Count() >= 4) return group.Key;
                 var fresh = group.Where(x => page == null || x.When > page.Written).ToList();
                 var (said, all) = (fresh.Count(x => x.Said), fresh.Count);
+                if (force && fresh.Count > 0) return group.Key;
                 if (group.Key < today ? page == null ? said >= 4 || all >= 6 : said >= 4 || all >= 8
-                    : (said >= 12 || all >= 20) && time - (page?.Written ?? fresh.Min(x => x.When)) > (page == null ? TimeSpan.FromMinutes(40) : TimeSpan.FromHours(3))) return group.Key;
+                    : (said >= 8 || all >= 12) && time - (page?.Written ?? fresh.Min(x => x.When)) > (page == null ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(30))) return group.Key;
             }
             return null;
         }
@@ -95,6 +96,17 @@ public sealed class Memory
             days.Add(day);
             days.Sort((a, b) => a.Date.CompareTo(b.Date));
             Save();
+        }
+    }
+
+    public bool DeleteDay(DateTime date)
+    {
+        lock (gate)
+        {
+            var removed = days.RemoveAll(d => d.Date.Date == date.Date) > 0;
+            removed |= diary.RemoveAll(p => DayOf(p.When) == date.Date) > 0;
+            if (removed) Save();
+            return removed;
         }
     }
 
@@ -119,7 +131,10 @@ public sealed class Memory
         lock (gate)
         {
             if (text.Length < 8) return;
-            now = new Page(DateTime.Now, text.Length > 700 ? text[..700] : text);
+            var trimmed = text.Length > 700 ? text[..700] : text;
+            // Ignore verbatim duplicates so a stuck model doesn't keep refreshing stale context.
+            if (now != null && string.Equals(now.Text, trimmed, StringComparison.OrdinalIgnoreCase)) return;
+            now = new Page(DateTime.Now, trimmed);
             Save();
         }
     }

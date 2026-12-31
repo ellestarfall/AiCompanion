@@ -110,7 +110,7 @@ public sealed class Persona(int seed = 0)
     /// <param name="order">You told her to do something. Then she just reacts to that, with no mood forced on top.</param>
     /// <param name="room">How many letters she gets for roleplay, zero for normal chat, or below zero if she decides which it is.</param>
     /// <param name="lead">Where she is from submissive (0) to dominant (100).</param>
-    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "", string wanted = "", int lead = 50)
+    public string Nudge(int bratty, IReadOnlyList<string> recent, bool order = false, int room = 0, string message = "", string wanted = "", int lead = 50, int rpMode = 0)
     {
         var kind = For(bratty);
         // Won't repeat one until most of the others have had a turn.
@@ -131,19 +131,21 @@ public sealed class Persona(int seed = 0)
             : "two or three sentences, 20 to 45 words together, since they told you a lot";
         // Now and then she brings something of her own, but not every time, or it sounds like an interview.
         var more = talk ? $" Go by what they mean and by what's going on between you.{(random.Next(4) == 0 ? $" If it comes naturally, add something of your own: {Gives[random.Next(Gives.Length)]}." : string.Empty)} Don't just agree or say it back in other words, and don't make up facts about them or the game." : string.Empty;
-        // Always ending on a question is what gives an assistant away.
-        if (recent.TakeLast(3).Count(l => l.TrimEnd().EndsWith('?') || l.Contains("? ")) >= 1 && !message.Contains("ask me")) more += " You've just asked them something, so no question this time.";
+        // Only discourage asking questions if she has asked several in a row.
+        if (recent.TakeLast(3).Count(l => l.TrimEnd().EndsWith('?') || l.Contains("? ")) >= 2 && !message.Contains("ask me")) more += " You've asked a couple questions in a row, so maybe make a statement this time.";
         var worn = recent.TakeLast(8).Select(Opening).Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var (drop, ration) = Worn(recent, message, wanted);
         var tired = (drop.Count > 0 ? $" You've been saying these over and over: {string.Join(", ", drop.Select(w => $"\"{w}\""))}. None of them in this answer, and nothing that means just the same: come at it from another side." : string.Empty)
             + (ration.Count > 0 ? $" You've used {string.Join(", ", ration.Select(w => $"\"{w}\""))} in nearly every message. That's how you talk, but it wears off, so leave it out this time." : string.Empty);
-        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{more}{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\".{(order ? Bearing.Told(lead) : string.Empty)}" : string.Empty)} {Length(room, length)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}{tired}";
+        return $"First of all, answer what they just said so it makes sense with everything before it. Making sense matters more than being funny or in character.{more}{(use ? $" If it fits naturally you could {angle}. If it doesn't, ignore that." : string.Empty)}{(room <= 0 ? $" In normal chat, if they told you to do something, never answer with their own words, the name of the emote or what you're about to do, like \"doing that dance\" or \"back to sitting\". They can see it. Say something of your own instead: {Takes[random.Next(Takes.Length)]}. It still has to be clear what you mean. And never end with \"for u\" or \"for you\".{(order ? Bearing.Told(lead) : string.Empty)}" : string.Empty)} {Length(room, length, rpMode)}{(worn.Length > 0 ? $" Don't open like your last replies did: {string.Join(", ", worn.Select(w => $"\"{w}\""))}." : string.Empty)}{tired}";
     }
 
-    private static string Length(int room, string chat)
+    private static string Length(int room, string chat, int rpMode = 0)
     {
         var most = Math.Abs(room);
-        var scene = $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel. You're writing to them, also between the asterisks: there too they're \"you\" and you're \"i\", so \"*waits where you left me*\", and never their name, \"she\" or \"her\" for either of you.";
+        var scene = rpMode == 2
+            ? $"Stay in character at all times. Only wrap physical actions in *asterisks*; write normal spoken dialogue plainly without asterisks. Aim for up to about {Math.Max(30, most / 6)} words, never deciding what they do, say or feel. Address them as \"you\" and yourself as \"i\"."
+            : $"{(most < 260 ? "2 or 3" : most < 360 ? "3 or 4" : "4 or 5")} sentences, around {most / 6} words. Mix what you do, between *asterisks*, with what you say out loud. For this reply that replaces the usual rules about length, asterisks and not describing what you do. Add something of your own to the scene, and never decide what they do, say or feel. You're writing to them, also between the asterisks: there too they're \"you\" and you're \"i\", so \"*waits where you left me*\", and never their name, \"she\" or \"her\" for either of you.";
         var plain = $"{chat}, no asterisks and no describing what you do, even if earlier messages had that.";
         return room > 0 ? $"This is roleplay, so \"roleplay\" is true and it's longer than usual: {scene}"
             : room == 0 ? $"This is normal chat, so \"roleplay\" is false. Length: {plain}"
@@ -154,9 +156,9 @@ public sealed class Persona(int seed = 0)
     }
 
     /// <summary>The most she types in one go, in letters.</summary>
-    public const int Longest = 130;
+    public const int Longest = 280;
     /// <summary>The same when you're really talking.</summary>
-    public const int LongestTalk = 300;
+    public const int LongestTalk = 420;
 
     /// <summary>Somebody who may be in real trouble gets a full answer, not a clipped one.</summary>
     public static bool Serious(string message) => Regex.IsMatch(message, @"\b(suicid\w*|kill(ing)? myself|end (it all|my life)|want to die|wanna die|don'?t want to (live|be here|be alive)|hurt(ing)? myself|self.?harm\w*|cut(ting)? myself|better off without me)\b", RegexOptions.IgnoreCase);
@@ -195,9 +197,10 @@ public sealed class Persona(int seed = 0)
     }
 
     /// <summary>Typed by a person in a hurry: no capitals, no full stop at the end, no fancy punctuation. SHOUTING stays.</summary>
-    public static string Casual(string line)
+    public static string Casual(string line, bool casual = true)
     {
         line = line.Replace('’', '\'').Replace('‘', '\'').Replace("“", "\"").Replace("”", "\"").Replace("…", "...");
+        if (!casual) return line.Trim();
         line = Regex.Replace(line, @"\s*[—–;]\s*|\s+-\s+", ", ");
         // "I" on its own, or a word with one capital in front. More than one means she's shouting.
         line = Regex.Replace(line, @"\b[A-Z](?:[a-z]*)(?=\b|')(?![A-Z])", m => m.Value.ToLowerInvariant());
@@ -344,7 +347,7 @@ public sealed class Persona(int seed = 0)
         }
         var hers = Words(line);
         var yours = Words(message + " " + did).ToHashSet();
-        return hers.Length is > 0 and <= 4 && hers.Count(yours.Contains) * 10 >= hers.Length * 6;
+        return hers.Length is > 0 and <= 2 && hers.Count(yours.Contains) * 10 >= hers.Length * 8;
     }
 
     /// <summary>Something that goes with any order, for when all she had was your own words back.</summary>
@@ -401,7 +404,7 @@ public sealed class Persona(int seed = 0)
     public static string Freshen(string line, IReadOnlyList<string> recent)
     {
         const string filler = @"^\W*((ugh+|uh+|fine|okay|ok|alright|all right|sure|oh|well|sigh|yeah|yes)\b[\s,.!~-]*)+";
-        if (!Regex.IsMatch(line, filler, RegexOptions.IgnoreCase) || !recent.TakeLast(6).Any(r => Regex.IsMatch(r, filler, RegexOptions.IgnoreCase))) return line;
+        if (!Regex.IsMatch(line, filler, RegexOptions.IgnoreCase) || recent.TakeLast(4).Count(r => Regex.IsMatch(r, filler, RegexOptions.IgnoreCase)) < 2) return line;
         var rest = Regex.Replace(line, filler, string.Empty, RegexOptions.IgnoreCase).Trim();
         // "Fine by me" or "oh no" lose their sense without it.
         if (rest.Split(' ').Length < 3 || Regex.IsMatch(rest, @"^(by|with|no|yes|my|god|really|then|so|but|and|i guess)\b", RegexOptions.IgnoreCase)) return line;

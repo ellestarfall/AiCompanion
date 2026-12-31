@@ -215,7 +215,7 @@ public sealed class Sync : IDisposable
                     Connected = false;
                     here = [];
                     both.Cancel();
-                    try { await sending.ConfigureAwait(false); } catch (Exception) { }
+                    try { await sending.ConfigureAwait(false); } catch (Exception e) { System.Diagnostics.Debug.WriteLine($"Sync send ended: {e.Message}"); }
                 }
                 Status = "Connection lost, trying again";
             }
@@ -224,7 +224,7 @@ public sealed class Sync : IDisposable
                 if (socket.HttpStatusCode == System.Net.HttpStatusCode.Forbidden) { Taken = true; return; }
                 Status = socket.HttpStatusCode == System.Net.HttpStatusCode.ServiceUnavailable ? "The sync server is full, trying again" : e is WebSocketException or OperationCanceledException or System.Net.Http.HttpRequestException ? "Can't reach the sync server, trying again" : $"Sync problem: {e.Message}";
             }
-            catch (Exception) { }
+            catch (Exception e) { System.Diagnostics.Debug.WriteLine($"Sync loop stopped: {e.Message}"); }
             Connected = false;
             try { await Task.Delay(TimeSpan.FromSeconds(wait), over.Token).ConfigureAwait(false); } catch (OperationCanceledException) { }
             wait = Math.Min(60, wait * 2);

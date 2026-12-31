@@ -40,13 +40,13 @@ public static class Bearing
 
     /// <summary>Little gestures for when nothing's going on, and whether they're meant for you.</summary>
     public static (string[] Emotes, bool ToYou) Gestures(int lead, bool some)
-        => some && Leads(lead) ? (["beckon", "smirk", "poke", "chuckle", "me", "nod", "at ease"], true)
-         : some && Follows(lead) ? (["bow", "smile", "blow kiss", "happy", "blush", "dote", "wave"], true)
-         : (["stretch", "look around", "lookout", "smile", "happy", "blow kiss", "chuckle"], false);
+        => some && Leads(lead) ? (["beckon", "smirk", "poke", "chuckle", "me", "nod", "at ease", "wink", "cheer", "clap", "salute"], true)
+         : some && Follows(lead) ? (["bow", "smile", "blow kiss", "happy", "blush", "dote", "wave", "nod", "joy", "cheer", "shy"], true)
+         : (["stretch", "look around", "lookout", "smile", "happy", "blow kiss", "chuckle", "shrug", "wink", "clap", "nod", "cheer"], false);
 
     /// <summary>What she writes about when she writes first.</summary>
     public static string[] Ideas(int lead)
         => Leads(lead) ? ["tell them you've waited long enough and want their attention now", "decide what you two are doing next and tell them", "ask what they're doing, and expect a proper answer", "tell them one thing you like about how they've been, as the one whose opinion counts", "say what you've decided about the place you're in or somebody you can see", "bring up something they said they'd do and ask if it's done, but only if there is something like that"]
          : Follows(lead) ? ["ask if there's anything you can do for them", "tell them you missed them, in a few shy words", "ask if they'd like some company", "ask what they'd like you two to do next", "show them something small you noticed and hope they like it", "ask if you've been good, half joking"]
-         : [];
+         : ["ask what they're up to", "make a casual remark about where you are or the people around", "bring up something funny or interesting from earlier", "suggest something fun you two could do next", "tease them lightly about being quiet", "share a quick random thought that fits your mood"];
 }

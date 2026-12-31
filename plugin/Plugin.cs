@@ -85,6 +85,12 @@ public sealed class Config : IPluginConfiguration
     public int Bratty = 50, Lead = 45;
     /// <summary>How grown-up she talks, from 0 (clean) to 3.</summary>
     public int Open = Manners.Usual;
+    /// <summary>Keep casual lowercase typing style and stripped trailing periods.</summary>
+    public bool CasualTyping = true;
+    /// <summary>0 = Auto, 1 = Normal chat only, 2 = Hybrid (always in character, asterisks only for actions), 3 = Full RP.</summary>
+    public int RpMode;
+    /// <summary>Use a smaller JSON response schema for smaller OpenRouter / AI Horde models.</summary>
+    public bool SimpleJson;
     /// <summary>Where your hips are compared to the game's mark when you sit: up and forward. Learned by watching you.</summary>
     public float HipsUp = 0.1f, HipsForward;
     /// <summary>Where her feet go for that, from last time.</summary>
@@ -128,7 +134,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.72.1";
+    private static readonly string Version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.72.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -2076,7 +2082,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         thinking = true;
         var (onlyFelt, onlyTalk) = (felt, alreadyDoing);
         felt = alreadyDoing = false;
-        if (again == null) room = Scenes(answerIn).Room(message, onlyFelt);
+        if (again == null) { var sc = Scenes(answerIn); sc.Mode = config.RpMode; room = sc.Room(message, onlyFelt); }
         // What you do yourself between asterisks isn't an order.
         // Nor is what she's to tell you to do.
         var order = Demands.ForHer(Roleplay.Spoken(message));
@@ -2087,6 +2093,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var started = DateTime.UtcNow;
         foreach (System.Text.RegularExpressions.Match word in System.Text.RegularExpressions.Regex.Matches(message, @"[\p{L}'-]{2,}")) if (!unsayable.Contains(word.Value)) typed.Add(word.Value.EndsWith("'s") ? word.Value[..^2] : word.Value);
         brain.Open = config.Open;
+        brain.CasualTyping = config.CasualTyping;
+        brain.RpMode = config.RpMode;
+        brain.SimpleJson = config.SimpleJson;
         brain.Self = config.Self ??= new();
         brain.Lead = config.Lead;
         brain.Learned = config.Learned ??= [];
@@ -2122,8 +2131,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (listed.Length > 0 && wanted && t.IsCompletedSuccessfully && t.Result.Blocked) { Think(message); return; }
             if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
             var thought = t.IsCompletedSuccessfully ? t.Result : new Thought(null, string.Empty, "Something went wrong");
+            var slowLimit = keys.All.Any(k => k.Vendor.How == Service.Horde || k.Company == "own") ? 150 : 20;
             if (t.Exception != null) { Log.Error(t.Exception, "The AI reply failed."); watchdog.Tell("ai error", $"Thinking of an answer failed: {t.Exception.InnerException ?? t.Exception}"); }
-            else if ((DateTime.UtcNow - started).TotalSeconds > 20) watchdog.Tell("ai slow", $"She took {(DateTime.UtcNow - started).TotalSeconds:F0} seconds to answer");
+            else if ((DateTime.UtcNow - started).TotalSeconds > slowLimit) watchdog.Tell("ai slow", $"She took {(DateTime.UtcNow - started).TotalSeconds:F0} seconds to answer");
             if (thought.Problem.Length > 0 && thought.Problem != aiStatus) Chat.Print($"{thought.Problem}. Using simple replies for now.", "AI Companion");
             aiStatus = thought.Problem;
             if (wanted)
@@ -3602,11 +3612,26 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private string loggedNotes = string.Empty;
     private string ChatLogPath => Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "chat-log.txt");
 
+    private readonly ConcurrentQueue<string> chatLogQueue = new();
+    private int chatLogWriting;
+
     /// <summary>What was said and what she had to go on, kept between sessions. Only on this PC. The oldest part goes once it gets big.</summary>
     private void ChatLog(string text)
     {
+        var notes = string.Join(" / ", memory.Notes);
+        if (notes != loggedNotes) chatLogQueue.Enqueue($"   her notes: {loggedNotes = notes}\n");
+        chatLogQueue.Enqueue(text);
+        if (Interlocked.CompareExchange(ref chatLogWriting, 1, 0) == 0)
+            System.Threading.Tasks.Task.Run(FlushChatLog);
+    }
+
+    private void FlushChatLog()
+    {
         try
         {
+            var sb = new System.Text.StringBuilder();
+            while (chatLogQueue.TryDequeue(out var line)) sb.Append(line);
+            if (sb.Length == 0) return;
             if (!chatLogOpen || new FileInfo(ChatLogPath) is { Exists: true, Length: > 1_000_000 })
             {
                 if (File.Exists(ChatLogPath) && new FileInfo(ChatLogPath).Length > 500_000)
@@ -3617,12 +3642,15 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (!chatLogOpen) File.AppendAllText(ChatLogPath, $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm} version {Version} =====\n");
                 chatLogOpen = true;
             }
-            // What she remembers about you shapes what she says, so it's written down whenever it changes.
-            var notes = string.Join(" / ", memory.Notes);
-            if (notes != loggedNotes) File.AppendAllText(ChatLogPath, $"   her notes: {loggedNotes = notes}\n");
-            File.AppendAllText(ChatLogPath, text);
+            File.AppendAllText(ChatLogPath, sb.ToString());
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the chat log."); }
+        finally
+        {
+            Interlocked.Exchange(ref chatLogWriting, 0);
+            if (!chatLogQueue.IsEmpty && Interlocked.CompareExchange(ref chatLogWriting, 1, 0) == 0)
+                System.Threading.Tasks.Task.Run(FlushChatLog);
+        }
     }
 
     private uint watchedZone;
@@ -3725,8 +3753,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             Wish.GetUp => () => follower.Standing && Low() == null,
             Wish.Emote when step.At.Length == 0 && reactions.Lasts(step.Emote) => () => reactions.Held is { } held && held.Name.Equals(step.Emote, StringComparison.OrdinalIgnoreCase),
             Wish.Party => () => config.InParty != step.Other,
-            Wish.LookAtMe => () => follower.InChair || Objects.LocalPlayer is { } me0 && FacesNow(me0.Position),
-            Wish.Target when !step.Other => () => follower.InChair || (step.At.Length == 0 ? Objects.LocalPlayer : People().FirstOrDefault(p => p.Name.TextValue == step.At)) is { } whom && FacesNow(whom.Position),
+            Wish.LookAtMe => () => follower.InChair || follower.Seated || posedBy.Length > 0 || Objects.LocalPlayer is { } me0 && FacesNow(me0.Position),
+            Wish.Target when !step.Other => () => follower.InChair || follower.Seated || posedBy.Length > 0 || (step.At.Length == 0 ? Objects.LocalPlayer : People().FirstOrDefault(p => p.Name.TextValue == step.At)) is { } whom && FacesNow(whom.Position),
             Wish.Go when step.At.Length > 0 => () => People().FirstOrDefault(p => p.Name.TextValue == step.At) is not { } them || Vector3.Distance(them.Position, follower.Position) < 3f,
             Wish.Nudge when step.At.Length > 0 => () => People().FirstOrDefault(p => p.Name.TextValue == step.At) is not { } them || Vector3.Distance(them.Position, follower.Position) < 1.6f && FacesNow(them.Position),
             Wish.ModOn => () => mods.TurnedOn(spawnedName).Any(m => Mods.Find([new(string.Empty, m.Name)], step.Emote).Count > 0) || mods.Listing(actor.ObjectIndex).Any(m => m.On && Mods.Find([new(string.Empty, m.Name)], step.Emote).Count > 0),
@@ -3771,21 +3799,50 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }, dt);
     }
 
-    private void SaveProblem(string text)
+    private readonly Dictionary<string, string> openRouterBalances = [];
+    private readonly HashSet<string> openRouterBalanceAsked = [];
+    private readonly ConcurrentQueue<(string Path, string Text, bool Overwrite, long Cap)> sideLogs = new();
+    private int sideLogWriting;
+
+    private void EnqueueLog(string path, string text, bool overwrite = false, long cap = 0)
+    {
+        sideLogs.Enqueue((path, text, overwrite, cap));
+        if (Interlocked.CompareExchange(ref sideLogWriting, 1, 0) == 0)
+            System.Threading.Tasks.Task.Run(FlushSideLogs);
+    }
+
+    private void FlushSideLogs()
     {
         try
         {
-            var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "problems.txt");
-            // The oldest go first when there's too much.
-            if (new FileInfo(path) is { Exists: true, Length: > 600_000 })
+            while (sideLogs.TryDequeue(out var item))
             {
-                var old = File.ReadAllText(path);
-                var from = old.IndexOf("\n\n", old.Length / 2, StringComparison.Ordinal);
-                File.WriteAllText(path, from < 0 ? string.Empty : old[(from + 2)..]);
+                try
+                {
+                    if (item.Cap > 0 && new FileInfo(item.Path) is { Exists: true, Length: var len } && len > item.Cap)
+                    {
+                        var old = File.ReadAllText(item.Path);
+                        var from = old.IndexOf("\n\n", old.Length / 2, StringComparison.Ordinal);
+                        File.WriteAllText(item.Path, from < 0 ? string.Empty : old[(from + 2)..]);
+                    }
+                    if (item.Overwrite) File.WriteAllText(item.Path, item.Text);
+                    else File.AppendAllText(item.Path, item.Text);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't write log {Path}.", item.Path); }
             }
-            File.AppendAllText(path, $"[{Version}, zone {ClientState.TerritoryType}] {text}");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warning(e, "Couldn't save the problem report."); }
+        finally
+        {
+            Interlocked.Exchange(ref sideLogWriting, 0);
+            if (!sideLogs.IsEmpty && Interlocked.CompareExchange(ref sideLogWriting, 1, 0) == 0)
+                System.Threading.Tasks.Task.Run(FlushSideLogs);
+        }
+    }
+
+    private void SaveProblem(string text)
+    {
+        var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "problems.txt");
+        EnqueueLog(path, $"[{Version}, zone {ClientState.TerritoryType}] {text}", cap: 600_000);
     }
 
     private int seatLogs;
@@ -3796,23 +3853,21 @@ public sealed unsafe class Plugin : IDalamudPlugin
     {
         if (text.Contains(" started")) oneShots++;
         var emoteName = ushort.TryParse(text.Split(' ')[0], out var which) ? reactions.Called(which) : "Pose";
-        // Broken off for something that matters more, like answering you: that's how it should be.
         if (mind.Running != null && (text.Contains("replaced by") || text.Contains("CUT by"))) watchdog.Event($"{emoteName}: {text}, for {mind.About}");
         else watchdog.Emote(emoteName, text);
         if (emoteLogs >= 400) return;
         var id = ushort.TryParse(text.Split(' ')[0], out var n) ? n : (ushort)0;
         var line = $"{DateTime.Now:HH:mm:ss.f} {reactions.Called(id)} {text} | {follower.Gait} you={Vector3.Distance(follower.Position, Objects.LocalPlayer?.Position ?? default):F1}m away{(reactions.Held is { } held ? $", keeping up {held.Name}" : "")}\n";
         var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "emote-log.txt");
-        try { if (emoteLogs++ == 0) File.WriteAllText(path, $"{Version}\n{line}"); else File.AppendAllText(path, line); }
-        catch (Exception e) { Log.Warning(e, "Couldn't save the emote log."); emoteLogs = 400; }
+        var first = emoteLogs++ == 0;
+        EnqueueLog(path, first ? $"{Version}\n{line}" : line, overwrite: first);
     }
 
     private void SeatLog(string text)
     {
         if (seatLogs >= 40) return;
         var path = Path.Combine(PluginInterface.AssemblyLocation.DirectoryName!, "seat-log.txt");
-        try { if (seatLogs++ == 0) File.WriteAllText(path, text); else File.AppendAllText(path, text); }
-        catch (Exception e) { Log.Warning(e, "Couldn't save the seat log."); seatLogs = 40; }
+        EnqueueLog(path, text, overwrite: seatLogs++ == 0);
     }
 
     /// <summary>She has to be made anew, for new clothes or mods. The place it's asked from is noted, in case it happens too often.</summary>
@@ -4352,9 +4407,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
         coreIn = 60f;
         if (keys.Any && !thinking && Objects.LocalPlayer is { } writes && !Condition[ConditionFlag.BetweenAreas])
         {
+            brain.Open = config.Open;
+            brain.SimpleJson = config.SimpleJson;
+            brain.CasualTyping = config.CasualTyping;
+            brain.RpMode = config.RpMode;
             (brain.Self, brain.Attitude) = (config.Self ??= new(), config.Attitude ??= string.Empty);
             var pen = spawnedName.Length > 0 ? spawnedName : config.Name.Length > 0 ? config.Name : "Tina";
-            brain.KeepDiary(keys, pen.Split(' ')[0], writes.Name.TextValue.Split(' ')[0], config.Bratty, config.Lead);
+            brain.KeepDiary(keys, pen.Split(' ')[0], writes.Name.TextValue.Split(' ')[0], config.Bratty, config.Lead, doingNow: present ? Scene() : string.Empty);
         }
         if (coring || !keys.Any || !present || thinking || mindLine >= 0) return;
         var self = config.Self ??= new();
@@ -4519,6 +4578,28 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (Ui.Amount("##maturity", ref open0, 0, Manners.Most, 1, Manners.Name(config.Open))) PluginInterface.SavePluginConfig(config);
         config.Open = (int)open0;
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Manners.Tip(config.Open));
+        Ui.Row("Chat style");
+        string[] rpNames = ["Auto", "Normal chat", "Hybrid (actions in *)", "Full roleplay"];
+        var curRp = Math.Clamp(config.RpMode, 0, rpNames.Length - 1);
+        if (Ui.Combo("##rpmode", rpNames[curRp]))
+        {
+            for (var ri = 0; ri < rpNames.Length; ri++)
+                if (ImGui.Selectable(rpNames[ri], curRp == ri)) { config.RpMode = ri; PluginInterface.SavePluginConfig(config); }
+            ImGui.EndCombo();
+        }
+        Ui.Row("Casual lowercase");
+        if (Ui.Toggle("##casualtype", ref config.CasualTyping)) PluginInterface.SavePluginConfig(config);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lowercase typing and stripped trailing periods");
+        Ui.Row("Simple JSON");
+        if (Ui.Toggle("##simplejson", ref config.SimpleJson)) PluginInterface.SavePluginConfig(config);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Smaller JSON schema for smaller OpenRouter / AI Horde models (reduces looping)");
+        if (!string.IsNullOrEmpty(config.Attitude))
+        {
+            Ui.Row("Active attitude");
+            ImGui.TextColored(Ui.Faint, config.Attitude.Length > 42 ? config.Attitude[..42] + "..." : config.Attitude);
+            ImGui.SameLine();
+            if (Ui.Button(string.Empty, "Clear")) { config.Attitude = string.Empty; PluginInterface.SavePluginConfig(config); }
+        }
         Ui.EndCard();
     }
 
@@ -4528,14 +4609,36 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private DateTime? diaryAt;
 
     /// <summary>Her diary, only to read.</summary>
+    private DateTime? diaryEditDate;
+    private string diaryEditText = string.Empty, diaryEditMood = string.Empty;
+
+    /// <summary>Her diary, readable, editable, deletable, and rewritable.</summary>
     private void DrawDiary()
     {
         if (memory.DiaryMark is var mark && mark != diaryMark) (diaryMark, diaryPages) = (mark, memory.Diary());
+        void TriggerDiary(bool rewrite, DateTime? date = null)
+        {
+            brain.Open = config.Open;
+            brain.SimpleJson = config.SimpleJson;
+            brain.CasualTyping = config.CasualTyping;
+            brain.RpMode = config.RpMode;
+            (brain.Self, brain.Attitude) = (config.Self ??= new(), config.Attitude ??= string.Empty);
+            var pen = spawnedName.Length > 0 ? spawnedName : config.Name.Length > 0 ? config.Name : "Tina";
+            var you = Objects.LocalPlayer?.Name.TextValue.Split(' ')[0] ?? "you";
+            brain.KeepDiary(keys, pen.Split(' ')[0], you, config.Bratty, config.Lead, force: true, doingNow: present ? Scene() : string.Empty, rewriteDate: rewrite ? date : null);
+        }
         if (diaryPages.Count == 0)
         {
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Ui.Width);
-            ImGui.TextDisabled(keys.Any ? "She hasn't written anything yet. The first page comes once you two have talked for a while." : "She needs an AI key to write a diary.");
+            ImGui.TextDisabled(keys.Any ? "She hasn't written anything yet. It updates automatically as you talk, or click below to write it now." : "She needs an AI key to write a diary.");
             ImGui.PopTextWrapPos();
+            if (keys.Any)
+            {
+                Ui.Gap(6);
+                ImGui.BeginDisabled(brain.WritingDiary);
+                if (Ui.Button(Icon(FontAwesomeIcon.Sync), brain.WritingDiary ? "Writing..." : "Write Diary Now")) TriggerDiary(false);
+                ImGui.EndDisabled();
+            }
             return;
         }
         var at = diaryAt is { } open && diaryPages.FindIndex(d => d.Date == open) is >= 0 and var found ? found : diaryPages.Count - 1;
@@ -4543,8 +4646,57 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var english = System.Globalization.CultureInfo.InvariantCulture;
         Ui.Card();
         var turn = Ui.Flip(page.Date.ToString(page.Date.Year == DateTime.Now.Year ? "dddd, MMMM d" : "MMMM d, yyyy", english), page.Mood, at, diaryPages.Count);
-        if (turn != 0) diaryAt = at + turn == diaryPages.Count - 1 ? null : diaryPages[at + turn].Date;
-        Ui.Read(Persona.Paragraphs(page.Text));
+        if (turn != 0)
+        {
+            diaryAt = at + turn == diaryPages.Count - 1 ? null : diaryPages[at + turn].Date;
+            diaryEditDate = null;
+        }
+        if (diaryEditDate == page.Date)
+        {
+            Ui.Row("Mood");
+            ImGui.InputText("##diarymood", ref diaryEditMood, 40);
+            ImGui.InputTextMultiline("##diarytext", ref diaryEditText, 4000, new Vector2(ImGui.GetContentRegionAvail().X, 180 * Ui.Scale));
+            Ui.Gap(4);
+            if (Ui.Button(Icon(FontAwesomeIcon.Check), "Save", Ui.Kind.Main))
+            {
+                memory.WriteDay(new Memory.Day(page.Date, diaryEditText.Trim(), diaryEditMood.Trim(), page.Written, Memory.KindNow));
+                diaryEditDate = null;
+                diaryMark = (-1, default);
+            }
+            ImGui.SameLine();
+            if (Ui.Button(string.Empty, "Cancel")) diaryEditDate = null;
+        }
+        else
+        {
+            Ui.Read(Persona.Paragraphs(page.Text));
+            Ui.Gap(6);
+            if (Ui.Button(Icon(FontAwesomeIcon.Edit), "Edit"))
+            {
+                diaryEditDate = page.Date;
+                diaryEditText = page.Text;
+                diaryEditMood = page.Mood;
+            }
+            ImGui.SameLine();
+            if (Ui.Button(Icon(FontAwesomeIcon.Trash), "Delete", Ui.Kind.Danger))
+            {
+                memory.DeleteDay(page.Date);
+                diaryEditDate = null;
+                diaryAt = null;
+                diaryMark = (-1, default);
+            }
+            if (keys.Any)
+            {
+                ImGui.SameLine();
+                ImGui.BeginDisabled(brain.WritingDiary);
+                if (Ui.Button(Icon(FontAwesomeIcon.Sync), brain.WritingDiary ? "Writing..." : "Rewrite"))
+                {
+                    memory.DeleteDay(page.Date);
+                    diaryMark = (-1, default);
+                    TriggerDiary(true, page.Date);
+                }
+                ImGui.EndDisabled();
+            }
+        }
         Ui.EndCard();
     }
 
@@ -4623,6 +4775,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.EndCombo();
         }
         if (ImGui.IsItemHovered() && picked != null) ImGui.SetTooltip($"{picked.Id}\n{(picked.Free ? "Free" : "Paid")}");
+        if (openRouterLoaded && openRouterError.Length == 0 && row.Model.Length > 0 && picked == null)
+            ImGui.TextColored(Ui.Warn, "Selected model isn't in OpenRouter's current catalog");
     }
 
     private void DrawKeys()
@@ -4636,7 +4790,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.BeginGroup();
             Ui.Dot(row.Name, works == false ? Ui.Warn : Ui.Good);
             ImGui.SameLine(170 * Ui.Scale);
-            ImGui.TextColored(Ui.Faint, row.Shown);
+            if (row.Company == "openrouter" && openRouterBalanceAsked.Add(row.Id))
+                brain.OpenRouterBalance(row, closing.Token).ContinueWith(t => later.Enqueue(() => { if (t.IsCompletedSuccessfully && t.Result.Length > 0) openRouterBalances[row.Id] = t.Result; }));
+            var bal = row.Company == "openrouter" && openRouterBalances.TryGetValue(row.Id, out var b) && b.Length > 0 ? $"  {b}" : string.Empty;
+            ImGui.TextColored(Ui.Faint, row.Shown + bal);
             ImGui.EndGroup();
             if (ImGui.IsItemHovered())
             {
@@ -4725,6 +4882,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         archive.Save();
         mods.StopListening();
         closing.Cancel();
+        FlushChatLog();
+        FlushSideLogs();
+        closing.Dispose();
         brain.Dispose();
         chat.Dispose();
         voices.Dispose();
