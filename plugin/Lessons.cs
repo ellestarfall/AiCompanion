@@ -27,9 +27,10 @@ public static class Lessons
     {
         text = Regex.Replace(text, @"\s+", " ").Trim().Trim('"');
         if (text.Length is < 8 or > 220 || Regex.IsMatch(text, @"^\W*(none|empty|nothing|n/?a)\W*$", RegexOptions.IgnoreCase) || Regex.IsMatch(text, @"[{}\[\]]") || !Fits(text)) return false;
-        // About the same thing as before: the latest word counts.
+        // About the same thing as before: the latest word counts. Ignore exact duplicates so models don't keep looping them.
         if (all.FirstOrDefault(l => Recall.Alike(l.Text, text) || About(l.Text) is { Length: > 0 } a && a == About(text)) is { } known)
         {
+            if (known.Text.Equals(text, StringComparison.OrdinalIgnoreCase)) return false;
             (known.Text, known.When, known.Times) = (text, now, known.Times + 1);
             return true;
         }

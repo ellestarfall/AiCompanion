@@ -286,12 +286,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     private string Now(string scene, string nudge, string[] notes, string self, string past) => $"What you remember about them from before:\n{(notes.Length == 0 ? "(nothing yet)" : string.Join("\n", notes.Select((n, i) => $"{i + 1}. {n}{memory.Since(n)}")))}\n\n{past}{Picture()}Right now: {Sorted(scene)}\n\n{self}{nudge}\nAnswer only with the JSON.";
 
-    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said)
+    private static string Format(Route route, int how, string googleBody, string rules, string now, List<Memory.Line> said, bool retry = false)
         => route.How switch
         {
             Service.Google => googleBody,
             Service.Horde => ForHorde(route, rules, now, said),
-            _ => ForOthers(route, how, rules, now, said),
+            _ => ForOthers(route, how, rules, now, said, retry),
         };
 
     /// <summary>KoboldAI-style prompt body for AI Horde's async /generate/text/async endpoint.</summary>
@@ -333,7 +333,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     }
 
     /// <summary>The same question the way Groq and Meta want it. What never changes goes first, since repeats of that don't count towards the limits.</summary>
-    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said)
+    private static string ForOthers(Route route, int how, string rules, string now, List<Memory.Line> said, bool retry = false)
     {
         var (model, any) = (route.Model, route.How == Service.Open);
         var talk = said.TakeLast(route.How == Service.Meta || any && route.Access.Paid ? RememberMuse : RememberGroq).ToList();
@@ -349,6 +349,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             whole[route.Access.Company == "openai" ? "max_completion_tokens" : "max_tokens"] = route.Access.Paid ? MuseMost : 1500;
             if (how < 3) whole["response_format"] = Form(how >= 2);
             if (how == 0 && route.Access.Company == "openai") whole["reasoning_effort"] = "low";
+            if (how <= 1 && route.Access.Company == "openrouter")
+            {
+                whole["temperature"] = retry ? 1.0 : 0.85;
+                whole["frequency_penalty"] = retry ? 0.8 : 0.55;
+                whole["presence_penalty"] = retry ? 0.6 : 0.35;
+            }
             return whole.ToJsonString();
         }
         var messages = new JsonArray(Turn("system", rules));
@@ -677,7 +683,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         var rules = Instructions.All(name, player, Persona.Character(), Manners.For(Open), emotes, string.Join(", ", Actions), level.Lead);
         var echo = Persona.PicksUp(message, spoken.LastOrDefault());
         var about = echo.Length > 0 ? $" They're picking up your own words: you said \"{spoken[^1]}\", and now they ask about \"{echo}\". Tell them what you meant by it, or that you made it up." : string.Empty;
-        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead) + about, notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
+        var now = Now(scene, persona.Nudge(level.Sass, spoken, Order(message), room, message, $"{Attitude} {string.Join(' ', Self.Lines('P').Concat(Self.Lines('B')))} {player} {name}", level.Lead) + about + (retried ? " Do not repeat any of your previous messages or copy old wording from \"how things stand\"; write a completely fresh reply to their latest message, and leave \"learned\" and \"attitude\" empty unless this message explicitly changed them." : string.Empty), notes, Self.Told(name, player) + Lessons.Told(Learned, message) + AiCompanion.Attitude.Told(level, Attitude), Past(message, said));
         var sent = new JsonObject
         {
             ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = rules + "\n" + now }) },
@@ -727,7 +733,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         if (mine.Count == 0) return new Thought(null, string.Empty, $"{keys.All[0].Name} doesn't say which AIs it has");
         var ready = mine.Where(m => !Rests(m)).ToList();
         var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
-        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said);
+        Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said, retried);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         over.CancelAfter(mine.Any(m => m.How == Service.Horde || m.Access.Company == "own") ? TimeSpan.FromMinutes(3) : Patience);
         var running = new List<Task<Attempt>>();
@@ -797,6 +803,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                 else if (running.Count > 0 && ++slow >= 2) { slow = 0; Rest(first, DateTime.UtcNow.AddMinutes(3)); }
                 var full = thought.Say!;
                 var letters = Roleplay.Settle(room, thought.Scene, full);
+                if (!retried && full.Length >= 15)
+                {
+                    var norm = Regex.Replace(full.ToLowerInvariant(), @"[\W_]+", " ").Trim();
+                    if (norm.Length > 0 && spoken.TakeLast(4).Any(prev => Regex.Replace(prev.ToLowerInvariant(), @"[\W_]+", " ").Trim() == norm))
+                        return await Ask(keys, name, player, scene, bratty, message, emotes, true, room, place).ConfigureAwait(false);
+                }
                 thought = thought with { Say = Style(Persona.ToYou(full, player), message, spoken, letters), Scene = letters > 0, Detail = $"{string.Join(", ", timings)} | {(letters > 0 ? "roleplay" : "chat")}{(room < 0 ? ", her call" : string.Empty)} | she thought: {thought.Meant}{(thought.Now.Length > 0 ? $" | how things stand: {thought.Now}" : string.Empty)}" };
                 if (letters <= 0)
                 {

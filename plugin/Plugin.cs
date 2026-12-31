@@ -2264,9 +2264,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 if (thought.Say != null) Promise(message, thought, onlyFelt);
                 if (thought.Say != null && !onlyFelt && thought.Attitude.Length is > 2 and < 160 && !System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(none|empty|same|unchanged|no change)\b|[{}\[\]]", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 {
-                    config.Attitude = System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(back to )?(normal|usual|default)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? string.Empty : thought.Attitude;
-                    PluginInterface.SavePluginConfig(config);
-                    ChatLog($"   her attitude from now on: {(config.Attitude.Length > 0 ? config.Attitude : "back to normal")}\n");
+                    var nextAttitude = System.Text.RegularExpressions.Regex.IsMatch(thought.Attitude, @"^\W*(back to )?(normal|usual|default)\W*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? string.Empty : thought.Attitude;
+                    if (!string.Equals(config.Attitude, nextAttitude, StringComparison.OrdinalIgnoreCase))
+                    {
+                        config.Attitude = nextAttitude;
+                        PluginInterface.SavePluginConfig(config);
+                        ChatLog($"   her attitude from now on: {(config.Attitude.Length > 0 ? config.Attitude : "back to normal")}\n");
+                    }
                 }
                 // Where it goes is up to her as well. Only if she doesn't say, it's what the words themselves say.
                 if (thought.Say != null && !onlyFelt && thought.Where.Length > 0)
