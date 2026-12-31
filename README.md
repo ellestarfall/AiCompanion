@@ -8,7 +8,7 @@ A companion for Final Fantasy XIV who follows you around, reacts to your emotes,
 2. Under **Custom Plugin Repositories**, paste this, press **+**, then save:
 
    ```
-   https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/repo.json
+   https://raw.githubusercontent.com/ellestarfall/Plugins/main/repo.json
    ```
 3. Type `/xlplugins`, search for **AI Companion** and install it.
 4. Open its window and press **Spawn**.

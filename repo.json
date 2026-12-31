@@ -33,12 +33,12 @@
       "glamourer",
       "outfits"
     ],
-    "RepoUrl": "https://github.com/ellestarfall/AiCompanion",
+    "RepoUrl": "https://github.com/ellestarfall/Collection",
     "LastUpdate": "1798750617",
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/ellestarfall/AiCompanion/main/collection.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/ellestarfall/Collection/main/collection.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/ellestarfall/Collection/main/collection.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/ellestarfall/Collection/main/collection.zip"
   }
 ]
