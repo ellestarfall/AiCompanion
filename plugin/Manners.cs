@@ -7,7 +7,7 @@ public static class Manners
 {
     public const int Most = 3;
     /// <summary>For someone who hasn't picked anything.</summary>
-    public const int Usual = 2;
+    public const int Usual = Most;
 
     private static readonly (string Name, string Tip, string Rule)[] Levels =
     [

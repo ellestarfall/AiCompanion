@@ -164,7 +164,6 @@ public sealed class Demands
         {
             var s = Regex.Replace(raw.Trim().Trim('"', '.', '!'), @"\s+", " ");
             if (s.Length is 0 or > 120) continue;
-            if (Strips(s)) continue;
             if (Regex.Match(s, @"^(?:hold(?: it)?|keep it up|keep doing it|stay)?(?: for)? ?(?<n>\d+(?:\.\d+)?|a|one|two|three|five|ten) (?<u>sec\w*|min\w*)$", Any) is { Success: true } h) { d.Hold = Time(h); held = true; continue; }
             if (Regex.Match(s, @"^within ?(?<n>\d+(?:\.\d+)?|a|one|two|three|five|ten) (?<u>sec\w*|min\w*)$", Any) is { Success: true } w) { d.Within = Math.Max(20f, Time(w)); timed = true; continue; }
             if (Regex.IsMatch(s, @"^(?:hold it |stay (?:there |like that )?|keep it up )?(?:un)?til (?:i|you|told)\b", Any)) { d.Until = held = true; d.Hold = 90f + random.NextSingle() * 120f; continue; }

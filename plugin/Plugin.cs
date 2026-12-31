@@ -2252,14 +2252,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
                     }
                 }
                 var tells = thought.Order ?? [];
-                if (thought.Say != null && Demands.TellsToStrip(answer.Line))
-                {
-                    // That one she doesn't give. The rest stands, and if there's no rest it's another one.
-                    var rest = Demands.WithoutThat(answer.Line);
-                    ChatLog($"   no such orders, instead of: {answer.Line}\n");
-                    if (rest.Length == 0) (rest, tells) = ("kneel. now", ["do kneel"]);
-                    answer = answer with { Line = rest };
-                }
                 if (thought.Say != null && tells.Length > 0) answer = answer with { Line = TakeOrder(tells, answer.Line) };
                 if (thought.Say != null && !onlyFelt && thought.Learned.Length > 0 && Lessons.Add(config.Learned ??= [], thought.Learned, DateTime.Now))
                 {
@@ -2565,8 +2557,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         };
     }
 
-    // An adult mod's name stays here. Some AIs won't answer at all with one in it.
-    private static string ModForHer(string name) => Mods.Adult(name) ? "one you know" : name;
+    private static string ModForHer(string name) => name;
 
     private string SeenOfYou()
     {
@@ -2695,7 +2686,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         return dancedAs.Real ? emote : null;
     }
 
-    /// <summary>The dances she can pick from that are mods. Never adult ones: those are only for when you ask for them.</summary>
+    /// <summary>The dances she can pick from that are mods.</summary>
     private List<(string Dance, string Mod, bool Hers)> ModdedDances()
     {
         var her = actor.ObjectIndex;
@@ -2703,7 +2694,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         var hers = mods.Listing(her).Where(m => m.On).Select(m => m.Folder).ToHashSet();
         var all = mods.All().Values.GroupBy(n => n).ToDictionary(g => g.Key, g => g.Count());
         var body = Race();
-        var (left, lewd) = (0, 0);
+        var left = 0;
         List<(string, string, bool)> Among(Func<Mods.Entry, bool> which)
         {
             var found = new List<(string, string, bool)>();
@@ -2711,11 +2702,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
             {
                 var isHers = hers.Contains(m.Folder);
                 // She can only turn one on if that doesn't change yours, and if there's no mistaking which one it is.
-                if (!isHers && (!own || all.GetValueOrDefault(m.Name) != 1) || !Mods.Dances(m.Name)) { if (Mods.Adult(m.Name)) lewd++; continue; }
-                if (mods.About(m.Folder) is not { } about ? !isHers && !m.On : Mods.AdultText(about)) { lewd++; continue; }
+                if (!isHers && (!own || all.GetValueOrDefault(m.Name) != 1) || !Mods.Dances(m.Name)) continue;
+                if (mods.About(m.Folder) is null && !isHers && !m.On) continue;
                 var moves = mods.Changed(m.Folder, m.Name).Where(c => c.StartsWith("Emote: ")).Select(c => c[7..].ToLowerInvariant()).Where(reactions.IsDance).ToList();
                 if (moves.Count == 0) continue;
-                if (mods.SetForAdults(her, m.Folder, m.Name)) { lewd++; continue; }
                 // Made for other bodies: she'd just do the plain dance, or look odd.
                 if (body != "?" && mods.Animations(m.Folder, null) is { Races.Count: > 0 } made && !made.Races.Contains(body) && !made.Races.Contains("c0101") && !made.Races.Contains("c0201")) { left++; continue; }
                 foreach (var d in moves) found.Add((d, m.Name, isHers));
@@ -2725,11 +2715,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
         // What's on for you or for her comes first. The others only if there's nothing else, before she does a plain one.
         var dances = Among(m => m.On || hers.Contains(m.Folder));
         if (dances.Count == 0) dances = Among(m => !m.On && !hers.Contains(m.Folder));
-        ChatLog($"   dance mods: {dances.Count} to choose from, {lewd} left out as adult, {left} made for another body{(own ? string.Empty : ", and she shares a collection, so she can't turn any on")}\n");
+        ChatLog($"   dance mods: {dances.Count} to choose from, {left} made for another body{(own ? string.Empty : ", and she shares a collection, so she can't turn any on")}\n");
         return dances;
     }
 
-    /// <summary>Told to dance, but not which one: then it's a modded one. And an adult one only if you asked for that.</summary>
+    /// <summary>Told to dance, but not which one: then it's a modded one.</summary>
     private List<Answer> WithModdedDance(List<Answer> steps, string message)
     {
         if (!present) return steps;
@@ -2739,21 +2729,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
             steps[same] = steps[same] with { Wish = reactions.Knows(didDance.Name) ? Wish.Emote : Wish.ModPlay, Emote = didDance.Name };
             return steps;
         }
-        var about = System.Text.RegularExpressions.Regex.IsMatch(message, @"\bdanc|\bboogie|\bgroove", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         for (var i = 0; i < steps.Count; i++)
         {
             var step = steps[i];
             var free = step is { Wish: Wish.Emote, At.Length: 0 } && reactions.IsDance(step.Emote) && Mods.AnyDance(message, step.Emote);
-            var lewd = about && step.Wish is Wish.ModOn or Wish.ModPlay && about && Mods.Find(mods.All(), step.Emote) is [var one] && !Mods.Meant(message, one.Name)
-                       && (Mods.Adult(one.Name) || Mods.AdultText(mods.About(one.Folder) ?? string.Empty) || mods.SetForAdults(actor.ObjectIndex, one.Folder, one.Name));
-            if (!free && !lewd) continue;
+            if (!free) continue;
             var (dance, mod) = mind.Floor.Pick(null, ModdedDances(), lastDance);
-            if (mod == null) { if (lewd) steps[i] = step with { Wish = Wish.Emote, Emote = "dance" }; continue; }
+            if (mod == null) continue;
             var on = mods.Listing(actor.ObjectIndex).Any(m => m.On && m.Name == mod);
             steps[i] = on ? step with { Wish = Wish.Emote, Emote = dance } : step with { Wish = Wish.ModOn, Emote = mod };
             lastDance = mod;
             lately.Add($"you danced, with the dance from their mod \"{mod}\"");
-            ChatLog($"{DateTime.Now:HH:mm:ss}   told to dance: {dance} with \"{mod}\"{(lewd ? $", instead of \"{step.Emote}\", which is an adult one" : string.Empty)}\n");
+            ChatLog($"{DateTime.Now:HH:mm:ss}   told to dance: {dance} with \"{mod}\"\n");
             break;
         }
         return steps;
