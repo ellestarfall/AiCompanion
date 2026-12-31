@@ -1227,6 +1227,17 @@ public sealed unsafe class Plugin : IDalamudPlugin
         brain.Said(reply, "A quick reply while you were distracted.", Mark(answerIn));
     }
 
+    /// <summary>Clears recent chat turns and the live scene snapshot while keeping her notes, diary, personality, rules, and learned phrases.</summary>
+    private void ClearRecentChat()
+    {
+        unread.Clear();
+        memory.ClearRecent();
+        lately.Clear();
+        moment = null;
+        ChatLog($"{DateTime.Now:HH:mm:ss}   recent chat cleared (notes, diary, and settings kept)\n");
+        Chat.Print("Cleared recent chat. Her notes, diary, and personality are still intact.", "AI Companion");
+    }
+
     /// <summary>She starts over, with nothing in her head: neither what she learned nor what you wrote down about her. The game's chat that was kept stays, and so do her settings.</summary>
     private void WipeMemory()
     {
@@ -2172,8 +2183,11 @@ public sealed unsafe class Plugin : IDalamudPlugin
                         if (unknown.Length > 0) { lastDone = $" You don't know what or where \"{unknown}\" is, so you didn't go. They can stand there and tell you that's what it's called."; if (steps.Count == 0) thought = thought with { Say = $"where's the {unknown.ToLowerInvariant()}? stand there and tell me" }; continue; }
                         // One of the phrases you taught her. If it's the one you just said, she's at it already.
                         if (onlyTalk && Tricks.Heard(part, config.Tricks) is { } same && same == Tricks.Heard(order, config.Tricks)) { phraseToo = true; continue; }
+                        // In the AI's own "do" list, "them" refers to the owner (you); other players are "person 1" or named.
+                        var forAction = System.Text.RegularExpressions.Regex.Replace(part, @"\bthem\b", "me", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        forAction = System.Text.RegularExpressions.Regex.Replace(forAction, @"\btheir\b", "my", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                         if (Tricks.Heard(part, config.Tricks) is { } trick && Understand(trick.Does) is { } taughtSteps) steps.AddRange(taughtSteps);
-                        else if (talk.Action(WithNames(part, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step)
+                        else if (talk.Action(WithNames(forAction, false), reactions.Knows, reactions.Names, people, TargetedPlayer()) is not { } step)
                         {
                             wrong.Add(part);
                             watchdog.Tell($"unknown {part}", $"She said she'd do something, but it isn't anything she can do: {part}");
@@ -4498,6 +4512,8 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.PopStyleColor();
             if (Ui.Button(Icon(FontAwesomeIcon.Key), keys.Any ? "Open Keys" : "Add a Key", width: Ui.Width)) { mainPage = 'K'; config.SmallWindow = false; PluginInterface.SavePluginConfig(config); }
         }
+        if (Ui.Button(Icon(FontAwesomeIcon.Broom), "Clear Recent Chat", width: Ui.Width)) ClearRecentChat();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Forgets recent chat messages and the live scene snapshot,\nbut keeps her notes, diary, personality, rules, and learned phrases.");
         if (Ui.Button(Icon(FontAwesomeIcon.Trash), "Wipe Memory", Ui.Kind.Danger, width: Ui.Width)) ImGui.OpenPopup("Wipe her memory?");
         DrawWipe();
     }
@@ -4534,6 +4550,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
 
         Ui.Card("Memory");
+        if (Ui.Button(Icon(FontAwesomeIcon.Broom), "Clear Recent Chat")) ClearRecentChat();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Forgets recent chat messages and the live scene snapshot,\nbut keeps her notes, diary, personality, rules, and learned phrases.");
+        ImGui.SameLine();
         if (Ui.Button(Icon(FontAwesomeIcon.Trash), "Wipe Memory", Ui.Kind.Danger)) ImGui.OpenPopup("Wipe her memory?");
         DrawWipe();
         Ui.EndCard();

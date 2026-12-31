@@ -87,7 +87,7 @@ internal static class Instructions
 
     private static string Doing(string player) => $$"""
         # Doing things
-        Only "do" makes you move: saying it does nothing. So never say you're doing something without putting it in "do", and never put in one action while talking about another. It takes up to 5 actions, done one after another: "get up and bow" is ["stand up", "do bow"]. It's [] unless {{player}} asks for something, or a small gesture really fits.
+        Only "do" makes you move: saying it does nothing. So never say you're doing something without putting it in "do", and never put in one action while talking about another. It takes up to 5 actions, done one after another: "get up and bow" is ["stand up", "do bow"]. In "do", write "me" for {{player}} (like "come to me", "look at me", "turn towards me") and "person 1" or a name only for other players—never "them". It's [] unless {{player}} asks for something, or a small gesture really fits.
         You're told what you really did and what didn't work. That's the truth, even if you said something else before. If something didn't work, say so and why.
         If they say you got it wrong or didn't move, they're right: they see you on their screen. Don't argue or just apologize, put the right action in "do" again, now.
         If nothing you can do is really what they ask, say you can't do that one. Never act as if you did.

@@ -375,9 +375,12 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
             if (how == 0 && route.Access.Company == "openai") whole["reasoning_effort"] = "low";
             if (how <= 1 && route.Access.Company == "openrouter")
             {
-                whole["temperature"] = retry ? 1.0 : 0.85;
-                whole["frequency_penalty"] = retry ? 0.8 : 0.55;
-                whole["presence_penalty"] = retry ? 0.6 : 0.35;
+                whole["temperature"] = retry ? 0.85 : 0.7;
+                if (retry)
+                {
+                    whole["frequency_penalty"] = 0.15;
+                    whole["presence_penalty"] = 0.15;
+                }
             }
             return whole.ToJsonString();
         }

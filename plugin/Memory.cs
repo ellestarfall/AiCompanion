@@ -236,6 +236,19 @@ public sealed class Memory
     /// <summary>Drops one note by its text, so a list that changed in the meantime can't lose the wrong one.</summary>
     public void Drop(string note) { lock (gate) { if (notes.Remove(note)) Save(); } }
 
+    /// <summary>Clears only recent chat turns and the live scene snapshot, keeping notes, diary, and older memories intact.</summary>
+    public void ClearRecent()
+    {
+        lock (gate)
+        {
+            Wipes++;
+            talk.Clear();
+            now = null;
+            undigested = 0;
+            Save();
+        }
+    }
+
     public void Clear()
     {
         lock (gate)
