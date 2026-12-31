@@ -18,14 +18,21 @@ public enum Service { Google, Groq, Meta, Open, Horde }
 /// <param name="Check">Where a key can be tried without asking anything. Empty if that doesn't tell.</param>
 public sealed record Vendor(string Id, string Name, string Base, string[] Starts, string[] Likes, string Usual, bool Paid = false, double In = 3, double Out = 15, Service How = Service.Open, string Check = "/models", string Only = "");
 
+/// <summary>An entry from OpenRouter's public model catalog.</summary>
+public sealed record OpenRouterModel(string Id, string Name, bool Free)
+{
+    public string CleanName => Regex.Replace(Name, @"\s*\(free\)\s*$", string.Empty, RegexOptions.IgnoreCase).Trim();
+    public string Label => $"{CleanName} ({(Free ? "Free" : "Paid")})";
+}
+
 /// <summary>One of your keys. The company is known by its Id, or "own" for an address you gave yourself.</summary>
-public sealed record Access(string Company, string Key, string Address = "")
+public sealed record Access(string Company, string Key, string Address = "", string Model = "")
 {
     public Vendor Vendor => Vendors.Of(Company) ?? (Vendors.IsHorde(Address)
         ? new Vendor("own", "AI Horde", Address, [], [], "auto", false, 0, 0, Service.Horde, Check: "/find_user")
         : new Vendor("own", Vendors.Host(Address), Address, [], [], string.Empty, !Vendors.AtHome(Address)));
     /// <summary>It may cost money. An address nobody knows counts too, to be safe.</summary>
-    public bool Paid => Vendor.Paid;
+    public bool Paid => Vendor.Paid || Company == "openrouter" && Model.Length > 0 && !Model.EndsWith(":free", StringComparison.OrdinalIgnoreCase);
     /// <summary>There's something to ask with. An AI on your own computer needs no key.</summary>
     public bool Usable => Key.Length > 0 || Company == "own" && Address.Length > 0;
     public string Name => Vendor.Name;

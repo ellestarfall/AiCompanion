@@ -29,7 +29,7 @@ namespace AiCompanion;
 
 [Serializable]
 /// <summary>One of your AI keys as it's kept: scrambled by Windows.</summary>
-public sealed class SavedKey { public string Company = string.Empty, Key = string.Empty, Address = string.Empty; }
+public sealed class SavedKey { public string Company = string.Empty, Key = string.Empty, Address = string.Empty, Model = string.Empty; }
 
 public sealed class Config : IPluginConfiguration
 {
@@ -207,6 +207,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private List<Access> keyRows = [];
     private string keyInput = string.Empty, keyAddress = string.Empty, keyCompany = string.Empty, keyProblem = string.Empty, aiStatus = string.Empty;
     private bool addingKey, keyFocus, keyDone;
+    private List<OpenRouterModel> openRouterModels = [];
+    private string openRouterSearch = string.Empty, openRouterError = string.Empty;
+    private bool openRouterLoading, openRouterLoaded;
     /// <summary>What's known about each key, by its Id: whether it works, and what was said about it.</summary>
     private readonly Dictionary<string, (bool? Works, string Says)> keyStates = [];
     private bool thinking;
@@ -4109,7 +4112,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
     private void ReadKeys()
     {
-        keyRows = [.. (config.AiKeys ??= []).Select(k => new Access(k.Company ?? string.Empty, Secret.Unlock(k.Key ?? string.Empty), k.Address ?? string.Empty))];
+        keyRows = [.. (config.AiKeys ??= []).Select(k => new Access(k.Company ?? string.Empty, Secret.Unlock(k.Key ?? string.Empty), k.Address ?? string.Empty, k.Model ?? string.Empty))];
         keys = new Keys(keyRows);
         aiStatus = string.Empty;
     }
@@ -4541,6 +4544,83 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.EndCard();
     }
 
+    private void LoadOpenRouterModels(bool force = false)
+    {
+        if (openRouterLoading || !force && openRouterLoaded) return;
+        openRouterLoading = true;
+        openRouterError = string.Empty;
+        brain.OpenRouterModels(closing.Token).ContinueWith(t => later.Enqueue(() =>
+        {
+            openRouterLoading = false;
+            if (t.IsCompletedSuccessfully)
+            {
+                openRouterModels = t.Result;
+                openRouterLoaded = true;
+                openRouterError = openRouterModels.Count == 0 ? "No models returned" : string.Empty;
+            }
+            else
+            {
+                openRouterLoaded = true;
+                openRouterError = "Couldn't load models";
+            }
+        }));
+    }
+
+    private void DrawOpenRouterModel(int index, Access row)
+    {
+        LoadOpenRouterModels();
+        var picked = openRouterModels.FirstOrDefault(m => m.Id.Equals(row.Model, StringComparison.OrdinalIgnoreCase));
+        var shown = row.Model.Length == 0 ? "Auto (free models)" : picked?.Label ?? row.Model;
+        Ui.Row("Model");
+        if (Ui.Combo($"##model{index}", shown, ImGuiComboFlags.HeightLarge))
+        {
+            ImGui.SetNextItemWidth(MathF.Max(120 * Ui.Scale, ImGui.GetContentRegionAvail().X - 36 * Ui.Scale));
+            if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+            ImGui.InputTextWithHint($"##msearch{index}", "Search name, id, or free/paid...", ref openRouterSearch, 120);
+            ImGui.SameLine(0, 4 * Ui.Scale);
+            if (Ui.IconButton(Icon(FontAwesomeIcon.Sync), $"##mrefresh{index}")) LoadOpenRouterModels(true);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Refresh OpenRouter model list");
+            ImGui.Separator();
+            if (ImGui.Selectable($"Auto (free models)##mauto{index}", row.Model.Length == 0))
+            {
+                config.AiKeys[index].Model = string.Empty;
+                PluginInterface.SavePluginConfig(config);
+                ReadKeys();
+                ImGui.CloseCurrentPopup();
+            }
+            if (openRouterLoading) ImGui.TextColored(Ui.Faint, "Loading models from openrouter.ai...");
+            else if (openRouterError.Length > 0) ImGui.TextColored(Ui.Warn, openRouterError);
+            var q = openRouterSearch.Trim();
+            var matches = q.Length == 0
+                ? openRouterModels
+                : [.. openRouterModels.Where(m =>
+                    m.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                    || m.Id.Contains(q, StringComparison.OrdinalIgnoreCase)
+                    || q.Equals("free", StringComparison.OrdinalIgnoreCase) && m.Free
+                    || q.Equals("paid", StringComparison.OrdinalIgnoreCase) && !m.Free)];
+            if (ImGui.BeginChild($"##mlist{index}", new Vector2(MathF.Max(280 * Ui.Scale, ImGui.GetContentRegionAvail().X), 240 * Ui.Scale), false))
+            {
+                if (!openRouterLoading && matches.Count == 0 && openRouterModels.Count > 0)
+                    ImGui.TextColored(Ui.Faint, "No matching models");
+                foreach (var m in matches)
+                {
+                    var selected = row.Model.Equals(m.Id, StringComparison.OrdinalIgnoreCase);
+                    if (ImGui.Selectable($"{m.Label}##{m.Id}", selected))
+                    {
+                        config.AiKeys[index].Model = m.Id;
+                        PluginInterface.SavePluginConfig(config);
+                        ReadKeys();
+                        ImGui.CloseCurrentPopup();
+                    }
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{m.Id}\n{(m.Free ? "Free" : "Paid")}");
+                }
+            }
+            ImGui.EndChild();
+            ImGui.EndCombo();
+        }
+        if (ImGui.IsItemHovered() && picked != null) ImGui.SetTooltip($"{picked.Id}\n{(picked.Free ? "Free" : "Paid")}");
+    }
+
     private void DrawKeys()
     {
         Ui.Card("Keys");
@@ -4554,7 +4634,12 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.SameLine(170 * Ui.Scale);
             ImGui.TextColored(Ui.Faint, row.Shown);
             ImGui.EndGroup();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Paid, so you can set a limit on their website" : "Free"));
+            if (ImGui.IsItemHovered())
+            {
+                var orPicked = row.Company == "openrouter" && row.Model.Length > 0 ? openRouterModels.FirstOrDefault(m => m.Id.Equals(row.Model, StringComparison.OrdinalIgnoreCase)) : null;
+                var isPaid = orPicked != null ? !orPicked.Free : row.Paid;
+                ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (isPaid ? row.Company == "openrouter" ? "Paid (uses OpenRouter credits)" : "Paid, so you can set a limit on their website" : "Free"));
+            }
             Ui.ToRight();
             var rightPos = ImGui.GetCursorScreenPos();
             var btnY = rightPos.Y;
@@ -4592,6 +4677,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
             if (works == false && says.Length > 0) ImGui.TextColored(Ui.Warn, says);
+            if (row.Company == "openrouter") DrawOpenRouterModel(i, row);
         }
         if (addingKey) DrawNewKey();
         else

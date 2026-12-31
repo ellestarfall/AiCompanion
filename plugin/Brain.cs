@@ -54,6 +54,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
 
     private async Task<string[]> ModelsOf(Access a, CancellationToken cancel)
     {
+        if (a.Model.Length > 0) return [a.Model];
         if (Models.TryGetValue(a.Vendor.How, out var known)) return known;
         if (offers.TryGetValue(a.Id, out var had) && had.Until > DateTime.UtcNow) return had.Models;
         string[] chosen = a.Vendor.Usual.Length > 0 ? [a.Vendor.Usual] : [];
@@ -74,6 +75,35 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException && !cancel.IsCancellationRequested) { }
         offers[a.Id] = (chosen, DateTime.UtcNow.AddMinutes(good ? 720 : 3));
         return chosen;
+    }
+
+    /// <summary>Loads OpenRouter's full model list from its public catalog endpoint.</summary>
+    public async Task<List<OpenRouterModel>> OpenRouterModels(CancellationToken cancel = default)
+    {
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancel);
+        over.CancelAfter(TimeSpan.FromSeconds(20));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/models");
+        using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var text = await response.Content.ReadAsStringAsync(over.Token).ConfigureAwait(false);
+        var list = JsonNode.Parse(text)?["data"] as JsonArray;
+        if (list == null) return [];
+        var found = new List<OpenRouterModel>(list.Count);
+        foreach (var item in list.OfType<JsonObject>())
+        {
+            var id = item["id"]?.ToString() ?? string.Empty;
+            if (id.Length == 0) continue;
+            var name = item["name"]?.ToString() is { Length: > 0 } n ? n : id;
+            var isFree = id.EndsWith(":free", StringComparison.OrdinalIgnoreCase);
+            if (!isFree && item["pricing"] is JsonObject pricing)
+            {
+                var pOk = decimal.TryParse(pricing["prompt"]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var p);
+                var cOk = decimal.TryParse(pricing["completion"]?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var c);
+                isFree = pOk && cOk && p == 0m && c == 0m;
+            }
+            found.Add(new OpenRouterModel(id, name, isFree));
+        }
+        return [.. found.DistinctBy(m => m.Id, StringComparer.OrdinalIgnoreCase).OrderByDescending(m => m.Free).ThenBy(m => m.CleanName, StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>The names in a list of models. Most call it "data", some just give the list.</summary>
