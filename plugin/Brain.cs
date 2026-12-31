@@ -13,10 +13,10 @@ using System.Threading.Tasks;
 namespace AiCompanion;
 
 /// <summary>What the AI wants her to say, and what to do, in words <see cref="Talk"/> understands. Null Say means it didn't work.</summary>
-public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0, string Attitude = "", string[]? Order = null, string Now = "", string[]? Later = null);
+public readonly record struct Thought(string? Say, string Do, string Problem, string Remember = "", int Forget = 0, bool Blocked = false, string Detail = "", string Meant = "", bool? Scene = null, int Matters = 2, string All = "", string Where = "", string Learned = "", int Asked = 0, string Attitude = "", string[]? Order = null, string Now = "", string[]? Later = null, string Page = "");
 
 /// <summary>Her AI, through whatever companies you have keys for. Has no game code in it.</summary>
-public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Purse? purse = null) : IDisposable
+public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : IDisposable
 {
     // For the ones that are known well, the smartest first, with quick ones to back it up. The free allowance is counted per model, so the next one takes over when one runs out.
     private static readonly Dictionary<Service, string[]> Models = new()
@@ -29,7 +29,6 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     // Thinking and talking together, which caps what one can cost. How much she types is limited separately.
     private const int MuseMost = 2500;
 
-    public Purse Purse { get; } = purse ?? new Purse(string.Empty);
 
     /// <summary>One model, with the key it's asked with.</summary>
     private sealed record Route(Access Access, string Model)
@@ -38,7 +37,6 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         public string Name => Access.Name;
         public string Id => $"{Access.Id} {Model}";
         public bool Quick => Model.Contains("lite") || How == Service.Groq;
-        public (double, double) Price => (Access.Vendor.In, Access.Vendor.Out);
     }
 
     // What each company offers, by key, and until when that's good.
@@ -186,7 +184,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
     // What she says follows later, once it's been through everything else.
     private Thought Named(Thought t) => Names is not { } names ? t : t with
     {
-        Do = names.Open(t.Do), Remember = names.Open(t.Remember), Meant = names.Open(t.Meant), All = names.Open(t.All),
+        Do = names.Open(t.Do), Remember = names.Open(t.Remember), Meant = names.Open(t.Meant), All = names.Open(t.All), Page = names.Open(t.Page),
         Learned = names.Open(t.Learned), Attitude = names.Open(t.Attitude), Now = names.Open(t.Now), Order = t.Order?.Select(o => names.Open(o)).ToArray(), Later = t.Later?.Select(o => names.Open(o)).ToArray(),
     };
 
@@ -571,7 +569,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     Only what's really there. Don't make up events, people or things that were said. If hardly anything happened, it's a short page. If something is between the lines, you may wonder about it.
                     If it got sexual, at most say that you two flirted, and nothing about what was said or done.
                     You're an adult, and so is {{player}}, whatever you are to each other.
-                    It's as long as the day was full. If hardly anything happened, two to four sentences. An ordinary day is around 80 to 130 words. A day with a lot in it gets as much as it takes to mention all of it, up to 250 words, in paragraphs with " | " in between.
+                    It's as long as the day was full. If hardly anything happened, two to four sentences. An ordinary day is around 80 to 130 words. A day with a lot in it gets as much as it takes to mention all of it, up to 250 words.
+                    With more than about 60 words it's in paragraphs of two to four sentences, a new one whenever it's about something else, with " | " in between.
                     {{(before == null ? string.Empty : $"You've already written this page earlier today. Write the whole page anew with what's new worked in, so that it grows with the day. Everything that made the day stays in, and only what turned out not to matter goes. {before.Text.Replace("\n", " | ")}")}}
                     Answer only with JSON: {"think": "", "asked": [], "now": "", "roleplay": false, "where": "same", "say": "the page", "do": [], "remember": [], "matters": 2, "forget": 0, "learned": "", "attitude": "how the day felt to you, in one to three words", "order": []}
                     """;
@@ -591,7 +590,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
                     var result = await Try(route, how => route.How == Service.Google ? google : ForOthers(route, how, rules, "Write the page now. Answer only with the JSON.", talk), limit.Token).ConfigureAwait(false);
                     if (result.Thought is not { All.Length: > 30 } page) continue;
                     if (memory.Wipes != wipes) return;
-                    var written = Regex.Replace(Lasting(page.All, string.Empty), @"\s*\|\s*", "\n");
+                    var written = Persona.Paragraphs(Lasting(page.Page.Length > 0 ? page.Page : page.All, string.Empty));
                     memory.WriteDay(new Memory.Day(date, Names?.Easy(written) ?? written, page.Attitude.Trim(' ', '.') is { Length: > 0 and < 40 } mood ? mood : "quiet", upto, Memory.KindNow));
                     Wrote?.Invoke($"diary page for {date:yyyy-MM-dd}, {page.All.Length} letters");
                     return;
@@ -837,19 +836,10 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             {
                 // The one door everything goes through on its way to an AI.
                 var question = Names?.Mask(body(how)) ?? body(how);
-                // Paid by the word, so the most it could come to is set aside first. Letters are counted as if words were short.
-                var most = 0d;
-                if (route.Access.Paid)
-                {
-                    most = Purse.Cost(question.Length / 3d, MuseMost, route.Price);
-                    if (!Purse.Reserve(most)) return new Attempt(route, Took(), null, Purse.Broken ? "Couldn't keep count of what it costs" : "This month's limit is reached", Rest: TimeSpan.FromMinutes(1));
-                }
                 using var request = Asking(HttpMethod.Post, route.Access, route.How == Service.Google ? $"/models/{route.Model}:generateContent" : "/chat/completions");
                 request.Content = new StringContent(question, Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request, cancel).ConfigureAwait(false);
                 var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
-                // Anything cut off on the way keeps the full amount, since it may still be charged for.
-                if (most > 0) Purse.Settle(most, response.IsSuccessStatusCode ? Used(text, route.Price) ?? most : 0);
                 if (response.IsSuccessStatusCode)
                 {
                     if (Read(text) is { } read && Named(read) is var thought)
@@ -887,17 +877,6 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
         catch (Exception e) when (e is not OperationCanceledException) { return new Attempt(route, Took(), null, "Something went wrong", e.Message); }
     }
 
-    /// <summary>What it says a reply used. The thinking is part of the output.</summary>
-    private static double? Used(string reply, (double, double) price)
-    {
-        try
-        {
-            var usage = JsonNode.Parse(reply)?["usage"];
-            return usage?["prompt_tokens"] is { } i && usage["completion_tokens"] is { } o ? Purse.Cost(i.GetValue<double>(), o.GetValue<double>(), price) : null;
-        }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
-    }
-
     /// <summary>Digs the answer out of the reply. Null if there's nothing usable in it.</summary>
     private static Thought? Read(string reply)
     {
@@ -924,6 +903,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null, Pur
             thought = thought with { Where = (answer?["where"]?.ToString() ?? string.Empty).Trim().ToLowerInvariant() is var w && w is "whisper" or "party" or "say" ? w : string.Empty, Learned = Tidy(answer?["learned"]?.ToString() ?? string.Empty), Attitude = Tidy(answer?["attitude"]?.ToString() ?? string.Empty), Asked = answer?["asked"] is JsonArray wants ? wants.Count(x => x?.ToString().Trim().Length > 0) : 0 };
             // Uncut, for when it's a list and not something she says.
             thought = thought with { All = Regex.Replace(answer?["say"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
+            // With its line breaks, for the diary.
+            thought = thought with { Page = answer?["say"]?.ToString() ?? string.Empty };
             thought = thought with { Order = answer?["order"] switch { JsonArray listed => [.. listed.Take(6).Select(w => Tidy(w?.ToString() ?? string.Empty)).Where(w => w.Length > 0)], JsonValue one when Tidy(one.ToString()) is { Length: > 0 } only => [only], _ => null } };
             thought = thought with { Now = Regex.Replace(answer?["now"]?.ToString() ?? string.Empty, @"[\p{C}\s]+", " ").Trim() };
             if (answer?["later"] is JsonArray promised) thought = thought with { Later = [.. promised.Take(4).Select(w => Tidy(w?.ToString() ?? string.Empty)).Where(w => w.Length > 0)] };

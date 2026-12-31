@@ -70,6 +70,8 @@ public sealed class Config : IPluginConfiguration
     public string UserKey = string.Empty;
     /// <summary>The codes of friends you added.</summary>
     public List<string> FriendCodes = [];
+    /// <summary>What you call them, by their code. Only for you to see.</summary>
+    public Dictionary<string, string> FriendNames = [];
     /// <summary>Nothing goes out to friends and nothing comes in, but they stay on the list.</summary>
     public bool SyncPaused;
     /// <summary>The list of friends is folded up, and the window is the tiny one.</summary>
@@ -79,8 +81,6 @@ public sealed class Config : IPluginConfiguration
     public string SyncServer = string.Empty;
     /// <summary>Modded animations and effects of hers seen so far, by the game's own names.</summary>
     public List<string> SeenFiles = [];
-    /// <summary>The most the paid AIs may cost, all together, in a month, in dollars.</summary>
-    public float MuseLimit = 10f;
     /// <summary>How she talks, from 0 (sweet) to 100 (bratty), and which of you leads, from 0 (submissive) to 100 (dominant).</summary>
     public int Bratty = 50, Lead = 45;
     /// <summary>How grown-up she talks, from 0 (clean) to 3.</summary>
@@ -128,7 +128,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
     // Kneeling is /cpose 1 while sitting on the ground.
     private const int KneelPose = 1;
     private const string Command = "/aicompanion";
-    private const string Version = "0.71.1";
+    private const string Version = "0.71.2";
 
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
@@ -281,7 +281,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
                 config.Greeted[who] = config.Greeted["near " + who] = DateTime.Now;
         }
         moments.Greeted = config.Greeted;
-        brain = new Brain(memory, null, new Purse(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "muse-spending.json")) { Limit = config.MuseLimit });
+        brain = new Brain(memory);
         brain.Names = names = new Names(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "names.json"));
         lately.Added = what => memory.Happened(what);
         brain.Wrote = line => ChatLog($"{DateTime.Now:HH:mm:ss}   {line}\n");
@@ -310,6 +310,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         friends = new Friends(() => new Clicker(GameGui, Targets, Objects), Objects, Log, wardrobe, share, Path.Combine(PluginInterface.ConfigDirectory.FullName, "FriendFiles"), ChatLog, line => Chat.Print(line, "AI Companion"), reactions.Repeats, reactions.Exists);
         friends.Shaper = shaper = new Shaper(Interop, Log);
         (config.FriendCodes ??= []).RemoveAll(c => !SyncCode.Fits(c));
+        config.FriendNames ??= [];
         me = new SyncCode(config.UserCode ?? string.Empty, Secret.Unlock(config.UserKey ?? string.Empty));
         if (!SyncCode.Fits(me.Code) || me.Key.Length != 64) NewCode();
         UseSync();
@@ -2114,8 +2115,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
             if (t.IsCompletedSuccessfully)
                 foreach (var one in keys.All.GroupBy(k => k.Name).Where(g => g.Count() == 1).Select(g => g.First()))
                     if (t.Result.Detail.Contains($"{one.Name} didn't accept the key") || t.Result.Problem == $"{one.Name} didn't accept the key") keyStates[one.Id] = (false, $"{one.Name} didn't accept this key");
-            if (keys.Paid && brain.Purse.Spent > brain.Purse.Limit * 0.99 && warned.Add($"limit {DateTime.Now:yyyy-MM}"))
-                Chat.Print($"This month's ${brain.Purse.Limit:F0} limit is reached, so {(keys.All.Any(k => !k.Paid) ? "she's on the free AIs until next month" : "she has simple replies until next month. A free key would help")}.", "AI Companion");
             // Some mods have names an AI won't read, so it's asked once more without them.
             if (listed.Length > 0 && wanted && t.IsCompletedSuccessfully && t.Result.Blocked) { Think(message); return; }
             if (again == null && wanted && t.IsCompletedSuccessfully && t.Result.Blocked && WithoutNames(message) is { } clean) { Think(clean); return; }
@@ -4261,18 +4260,44 @@ public sealed unsafe class Plugin : IDalamudPlugin
         }
         if (showing) foreach (var code in config.FriendCodes.ToArray())
         {
-            Ui.Dot(code, friends.Online(code) ? Ui.Good : Ui.Faint);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(friends.About(code));
+            var called = config.FriendNames.GetValueOrDefault(code, string.Empty);
+            ImGui.BeginGroup();
+            Ui.Dot(called.Length > 0 ? called : code, friends.Online(code) ? Ui.Good : Ui.Faint);
+            if (called.Length > 0) { ImGui.SameLine(); ImGui.TextColored(Ui.Faint, code); }
+            ImGui.EndGroup();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{friends.About(code)}\nRight-click to {(called.Length > 0 ? "change the name" : "give them a name")}");
+            if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { friendName = called; ImGui.OpenPopup($"##call{code}"); }
+            NameFriend(code);
             Ui.ToRight();
             if (Ui.IconButton(Icon(FontAwesomeIcon.Times), $"##remove{code}"))
             {
                 config.FriendCodes.Remove(code);
+                config.FriendNames.Remove(code);
                 PluginInterface.SavePluginConfig(config);
                 later.Enqueue(UseSync);
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
         }
         Ui.EndCard();
+    }
+
+    private string friendName = string.Empty;
+    private void NameFriend(string code)
+    {
+        if (!ImGui.BeginPopup($"##call{code}")) return;
+        if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+        ImGui.SetNextItemWidth(180 * Ui.Scale);
+        var done = ImGui.InputTextWithHint("##name", $"Name for {code}", ref friendName, 40, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.SameLine();
+        done |= Ui.Button(string.Empty, "Save", Ui.Kind.Main);
+        if (done)
+        {
+            // Without a name it's the code again.
+            if (friendName.Trim() is { Length: > 0 } name) config.FriendNames[code] = name; else config.FriendNames.Remove(code);
+            PluginInterface.SavePluginConfig(config);
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndPopup();
     }
 
     private char mindPart = 'P';
@@ -4525,7 +4550,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         Ui.Card();
         var turn = Ui.Flip(page.Date.ToString(page.Date.Year == DateTime.Now.Year ? "dddd, MMMM d" : "MMMM d, yyyy", english), page.Mood, at, diaryPages.Count);
         if (turn != 0) diaryAt = at + turn == diaryPages.Count - 1 ? null : diaryPages[at + turn].Date;
-        Ui.Read(page.Text);
+        Ui.Read(Persona.Paragraphs(page.Text));
         Ui.EndCard();
     }
 
@@ -4542,7 +4567,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.SameLine(170 * Ui.Scale);
             ImGui.TextColored(Ui.Faint, row.Shown);
             ImGui.EndGroup();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Counts towards the monthly limit" : "Free"));
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Paid, so you can set a limit on their website" : "Free"));
             Ui.ToRight();
             if (Ui.IconButton(Icon(FontAwesomeIcon.Times), $"##drop{i}"))
             {
@@ -4559,19 +4584,6 @@ public sealed unsafe class Plugin : IDalamudPlugin
         {
             if (Ui.Button(Icon(FontAwesomeIcon.Plus), "Add a Key")) (addingKey, keyFocus, keyDone) = (true, true, false);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Works with most AI companies, free ones too.\nThe first one is used first. When it's used up, the next one takes over.");
-        }
-        Ui.EndCard();
-        if (!keys.Paid) return;
-
-        Ui.Card("Paid AIs This Month");
-        ImGui.TextUnformatted($"${brain.Purse.Spent:F2} of ${brain.Purse.Limit:F0}");
-        Ui.Bar((float)(brain.Purse.Spent / Math.Max(1, brain.Purse.Limit)), $"{brain.Purse.Messages} messages.\nShe only uses free ones when it's used up.");
-        Ui.Row("Limit");
-        if (Ui.Amount("##limit", ref config.MuseLimit, 1f, 30f, 1f, $"${config.MuseLimit:F0}"))
-        {
-            config.MuseLimit = Math.Clamp(MathF.Round(config.MuseLimit), 1f, 30f);
-            brain.Purse.Limit = config.MuseLimit;
-            PluginInterface.SavePluginConfig(config);
         }
         Ui.EndCard();
     }

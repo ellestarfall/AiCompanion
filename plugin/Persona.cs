@@ -254,6 +254,30 @@ public sealed class Persona(int seed = 0)
         return $"{name}: {line}";
     }
 
+    /// <summary>A page of the diary in paragraphs, whichever way she has marked them. One long block is split between its sentences.</summary>
+    public static string Paragraphs(string page)
+    {
+        const int most = 420, good = 300;
+        var all = new System.Collections.Generic.List<string>();
+        foreach (var part in Regex.Split(page, @"\s*(?:\||\r?\n)\s*").Select(p => Regex.Replace(p, @"[\p{C}\s]+", " ").Trim()).Where(p => p.Length > 0))
+        {
+            var sentences = Regex.Split(part, @"(?<=[.!?…][""'”’)]?)\s+(?=[""'“‘(]?\p{Lu})");
+            if (part.Length <= most || sentences.Length < 4) { all.Add(part); continue; }
+            // About equally long, so the last one isn't a single short sentence.
+            var each = (float)part.Length / Math.Max(2, (int)MathF.Round((float)part.Length / good));
+            var now = string.Empty;
+            var left = part.Length;
+            foreach (var s in sentences)
+            {
+                if (now.Length > 0 && now.Length + s.Length / 2f > each && left >= each * 0.5f) { all.Add(now); now = string.Empty; }
+                now = now.Length > 0 ? $"{now} {s}" : s;
+                left -= s.Length + 1;
+            }
+            all.Add(now);
+        }
+        return string.Join("\n", all);
+    }
+
     /// <summary>
     /// Between asterisks she sometimes writes like a storyteller: "*waits where anna left her*". It's you she's writing to, so you're "you" in there and
     /// she's "me". Only if your name is in it that way, as "her" can be about somebody else.

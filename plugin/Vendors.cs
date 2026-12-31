@@ -22,7 +22,7 @@ public sealed record Vendor(string Id, string Name, string Base, string[] Starts
 public sealed record Access(string Company, string Key, string Address = "")
 {
     public Vendor Vendor => Vendors.Of(Company) ?? new Vendor("own", Vendors.Host(Address), Address, [], [], string.Empty, !Vendors.AtHome(Address));
-    /// <summary>It may cost money, so it counts towards the limit. An address nobody knows counts too, to be safe.</summary>
+    /// <summary>It may cost money. An address nobody knows counts too, to be safe.</summary>
     public bool Paid => Vendor.Paid;
     /// <summary>There's something to ask with. An AI on your own computer needs no key.</summary>
     public bool Usable => Key.Length > 0 || Company == "own" && Address.Length > 0;
@@ -122,6 +122,6 @@ public sealed class Keys
     public Keys(string gemini, string groq = "", string muse = "") : this(new[] { new Access("meta", muse), new Access("groq", groq), new Access("google", gemini) }) { }
 
     public bool Any => All.Count > 0;
-    /// <summary>One of them costs money, so there's a limit to keep to.</summary>
+    /// <summary>One of them costs money.</summary>
     public bool Paid => All.Any(a => a.Paid);
 }
