@@ -4556,6 +4556,33 @@ public sealed unsafe class Plugin : IDalamudPlugin
             ImGui.EndGroup();
             if (ImGui.IsItemHovered()) ImGui.SetTooltip((says.Length > 0 ? says + "\n" : string.Empty) + (row.Paid ? "Paid, so you can set a limit on their website" : "Free"));
             Ui.ToRight();
+            var rightPos = ImGui.GetCursorScreenPos();
+            var btnY = rightPos.Y;
+            ImGui.SetCursorScreenPos(new Vector2(rightPos.X - 68 * Ui.Scale, btnY));
+            ImGui.BeginDisabled(i == 0);
+            if (Ui.IconButton(Icon(FontAwesomeIcon.ArrowUp), $"##up{i}") && i > 0)
+            {
+                (config.AiKeys[i - 1], config.AiKeys[i]) = (config.AiKeys[i], config.AiKeys[i - 1]);
+                PluginInterface.SavePluginConfig(config);
+                ReadKeys();
+                ImGui.EndDisabled();
+                break;
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && i > 0) ImGui.SetTooltip("Move up");
+            ImGui.SetCursorScreenPos(new Vector2(rightPos.X - 34 * Ui.Scale, btnY));
+            ImGui.BeginDisabled(i == keyRows.Count - 1);
+            if (Ui.IconButton(Icon(FontAwesomeIcon.ArrowDown), $"##down{i}") && i < keyRows.Count - 1)
+            {
+                (config.AiKeys[i + 1], config.AiKeys[i]) = (config.AiKeys[i], config.AiKeys[i + 1]);
+                PluginInterface.SavePluginConfig(config);
+                ReadKeys();
+                ImGui.EndDisabled();
+                break;
+            }
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && i < keyRows.Count - 1) ImGui.SetTooltip("Move down");
+            ImGui.SetCursorScreenPos(new Vector2(rightPos.X, btnY));
             if (Ui.IconButton(Icon(FontAwesomeIcon.Times), $"##drop{i}"))
             {
                 config.AiKeys.RemoveAt(i);

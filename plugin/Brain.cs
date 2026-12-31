@@ -42,13 +42,13 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     // What each company offers, by key, and until when that's good.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string[] Models, DateTime Until)> offers = [];
 
-    /// <summary>Everything there is to ask, in the order to ask it: the best of every key first, in the order of your list, then the second best of each.</summary>
+    /// <summary>Everything there is to ask, strictly in your key list's order: top key first, then the next key if it fails.</summary>
     private async Task<List<Route>> Routes(Keys keys, CancellationToken cancel)
     {
         var each = await Task.WhenAll(keys.All.Select(a => ModelsOf(a, cancel))).ConfigureAwait(false);
         var all = new List<Route>();
-        for (var n = 0; each.Any(e => n < e.Length); n++)
-            for (var i = 0; i < each.Length; i++) if (n < each[i].Length) all.Add(new Route(keys.All[i], each[i][n]));
+        for (var i = 0; i < each.Length; i++)
+            foreach (var model in each[i]) all.Add(new Route(keys.All[i], model));
         return all;
     }
 
@@ -61,7 +61,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         try
         {
             using var over = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            over.CancelAfter(TimeSpan.FromSeconds(6));
+            over.CancelAfter(a.Vendor.How == Service.Horde || a.Company == "own" ? TimeSpan.FromSeconds(20) : TimeSpan.FromSeconds(6));
             using var request = Asking(HttpMethod.Get, a, a.Vendor.How == Service.Horde ? "/status/models?type=text" : "/models");
             using var response = await http.SendAsync(request, over.Token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
@@ -157,7 +157,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
     // Groq counts every word per minute and per day, so it gets a shorter run-up.
     private const int RememberGroq = 24, RememberMuse = 60;
 
-    private readonly HttpClient http = new(handler ?? new HttpClientHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient http = new(handler ?? new HttpClientHandler()) { Timeout = Timeout.InfiniteTimeSpan };
     private readonly CancellationTokenSource stop = new();
 
     /// <summary>Something she said without the AI, so she remembers saying it, and why.</summary>
@@ -699,7 +699,7 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
         var waiting = new Queue<Route>(ready.Count > 0 ? ready : mine);
         Func<int, string> Body(Route route) => how => Format(route, how, how switch { 0 => thoughtful, 1 => formed, _ => body }, rules, now, said);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        over.CancelAfter(mine.All(m => m.How == Service.Horde) ? TimeSpan.FromSeconds(60) : Patience);
+        over.CancelAfter(mine.Any(m => m.How == Service.Horde || m.Access.Company == "own") ? TimeSpan.FromMinutes(3) : Patience);
         var running = new List<Task<Attempt>>();
         var problem = "The AI took too long";
         var detail = string.Empty;
@@ -724,8 +724,8 @@ public sealed class Brain(Memory memory, HttpMessageHandler? handler = null) : I
                     }
                     running.Add(Start(waiting.Dequeue()));
                 }
-                // No answer yet? The next one starts as well, and whoever's first gets to speak.
-                var hurry = waiting.Count > 0 && running.Count < 3 ? Task.Delay(running.Count == 1 && first.Access.Paid ? Hurry * 1.75 : Hurry, over.Token) : Task.Delay(Timeout.Infinite, over.Token);
+                // Strict key order: wait for the current route to finish or fail before trying the next one.
+                var hurry = Task.Delay(Timeout.Infinite, over.Token);
                 var done = await Task.WhenAny(running.Cast<Task>().Append(hurry)).ConfigureAwait(false);
                 over.Token.ThrowIfCancellationRequested();
                 if (done == hurry) { running.Add(Start(waiting.Dequeue())); continue; }
